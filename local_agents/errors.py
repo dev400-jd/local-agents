@@ -4,8 +4,9 @@ Zwei Funktionen fuer alle Einstiege:
 
 - ``explain(exc)``: der Hinweis zu einem bekannten Fehler (was los ist und was
   hilft), sonst None. Bekannt sind die Fehler des Sprachmodells (Ollama laeuft
-  nicht, Modell fehlt, Schluessel fehlt oder ist falsch, Drosselung, Kontingent,
-  zu grosse Anfrage), ein fehlendes Paket, eine gesperrte Datenbank und die
+  nicht, Modell fehlt, Schluessel fehlt oder ist falsch, Anmeldung beim Abo
+  fehlt, Drosselung, Kontingent bzw. Limit des Abos, zu grosse Anfrage, keine
+  brauchbare Antwort der claude-CLI), ein fehlendes Paket, eine gesperrte Datenbank und die
   eigenen Fehler des Projekts (Profil, Freigabe fuer Cloud-Modelle, Kalender,
   Asana, Telegram), die ihren deutschen Text schon mitbringen.
 - ``guarded(main, argv)``: fuehrt ein ``main`` aus. Ein bekannter Fehler endet
@@ -36,6 +37,8 @@ from pydantic_ai.exceptions import (
     ModelTimeoutError,
 )
 
+from local_agents.claude_abo import ClaudeCliError
+
 DEBUG_ENV = "LOCAL_AGENTS_DEBUG"
 # So markiert die Cloud-Huelle (llm.CloudModel) einen Fehler mit dem Konto, ueber das die Anfrage lief.
 ACCOUNT_ATTR = "llm_account"
@@ -62,14 +65,27 @@ def _account(exc: BaseException) -> str:
     return getattr(exc, ACCOUNT_ATTR, "") or LOCAL
 
 
+def _entry(account: str):
+    """Der Eintrag des Kontos in llm.ACCOUNTS; None fuer das lokale Ollama und Unbekanntes."""
+    if account == LOCAL:
+        return None
+    from local_agents import llm  # erst hier: llm baut auf vielen Modulen auf
+
+    return llm.ACCOUNTS.get(account)
+
+
 def _label(account: str) -> str:
     """Anzeigename des Kontos, etwa "OpenAI"; das lokale Ollama heisst "Ollama"."""
     if account == LOCAL:
         return "Ollama"
-    from local_agents import llm  # erst hier: llm baut auf vielen Modulen auf
-
-    entry = llm.ACCOUNTS.get(account)
+    entry = _entry(account)
     return entry.label if entry else account
+
+
+def _login(account: str) -> str:
+    """Der Befehl zum Anmelden, wenn das Konto ein Abo mit Anmeldung statt Schluessel ist; sonst leer."""
+    entry = _entry(account)
+    return entry.login if entry is not None and not entry.key_env else ""
 
 
 def _model_problem(exc: ModelAPIError) -> Problem:
@@ -107,16 +123,25 @@ def _model_problem(exc: ModelAPIError) -> Problem:
                 "eintragen (ollama list).",
             )
         return Problem(f"{who} kennt das Modell „{name}“ nicht.", "Den Namen unter [models] im Profil prüfen.")
+    login = _login(account)
     if isinstance(exc, ModelAuthenticationError):
         if account == "ollama-cloud":
             return Problem(
                 "Ollama Cloud lehnt die Anmeldung ab.", "Mit „ollama signin“ beim eigenen Ollama-Konto anmelden."
             )
+        if login:
+            return Problem(f"{who}: Die Anmeldung fehlt oder ist abgelaufen.", f"Anmelden mit: {login}")
         return Problem(
             f"{who} lehnt den Schlüssel ab (falsch, abgelaufen oder ohne Berechtigung).",
             f"Neu ablegen mit: python -m local_agents.llm schluessel {account}",
         )
     if isinstance(exc, ModelQuotaExceededError):
+        if login:
+            return Problem(
+                f"Das Nutzungslimit deines Abos ist erreicht ({who}).",
+                "Es setzt sich nach einer Weile zurück, den Stand zeigt der Anbieter. Bis dahin unter [models] im "
+                "Profil ein lokales Modell eintragen.",
+            )
         return Problem(
             f"Das Kontingent bei {who} ist aufgebraucht.", "Guthaben, Abo oder Limit beim Anbieter prüfen."
         )
@@ -129,6 +154,11 @@ def _model_problem(exc: ModelAPIError) -> Problem:
         )
     if isinstance(exc, ModelHTTPError):
         return Problem(f"{who} meldet einen Fehler (HTTP {exc.status_code}).", f"Später erneut versuchen. {DEBUG_HINT}")
+    if isinstance(exc, ClaudeCliError):
+        return Problem(
+            f"Die claude-CLI hat keine brauchbare Antwort geliefert ({exc.detail}).",
+            f"Im Terminal prüfen: claude --version und claude auth status; dann erneut versuchen. {DEBUG_HINT}",
+        )
     return Problem(f"Das Sprachmodell ({who}, {name}) hat nicht geantwortet.", f"Erneut versuchen. {DEBUG_HINT}")
 
 

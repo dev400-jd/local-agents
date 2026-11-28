@@ -92,6 +92,23 @@ class TestCloudTexts(unittest.TestCase):
         self.assertIn("Ollama läuft nicht", errors.explain(via(ModelConnectionError("m", "x"), "ollama-cloud")))
         self.assertIn("Ollama-Rechner", errors.explain(via(ModelConnectionError("m", "x"), "ollama-fern")))
 
+    def test_subscriptions_name_the_login_and_the_plan_limit(self) -> None:
+        text = errors.explain(via(ModelAuthenticationError("sonnet", "Not logged in"), "claude-abo"))
+        self.assertIn("Claude-Abo: Die Anmeldung fehlt oder ist abgelaufen.", text)
+        self.assertIn("Anmelden mit: claude auth login --claudeai", text)
+        self.assertNotIn("schluessel", text)
+        text = errors.explain(via(ModelQuotaExceededError("sonnet", "usage limit reached"), "claude-abo"))
+        self.assertIn("Nutzungslimit deines Abos ist erreicht (Claude-Abo)", text)
+        self.assertIn("Kontingent bei OpenAI", errors.explain(via(ModelQuotaExceededError("m", "x"), "openai")))
+
+    def test_unusable_answer_of_the_claude_cli(self) -> None:
+        from local_agents.claude_abo import ClaudeCliError
+
+        text = errors.explain(via(ClaudeCliError("sonnet", "keine Antwort im verlangten Format (error_max_turns)"),
+                                  "claude-abo"))
+        self.assertIn("Die claude-CLI hat keine brauchbare Antwort geliefert (keine Antwort im verlangten Format", text)
+        self.assertIn("claude auth status", text)
+
     def test_own_model_errors_bring_their_text(self) -> None:
         from local_agents import llm
 

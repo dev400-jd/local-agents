@@ -1969,6 +1969,7 @@ Außerhalb des Rechners heißt (`local_agents/llm.py`, Funktion `choose`):
 | `gpt-oss:120b-cloud`, `glm-4.6:cloud` (enthält `-cloud` oder Tag `cloud`) | Ollama Cloud über den eigenen Ollama | `ollama-cloud` |
 | beliebiger Name, `OLLAMA_BASE_URL` zeigt auf einen anderen Rechner | fremder Ollama | `ollama-fern` |
 | `openai:gpt-5-mini` | OpenAI-API mit eigenem Schlüssel | `openai` |
+| `claude-abo:sonnet` | Claude über deine eigene `claude`-CLI und dein Abo, **nur für den eigenen Gebrauch** | `claude-abo` |
 
 Andere Vorsilben, die Pydantic AI als Anbieter kennt (`mistral:`,
 `anthropic:`, ...), lehnt der Code ab, statt zu raten.
@@ -2026,9 +2027,10 @@ für den Rechner, für den du sie erteilt hast.
    einen so abgelegten Eintrag über `security` ohne Rückfrage lesen. Der Code
    übergibt den Schlüssel ausdrücklich an den Anbieter, statt das SDK selbst
    in der Umgebung suchen zu lassen. Für Ollama Cloud genügt `ollama signin`
-   am eigenen Ollama.
+   am eigenen Ollama, für das Claude-Abo `claude auth login --claudeai` an der
+   eigenen `claude`-CLI ([Claude-Abo](#claude-abo-über-die-claude-cli-nur-für-den-eigenen-gebrauch)).
 3. `llm einrichten` läuft nur am Terminal. Es findet die Konten aus
-   `[models]`, prüft die Schlüssel und fragt je Konto, welche Agenten frei
+   `[models]`, prüft die Schlüssel bzw. die Anmeldung beim Abo und fragt je Konto, welche Agenten frei
    sein sollen: Nummern, Enter für alle oder ein Paket als Auswahlhilfe
    (`Steuern`, `Tag`, `Wissen`, `Alle`; eine Sperre ist das nicht). Dann zeigt
    es den Hinweis: je Agent, was hinausgeht und wie viel höchstens, was
@@ -2048,7 +2050,7 @@ für den Rechner, für den du sie erteilt hast.
    `protokoll` muss das Profil nicht lesbar sein.
 
 Messungen (`evals --modell openai:gpt-5-mini`) brauchen keine Freigabe, aber
-den Schlüssel; sie schicken nur die erfundenen Fälle aus `evals/`, siehe
+den Schlüssel bzw. die Anmeldung; sie schicken nur die erfundenen Fälle aus `evals/`, siehe
 [Messen](#messen). Ein Anbieter ist für einen Agenten erst eine Empfehlung,
 wenn er dort die Messwerte von `gpt-oss:20b` erreicht; gemessen ist noch
 keiner.
@@ -2092,16 +2094,12 @@ Dokumenten (`fragen`, `asana_beschreibung`), Autoren und Zuständige in Asana
 | `openai` | OpenAI-API mit eigenem Schlüssel | kein Training per Voreinstellung, Missbrauchs-Logs bis 30 Tage; ohne Aufbewahrung nur nach Genehmigung; Datenstandort Europa nur nach Freischaltung über den Vertrieb ([your-data](https://developers.openai.com/api/docs/guides/your-data), [data-residency](https://developers.openai.com/api/docs/guides/data-residency)) |
 | `ollama-cloud` | Ollama Cloud über das eigene Konto (`ollama signin`), Modellname mit `-cloud` oder Tag `cloud` | keine Aufbewahrung, kein Training; Serverstandort nicht angegeben ([FAQ](https://docs.ollama.com/cloud/faq)) |
 | `ollama-fern` | Ollama auf einem anderen Rechner (`OLLAMA_BASE_URL`) | bestimmt der Betreiber dieses Rechners; das Projekt prüft es nicht |
+| `claude-abo` | Claude-Abo (Pro, Max, Ultra) über die eigene, unveränderte `claude`-CLI, **nur für den eigenen Gebrauch** | Verbraucher-Abo: Training je nach deiner Datenschutz-Einstellung bei claude.ai (mit Training 5 Jahre Aufbewahrung, sonst 30 Tage); erlaubt für den eigenen Gebrauch mit der unveränderten CLI, anderen anbieten nicht erlaubt; zählt gegen die Limits des Abos ([data-usage](https://code.claude.com/docs/en/data-usage), [legal-and-compliance](https://code.claude.com/docs/en/legal-and-compliance), [Hilfe 15036540](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)) |
 
 Weitere Wege kommen als eigener Eintrag in `ACCOUNTS` (`local_agents/llm.py`)
-dazu, mit Vorsilbe, Bau, Schlüsselquelle und Anbieterhinweis. Geplant, aber
-noch nicht gebaut (die Vorsilben lehnt der Code bis dahin ab):
+dazu, mit Vorsilbe, Bau, Schlüsselquelle bzw. Anmeldung und Anbieterhinweis.
+Geplant, aber noch nicht gebaut (die Vorsilbe lehnt der Code bis dahin ab):
 
-- `claude-abo:` – das eigene Claude-Abo über die eigene, unveränderte
-  `claude`-CLI. **Nur für den eigenen Gebrauch:** Anthropic erlaubt, die
-  unveränderte Claude-Code-Binary mit dem eigenen Abo zu nutzen, nicht aber,
-  anderen einen claude.ai-Login in einem Produkt anzubieten
-  ([legal-and-compliance](https://code.claude.com/docs/en/legal-and-compliance)).
 - `chatgpt-abo:` – das ChatGPT-Abo über „Sign in with ChatGPT", das OpenAI für
   Open-Source- und lokal betriebene Apps zulässt
   ([siwc](https://developers.openai.com/siwc/token-sharing-open-source)). Ob
@@ -2109,6 +2107,54 @@ noch nicht gebaut (die Vorsilben lehnt der Code bis dahin ab):
 
 Nicht vorgesehen: Gemini mit Google-Login (seit 18.06.2026 abgeschaltet),
 `openai-codex:` und `github-copilot:` (melden sich als fremde Anwendung an).
+
+#### Claude-Abo über die claude-CLI (nur für den eigenen Gebrauch)
+
+> **Nur für dich selbst.** Anthropic erlaubt, die unveränderte Claude-Code-CLI
+> mit dem eigenen Abo zu nutzen. Anderen einen claude.ai-Login oder die Limits
+> eines Abos in einem Produkt anzubieten, ist nicht erlaubt
+> ([legal-and-compliance](https://code.claude.com/docs/en/legal-and-compliance),
+> [Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview)). Wer das
+> Projekt weitergibt oder für andere betreibt, nimmt diesen Weg heraus.
+
+```bash
+claude auth login --claudeai                     # einmal: die CLI meldet sich mit deinem Abo an
+# im Profil unter [models], etwa:  fragen = "claude-abo:sonnet"
+.venv/bin/python -m local_agents.llm einrichten  # prüft die Anmeldung (claude auth status), dann Hinweis und „ja"
+```
+
+Hinter `claude-abo:` steht, was `claude --model` versteht: ein Kurzname
+(`sonnet`, `opus`) oder ein voller Modellname. Das Programm fasst die
+Anmeldedaten nicht an; es ruft je Anfrage deine `claude`-CLI auf
+(`local_agents/claude_abo.py`), so wie du sie im Terminal aufrufen würdest:
+
+- `claude -p --output-format json --json-schema … --model …` in einem leeren,
+  danach gelöschten Ordner. Der Auftrag des Agenten steht in einer Datei
+  (`--system-prompt-file`), der Verlauf (deine Eingabe, frühere Antworten,
+  Werkzeugaufrufe und -ergebnisse) geht als JSON-Zeilen über stdin hinaus,
+  nichts davon in der Prozessliste. Die Werkzeuge des Agenten und sein
+  Antwortschema werden zum `--json-schema`; die Werkzeuge selbst laufen
+  weiter hier im Programm.
+- Abgeschaltet ist, was deine eigene Einrichtung von Claude Code einbringen
+  würde: eingebaute Werkzeuge (`--tools ""`), Einstellungsdateien
+  (`--setting-sources ""`), MCP-Server (`--strict-mcp-config`), CLAUDE.md,
+  Skills, Plugins, Hooks und eigene Befehle (`--safe-mode`,
+  `--disable-slash-commands`), das automatische Gedächtnis
+  (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`) und Verkehr, den die Antwort nicht
+  braucht, etwa Telemetrie (`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`).
+  Die Sitzung wird nicht gespeichert (`--no-session-persistence`).
+- Die Umgebung ist deine ohne `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
+  `ANTHROPIC_BASE_URL` und `CLAUDE_CODE_USE_BEDROCK/VERTEX/FOUNDRY`: So gilt
+  die Anmeldung mit dem Abo, nicht ein Schlüssel.
+- Den Reasoning-Aufwand gibt der Code als `--effort` weiter (`low` wie bei
+  `gpt-oss:20b`). `max_tokens` kennt die CLI nicht.
+- Jede Anfrage startet einen eigenen Prozess. Gemessen (2026-11-28,
+  `sonnet`, erfundene Frage, ein Werkzeug, also zwei Anfragen): 1,4 s je
+  Anfrage, 3,1 s für den Lauf samt Prüfung der Anmeldung (0,3 s); ohne
+  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` waren es 2,4 s je Anfrage.
+- Fehler erscheinen als Hinweis: nicht angemeldet (mit
+  `claude auth login --claudeai`), Limit des Abos erreicht, gedrosselt,
+  unbekanntes Modell, keine Antwort nach 180 s.
 
 Grenzen:
 

@@ -58,6 +58,8 @@ class TestChoose(unittest.TestCase):
             "ollama:mistral:7b": (llm.LOCAL, "mistral:7b", False),
             "ollama:gpt-oss:20b": (llm.LOCAL, "gpt-oss:20b", False),
             "openai:gpt-5-mini": ("openai", "gpt-5-mini", True),
+            "claude-abo:sonnet": ("claude-abo", "sonnet", True),
+            "claude-abo:claude-opus-4-8": ("claude-abo", "claude-opus-4-8", True),
             "gpt-oss:120b-cloud": ("ollama-cloud", "gpt-oss:120b-cloud", True),
             # Eine abgeleitete Variante bleibt Ollama Cloud, auch wenn der Name nicht auf -cloud endet.
             "gpt-oss:120b-cloud-ctx16k": ("ollama-cloud", "gpt-oss:120b-cloud-ctx16k", True),
@@ -99,7 +101,7 @@ class TestChoose(unittest.TestCase):
         self.assertIn("„ollama:mistral:7b“", str(self.refusal("mistral:7b")))
 
     def test_planned_routes_are_not_built_yet(self) -> None:
-        for spec in ("claude-abo:sonnet", "chatgpt-abo:gpt-5"):
+        for spec in ("chatgpt-abo:gpt-5",):
             self.assertIn("späteren Stufe", str(self.refusal(spec)))
 
     def test_missing_name_after_prefix(self) -> None:
@@ -143,7 +145,8 @@ class TestRegistry(unittest.TestCase):
             self.assertNotEqual(prefix, "ollama")
 
 
-WHERE = {"openai": "OpenAI", "ollama-cloud": "Ollama Cloud", "ollama-fern": "gpu-server.example"}
+WHERE = {"openai": "OpenAI", "ollama-cloud": "Ollama Cloud", "ollama-fern": "gpu-server.example",
+         "claude-abo": "Claude-Abo"}
 
 
 def consent(account: str, agents: list[str], **extra) -> dict:
@@ -454,6 +457,122 @@ class TestCloudModel(LlmCase):
         self.assertEqual(asyncio.run(run()), "Antwort im Strom")
         (line,) = llm.read_protocol(self.protocol)
         self.assertEqual(line["antwort"], len("Antwort im Strom"))
+
+
+class TestClaudeSubscription(LlmCase):
+    """Das Claude-Abo ueber die eigene claude-CLI: Anmeldung statt Schluessel, sonst wie jedes Konto."""
+
+    PROFILE = Profile(models={"fragen": "claude-abo:sonnet"})
+
+    def build_abo(self, problem: str = "", **options):
+        asked: list[str] = []
+
+        def login(account) -> str:
+            asked.append(account.id)
+            return problem
+
+        return llm.model_for(
+            self.PROFILE, "fragen", notice=self.notices.append, consent_file=self.consent_file,
+            protocol=self.protocol, secret=self.fail, login=login, **options,
+        ), asked
+
+    def test_note_says_personal_use_with_sources(self) -> None:
+        note = llm.ACCOUNTS["claude-abo"].note
+        for words in ("Verbraucher-Abo", "Datenschutz-Einstellung bei claude.ai", "eigenen Gebrauch",
+                      "anderen diesen Weg anzubieten, ist nicht erlaubt", "Limits deines Abos"):
+            self.assertIn(words, note.text)
+        for url in ("https://code.claude.com/docs/en/data-usage", "https://code.claude.com/docs/en/legal-and-compliance",
+                    "https://support.claude.com/en/articles/15036540"):
+            self.assertIn(url, note.source)
+
+    def test_consent_first_then_the_login(self) -> None:
+        with self.assertRaises(llm.CloudNotAllowed) as caught:
+            self.build_abo()
+        self.assertIn("Anmeldung, falls noch nicht geschehen: claude auth login --claudeai", str(caught.exception))
+        self.grant("claude-abo", ["fragen"])
+        with self.assertRaises(llm.LlmSetupError) as caught:
+            self.build_abo("claude ist nicht angemeldet.")
+        self.assertIn("fragen soll über Claude-Abo laufen (sonnet), aber claude ist nicht angemeldet.", str(caught.exception))
+        self.assertIn("Anmelden mit: claude auth login --claudeai", str(caught.exception))
+        model, asked = self.build_abo()
+        self.assertEqual(asked, ["claude-abo"])
+        self.assertTrue(llm.is_cloud(model))
+        self.assertIsInstance(model.wrapped, llm.claude_abo.ClaudeCliModel)
+        self.assertEqual(model.wrapped.model_name, "sonnet")
+        self.assertEqual(self.notices, [
+            "Hinweis: fragen läuft über Claude-Abo (sonnet); deine Eingaben, Stories, Dokumente, Asana-Inhalte, "
+            "Asana-Projektnamen, Namen Dritter, Arbeitsstand verlassen den Rechner. Übersicht: python -m local_agents.llm"
+        ])
+
+    def test_measuring_needs_the_login_but_no_consent(self) -> None:
+        with self.assertRaises(llm.LlmSetupError):
+            self.build_abo("claude ist nicht angemeldet.", measuring=True)
+        self.assertTrue(llm.is_cloud(self.build_abo(measuring=True)[0]))
+
+    def test_check_tests_the_login_too(self) -> None:
+        self.grant("claude-abo", ["fragen"])
+        llm.check(self.PROFILE, "fragen", consent_file=self.consent_file, login=lambda account: "")
+        with self.assertRaises(llm.LlmSetupError):
+            llm.check(self.PROFILE, "fragen", consent_file=self.consent_file, login=lambda account: "abgemeldet.")
+
+    def test_a_request_goes_through_the_cli_with_low_effort_and_is_logged(self) -> None:
+        self.grant("claude-abo", ["fragen"])
+        model, _ = self.build_abo()
+        calls: list[dict] = []
+
+        def cli(argv, **kwargs):
+            calls.append({"argv": argv, **kwargs})
+            data = {"type": "result", "subtype": "success", "is_error": False, "structured_output": {"text": "Antwort"},
+                    "usage": {"input_tokens": 5, "output_tokens": 3}}
+            return llm.claude_abo.subprocess.CompletedProcess(argv, 0, json.dumps(data), "")
+
+        model.wrapped._run = cli
+        agent = Agent(instructions="Auftrag", model_settings=MODEL_SETTINGS)
+        with models.override_allow_model_requests(True):
+            self.assertEqual(agent.run_sync("Frage", model=model).output, "Antwort")
+        argv = calls[0]["argv"]
+        self.assertEqual(argv[argv.index("--effort") + 1], "low")
+        (line,) = llm.read_protocol(self.protocol)
+        self.assertEqual((line["konto"], line["modell"], line["antwort"]), ("claude-abo", "sonnet", len("Antwort")))
+
+    def test_overview_and_setup_check_the_login_once(self) -> None:
+        profile = Profile(models={"fragen": "claude-abo:sonnet", "status": "claude-abo:sonnet"})
+        asked: list[str] = []
+
+        def login(account) -> str:
+            asked.append(account.id)
+            return "claude ist nicht angemeldet."
+
+        rows = {row.agent: row for row in llm.overview(profile, consent_file=self.consent_file, base_url=HERE,
+                                                         login=login)}
+        self.assertEqual(asked, ["claude-abo"])
+        self.assertEqual((rows["fragen"].login, rows["fragen"].key), (False, None))
+        self.assertIsNone(rows["kalender"].login)
+        self.assertIn("außerhalb: Claude-Abo · Anmeldung: fehlt (claude auth login --claudeai) · nicht freigegeben",
+                      "\n".join(llm.overview_lines(list(rows.values()), [])))
+        printed: list[str] = []
+        code = llm.setup(profile, lambda prompt: self.fail("fragt nicht"), printed.append,
+                         consent_file=self.consent_file, base_url=HERE, login=login)
+        self.assertEqual(code, 1)
+        self.assertIn("Nicht angemeldet bei Claude-Abo. Erst anmelden: claude auth login --claudeai", printed)
+        self.assertFalse(self.consent_file.exists())
+
+    def test_setup_shows_the_note_and_grants(self) -> None:
+        answers = iter(["", "ja"])
+        printed: list[str] = []
+        code = llm.setup(self.PROFILE, lambda prompt: next(answers), printed.append, consent_file=self.consent_file,
+                         base_url=HERE, login=lambda account: "", now=lambda: llm.datetime(2026, 11, 28, 15, 0, 0))
+        self.assertEqual(code, 0)
+        text = "\n".join(printed)
+        note = llm.ACCOUNTS["claude-abo"].note
+        self.assertIn(f"Claude-Abo (Stand {note.date}): {note.text}", text)
+        self.assertNotIn("das prüft dieses Programm nicht", text)
+        self.assertEqual(llm.load_consent(self.consent_file)["konten"]["claude-abo"]["agenten"], ["fragen"])
+
+    def test_context_window_is_large(self) -> None:
+        self.assertEqual(llm.context_tokens(self.PROFILE, "fragen", self.fail), llm.CLAUDE_CONTEXT)
+        self.assertEqual(llm.badge(Profile(models={"default": "claude-abo:sonnet"}), base_url=HERE),
+                         "sonnet über Claude-Abo")
 
 
 class TestContextTokens(unittest.TestCase):

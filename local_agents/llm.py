@@ -14,8 +14,8 @@ Profil, nach festen Regeln in dieser Reihenfolge (``choose``):
 1. Leer: das Standardmodell (``LOCAL_AGENTS_MODEL``, sonst gpt-oss:20b).
 2. ``ollama:NAME``: ein Ollama-Modell, auch wenn NAME selbst einen Doppelpunkt
    hat (``ollama:mistral:7b``).
-3. ``VORSILBE:NAME`` mit einer Vorsilbe aus ``ACCOUNTS`` (etwa ``openai:``): das
-   Modell eines Anbieters, ausserhalb des Rechners.
+3. ``VORSILBE:NAME`` mit einer Vorsilbe aus ``ACCOUNTS`` (etwa ``openai:`` oder
+   ``claude-abo:``): das Modell eines Anbieters, ausserhalb des Rechners.
 4. Eine andere Vorsilbe, die Pydantic AI als Anbieter kennt (``mistral:``,
    ``anthropic:``, ...): abgelehnt. Ollama-Namen haben selbst einen
    Doppelpunkt (``gpt-oss:20b``), ``mistral:7b`` koennte beides sein.
@@ -23,6 +23,9 @@ Profil, nach festen Regeln in dieser Reihenfolge (``choose``):
    ``OLLAMA_BASE_URL`` auf einen anderen Rechner zeigt (Konto ``ollama-fern``)
    oder der Name "-cloud" enthaelt bzw. der Tag "cloud" ist (Ollama Cloud,
    Konto ``ollama-cloud``).
+
+Ein Abo (``claude-abo:``, die eigene claude-CLI; nur fuer den eigenen Gebrauch)
+braucht statt eines Schluessels eine Anmeldung; geprueft wird sie vor dem Bau.
 
 Ein Modell ausserhalb des Rechners baut ``model_for`` nur mit Freigabe fuer
 dieses Konto und diesen Agenten (Plan: der Hinweis in ``einrichten`` nennt je
@@ -54,7 +57,7 @@ from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.settings import ModelSettings
 
 from local_agents import agent as defaults
-from local_agents import keychain
+from local_agents import claude_abo, keychain
 from local_agents.agent import ollama_model
 from local_agents.errors import ACCOUNT_ATTR, guarded
 from local_agents.profile import Profile, ProfileError, load_profile
@@ -73,7 +76,7 @@ FOREIGN_PREFIXES = frozenset({
     "sambanova", "sentence-transformers", "snowflake", "typesafe", "voyageai", "zai",
 })
 # Vorsilben fuer spaetere Stufen; bis dahin abgelehnt statt als Ollama-Name gelesen.
-PLANNED = {"claude-abo": "das Claude-Abo über die claude-CLI", "chatgpt-abo": "das ChatGPT-Abo (Sign in with ChatGPT)"}
+PLANNED = {"chatgpt-abo": "das ChatGPT-Abo (Sign in with ChatGPT)"}
 
 
 class LlmError(ProfileError):
@@ -112,6 +115,10 @@ class Account:
     key_env: str = ""  # Umgebungsvariable des Schluessels; leer = kein Schluessel noetig
     key_service: str = ""  # Eintrag im Schluesselbund
     login: str = ""  # Anmeldung ohne Schluessel, fuer Uebersicht und Fehlertext
+    # Prueft die Anmeldung (leer = angemeldet, sonst der Grund); None = das Programm prueft sie nicht.
+    check_login: Callable[[], str] | None = None
+    # Kontextfenster in Tokens je Modellname; None = aus dem Modellprofil von Pydantic AI unter der Vorsilbe.
+    context: Callable[[str], int | None] | None = None
     # openai_reasoning_effort als anbieterneutrales "thinking" senden; Ollama-Wege
     # behalten den Schluessel, den gpt-oss versteht.
     neutral_effort: bool = True
@@ -128,6 +135,18 @@ def _openai(name: str, key: str) -> Model:
 
 def _ollama(name: str, key: str) -> Model:
     return ollama_model(name)
+
+
+def _claude_abo(name: str, key: str) -> Model:
+    return claude_abo.ClaudeCliModel(name)
+
+
+def _claude_login() -> str:
+    return claude_abo.login_problem()
+
+
+# Jedes Claude-Modell der claude-CLI hat mindestens 200.000 Tokens Kontext (modelUsage.contextWindow).
+CLAUDE_CONTEXT = 200_000
 
 
 ACCOUNTS: dict[str, Account] = {
@@ -163,6 +182,25 @@ ACCOUNTS: dict[str, Account] = {
             ),
             login="ollama signin",
             neutral_effort=False,
+        ),
+        Account(
+            "claude-abo",
+            "Claude-Abo",
+            "claude-abo",
+            _claude_abo,
+            Note(
+                "Verbraucher-Abo (Claude Pro, Max, Ultra) über deine eigene, unveränderte claude-CLI. Ob Anthropic "
+                "die Chats zum Training nutzt, hängt von deiner Datenschutz-Einstellung bei claude.ai ab (mit "
+                "Training 5 Jahre Aufbewahrung, sonst 30 Tage). Erlaubt ist das nur für deinen eigenen Gebrauch; "
+                "anderen diesen Weg anzubieten, ist nicht erlaubt. Die Anfragen zählen gegen die Limits deines Abos.",
+                "https://code.claude.com/docs/en/data-usage, "
+                "https://code.claude.com/docs/en/legal-and-compliance, "
+                "https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan",
+                "2026-11-28",
+            ),
+            login=claude_abo.LOGIN_COMMAND,
+            check_login=_claude_login,
+            context=lambda name: CLAUDE_CONTEXT,
         ),
         Account(
             "ollama-fern",
@@ -406,8 +444,8 @@ TELEGRAM_TOO = (
 )
 # Fassung der Hinweise. Aendert sich ein Text oben, ist die Freigabe neu faellig:
 # Fassung erhoehen und den Fingerabdruck anpassen (ein Test nennt den neuen Wert).
-NOTICE_VERSION = 2
-NOTICE_FINGERPRINT = "b543df6c1d195a7d"
+NOTICE_VERSION = 3
+NOTICE_FINGERPRINT = "1cc84644b6978baf"
 # Die Rueckmeldung auf den Plan nimmt ohne eigenen Eintrag das Modell des Planers, braucht aber eine eigene
 # Freigabe. Steht nicht im Hinweis selbst, sondern davor, wenn nur planner gewaehlt ist.
 PLANNER, FEEDBACK = "planner", "rueckmeldung"
@@ -521,9 +559,11 @@ def refusal(
     reason = consent_problem(load_consent(consent_file), choice.account, agent, unattended, choice.where)
     if not reason:
         return ""
+    account = ACCOUNTS[choice.account]
+    login = f"Anmeldung, falls noch nicht geschehen: {account.login}\n" if account.check_login else ""
     return (
         f"{where}, {reason}\n"
-        f"Was dabei den Rechner verlässt und die Freigabe: {SETUP_COMMAND}\n"
+        f"{login}Was dabei den Rechner verlässt und die Freigabe: {SETUP_COMMAND}\n"
         "Sonst unter [models] im Profil ein lokales Modell eintragen."
     )
 
@@ -676,6 +716,7 @@ def model_for(
     consent_file: Path | None = None,
     protocol: Path | None = None,
     secret: Callable[[str, str], str] | None = None,
+    login: Callable[[Account], str] | None = None,
 ) -> Model:
     """Das Modell fuer ``agent`` nach ``[models]`` im Profil (oder nach ``spec``); baut keine Verbindung auf.
 
@@ -683,16 +724,18 @@ def model_for(
     und ohne Hinweis. Ausserhalb des Rechners nur mit Freigabe fuer dieses Konto
     und diesen Agenten (``unattended``: auch fuer den Hintergrund); ``measuring``
     (Messung mit den erfundenen Faellen) braucht keine Freigabe, aber den
-    Schluessel. Dazu einmal je Prozess und Konto ein Hinweis (``notice``,
-    Standard stderr) und eine Protokollzeile je Anfrage. Ohne Freigabe bricht
-    es mit CloudNotAllowed ab; es weicht nie still auf ein anderes Modell aus.
+    Schluessel bzw. die Anmeldung (``login`` prueft sie, Standard
+    ``Account.check_login``). Dazu einmal je Prozess und Konto ein Hinweis
+    (``notice``, Standard stderr) und eine Protokollzeile je Anfrage. Ohne
+    Freigabe bricht es mit CloudNotAllowed ab; es weicht nie still auf ein
+    anderes Modell aus.
     """
     choice = choose(spec or profile.model_for(agent), defaults.OLLAMA_BASE_URL)
     if not choice.remote:
         return ollama_model(choice.name)
     account = ACCOUNTS[choice.account]
     options = {"unattended": unattended, "measuring": measuring, "consent_file": consent_file}
-    model = account.build(choice.name, _key(choice, agent, secret, **options))
+    model = account.build(choice.name, _key(choice, agent, secret, login, **options))
     if choice.account not in _NOTICED:
         _NOTICED.add(choice.account)
         (notice or _stderr)(short_notice(choice, agent))
@@ -706,12 +749,34 @@ def model_for(
     )
 
 
-def _key(choice: Choice, agent: str, secret: Callable[[str, str], str] | None, **options) -> str:
-    """Prueft Freigabe und Schluessel fuer ein Modell ausserhalb; der Schluessel, leer wenn keiner noetig ist."""
+def login_problem(account: Account) -> str:
+    """Warum die Anmeldung eines Kontos fehlt; leer, wenn sie da ist oder das Programm sie nicht prueft."""
+    return account.check_login() if account.check_login is not None else ""
+
+
+def _key(
+    choice: Choice,
+    agent: str,
+    secret: Callable[[str, str], str] | None,
+    login: Callable[[Account], str] | None = None,
+    **options,
+) -> str:
+    """Prueft Freigabe und Schluessel bzw. Anmeldung fuer ein Modell ausserhalb.
+
+    Der Schluessel, leer wenn keiner noetig ist. Die Anmeldung prueft es erst nach
+    der Freigabe: Ohne Freigabe fragt es auch keine CLI.
+    """
     reason = refusal(choice, agent, **options)
     if reason:
         raise CloudNotAllowed(reason)
     account = ACCOUNTS[choice.account]
+    if account.check_login is not None:
+        problem = (login or login_problem)(account)
+        if problem:
+            raise LlmSetupError(
+                f"{agent} soll über {choice.label} laufen ({choice.name}), aber {problem}\n"
+                f"Anmelden mit: {account.login}"
+            )
     if not account.key_env:
         return ""
     key = (secret or keychain.secret)(account.key_env, account.key_service)
@@ -731,6 +796,7 @@ def check(
     unattended: bool = False,
     consent_file: Path | None = None,
     secret: Callable[[str, str], str] | None = None,
+    login: Callable[[Account], str] | None = None,
 ) -> None:
     """Prueft wie ``model_for``, ob die Modelle dieser Agenten laufen duerfen, ohne sie zu bauen.
 
@@ -740,7 +806,7 @@ def check(
     for agent in agents:
         choice = choose(profile.model_for(agent), defaults.OLLAMA_BASE_URL)
         if choice.remote:
-            _key(choice, agent, secret, unattended=unattended, consent_file=consent_file)
+            _key(choice, agent, secret, login, unattended=unattended, consent_file=consent_file)
 
 
 def is_cloud(model: object) -> bool:
@@ -765,7 +831,10 @@ def context_tokens(profile: Profile, agent: str, call=None) -> int | None:
             return fixed_context(choice.name, call or api)
         except OllamaError:
             return None
-    prefix = ACCOUNTS[choice.account].prefix
+    account = ACCOUNTS[choice.account]
+    if account.context is not None:
+        return account.context(choice.name)
+    prefix = account.prefix
     if not prefix:
         return None
     from pydantic_ai.models import infer_model_profile
@@ -789,6 +858,7 @@ class AgentState:
     problem: str = ""  # warum er nicht aufloesbar ist
     key: bool | None = None  # Schluessel vorhanden; None = keiner noetig
     consent: str = ""  # leer = freigegeben oder nicht noetig, sonst der Grund
+    login: bool | None = None  # angemeldet; None = das Programm prueft die Anmeldung nicht
 
 
 def overview(
@@ -797,10 +867,15 @@ def overview(
     consent_file: Path | None = None,
     secret: Callable[[str, str], str] | None = None,
     base_url: str = "",
+    login: Callable[[Account], str] | None = None,
 ) -> list[AgentState]:
-    """Je Agent: Eintrag, Weg, Schluessel und Freigabe. Grundlage fuer CLI und Statuszeile."""
+    """Je Agent: Eintrag, Weg, Schluessel bzw. Anmeldung und Freigabe. Grundlage fuer CLI und Statuszeile.
+
+    Schluessel und Anmeldung prueft es einmal je Konto.
+    """
     consent = load_consent(consent_file)
     keys: dict[str, bool] = {}
+    logins: dict[str, bool] = {}
     rows = []
     for agent in AGENT_CLASSES:
         spec = profile.model_for(agent)
@@ -815,6 +890,8 @@ def overview(
         account = ACCOUNTS[choice.account]
         if account.key_env and account.id not in keys:
             keys[account.id] = bool((secret or keychain.secret)(account.key_env, account.key_service))
+        if account.check_login is not None and account.id not in logins:
+            logins[account.id] = not (login or login_problem)(account)
         rows.append(
             AgentState(
                 agent,
@@ -822,6 +899,7 @@ def overview(
                 choice,
                 key=keys.get(account.id),
                 consent=consent_problem(consent, choice.account, agent, where=choice.where),
+                login=logins.get(account.id),
             )
         )
     return rows
@@ -891,6 +969,8 @@ def overview_lines(rows: list[AgentState], entries: list[dict]) -> list[str]:
             if row.key is not None:
                 fix = f"fehlt (python -m local_agents.llm schluessel {account.id})"
                 parts.append("Schlüssel: " + ("ja" if row.key else fix))
+            elif row.login is not None:
+                parts.append("Anmeldung: " + ("ja" if row.login else f"fehlt ({account.login})"))
             elif account.login:
                 parts.append(f"Anmeldung: {account.login}")
             parts.append("freigegeben" if not row.consent else "nicht freigegeben")
@@ -1034,10 +1114,11 @@ def setup(
     consent_file: Path | None = None,
     secret: Callable[[str, str], str] | None = None,
     base_url: str = "",
+    login: Callable[[Account], str] | None = None,
 ) -> int:
-    """Fuehrt durch die Freigabe: Konten aus [models], Schluessel, Auswahl, Hinweis, getipptes "ja"."""
+    """Fuehrt durch die Freigabe: Konten aus [models], Schluessel bzw. Anmeldung, Auswahl, Hinweis, getipptes "ja"."""
     consent_file = consent_file or consent_path()
-    rows = overview(profile, consent_file=consent_file, secret=secret, base_url=base_url)
+    rows = overview(profile, consent_file=consent_file, secret=secret, base_url=base_url, login=login)
     broken = [row for row in rows if row.choice is None]
     if broken:
         out("Erst die Einträge unter [models] klären:")
@@ -1056,15 +1137,18 @@ def setup(
     if only_local():
         out(f"Hinweis: {ONLY_LOCAL_ENV}=1 ist gesetzt; eine Freigabe greift erst ohne diesen Schalter.")
     missing = [ACCOUNTS[a] for a in by_account if any(r.key is False for r in rows if r.choice.account == a)]
-    if missing:
+    signed_out = [ACCOUNTS[a] for a in by_account if any(r.login is False for r in rows if r.choice.account == a)]
+    if missing or signed_out:
         for account in missing:
             out(f"Kein Schlüssel für {account.label}. Erst ablegen: python -m local_agents.llm schluessel {account.id}")
+        for account in signed_out:
+            out(f"Nicht angemeldet bei {account.label}. Erst anmelden: {account.login}")
         return 1
     consent = load_consent(consent_file)
     for account_id, offered in by_account.items():
         account = ACCOUNTS[account_id]
         out(f"\n{account.label}: Diese Agenten nutzen laut Profil ein Modell dort.")
-        if account.login:
+        if account.login and account.check_login is None:
             out(f"Anmeldung: {account.login} (das prüft dieses Programm nicht).")
         for number, agent in enumerate(offered, start=1):
             row = next(row for row in rows if row.agent == agent)
