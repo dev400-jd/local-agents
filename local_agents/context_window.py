@@ -16,6 +16,9 @@ das Fenster nicht je Anfrage setzen (geprueft mit Ollama 0.40). Deshalb legt
 ``gpt-oss:20b-ctx16k``. Sie teilt sich die Gewichte mit dem Original und belegt
 keinen weiteren Plattenplatz. Benutzt wird sie, sobald sie im Profil unter
 ``[models]`` steht.
+
+Modelle ausserhalb des Rechners (Anbieter, Ollama Cloud, fremder Ollama; siehe
+llm.py) laesst das Programm aus: Ihr Fenster legt der Anbieter fest.
 """
 
 import json
@@ -25,6 +28,7 @@ import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from local_agents import llm
 from local_agents.agent import MODEL_NAME, OLLAMA_BASE_URL
 from local_agents.profile import Profile, ProfileError, load_profile
 
@@ -104,13 +108,26 @@ class ModelState:
         return (self.fixed or 0) >= CONTEXT_TOKENS
 
 
-def states(profile: Profile, call: Call = api) -> list[ModelState]:
-    """Je Modell aus dem Profil: wer es nutzt und welches Kontextfenster es hat."""
+def users_of(profile: Profile) -> dict[str, list[str]]:
+    """Je Eintrag aus dem Profil, welche Agenten ihn nutzen; "Standard" fuer alle uebrigen."""
     users: dict[str, list[str]] = {}
     users.setdefault(profile.models.get("default") or MODEL_NAME, []).append("Standard")
     for agent, name in sorted(profile.models.items()):
         if agent != "default" and name:
             users.setdefault(name, []).append(agent)
+    return users
+
+
+def remote_names(profile: Profile) -> list[str]:
+    """Eintraege aus dem Profil, die nicht lokal laufen; fuer sie gibt es hier nichts zu pruefen."""
+    return [name for name in users_of(profile) if llm.is_remote(name)]
+
+
+def states(profile: Profile, call: Call = api) -> list[ModelState]:
+    """Je lokalem Modell aus dem Profil: wer es nutzt und welches Kontextfenster es hat."""
+    users = {name: agents for name, agents in users_of(profile).items() if not llm.is_remote(name)}
+    if not users:
+        return []
     present, loaded = installed(call), loaded_contexts(call)
     return [
         ModelState(
@@ -165,11 +182,17 @@ def main(argv: list[str]) -> int:
         if not args:
             found = states(profile)
             print("\n".join(state_lines(found)))
+            skipped = remote_names(profile)
+            if skipped:
+                print(f"Nicht lokal, nichts zu prüfen: {', '.join(skipped)}")
             if not all(state.enough for state in found):
                 print("\nFestlegen: python -m local_agents.context_window einrichten [modell]")
             return 0
         if args[0] == "einrichten" and len(args) <= 2:
             original = args[1] if len(args) == 2 else profile.models.get("default") or MODEL_NAME
+            if llm.is_remote(original):
+                print(f"{original} läuft nicht lokal; eine Variante mit festem Fenster gibt es nur lokal.", file=sys.stderr)
+                return 1
             if original not in installed():
                 print(f"{original} ist in Ollama nicht installiert.", file=sys.stderr)
                 return 1

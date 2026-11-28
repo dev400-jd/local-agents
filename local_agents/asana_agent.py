@@ -13,7 +13,8 @@ from datetime import datetime, timedelta
 
 from pydantic_ai import Agent, ModelRetry, RunContext
 
-from local_agents.agent import MODEL_SETTINGS, answer_with_notes, ollama_model
+from local_agents import llm
+from local_agents.agent import MODEL_SETTINGS, answer_with_notes
 from local_agents.asana_source import (
     AsanaAccessError,
     Mention,
@@ -21,6 +22,7 @@ from local_agents.asana_source import (
     fetch_mentions,
     http_transport,
 )
+from local_agents.errors import guarded
 from local_agents.profile import EXTERNAL_UNKNOWN, OTHER, Profile, ProfileError, load_profile
 
 DEFAULT_DAYS = 14
@@ -124,7 +126,7 @@ def main(argv: list[str]) -> int:
             fetch=lambda since: fetch_mentions(since, transport),
             profile=load_profile(),
         )
-        output = answer_with_notes(asana_agent, question, deps, ollama_model(deps.profile.model_for("asana")))
+        output = answer_with_notes(asana_agent, question, deps, llm.model_for(deps.profile, "asana"))
     except (AsanaAccessError, ProfileError) as exc:
         print(exc, file=sys.stderr)
         return 1
@@ -133,4 +135,4 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    sys.exit(guarded(main, sys.argv))

@@ -37,9 +37,11 @@ from pydantic import BaseModel, Field
 from pydantic_ai import Agent, ModelRetry, RunContext
 from pydantic_ai.exceptions import UnexpectedModelBehavior
 
-from local_agents.agent import MODEL_SETTINGS, ollama_model, structured
+from local_agents import llm
+from local_agents.agent import MODEL_SETTINGS, structured
 from local_agents.asana_mirror import Mirror, MirroredTask, age_text, mirror_path
 from local_agents.dates import DAY_WORDS, mentioned_dates
+from local_agents.errors import guarded
 from local_agents.holidays import WEEKDAYS
 from local_agents.profile import ProfileError, load_profile
 
@@ -434,11 +436,11 @@ def main(argv: list[str]) -> int:
     mirror = Mirror()
     try:
         question = argv[1] if len(argv) == 2 else DEFAULT_QUESTION
-        print(answer(question, mirror, ollama_model(profile.model_for(AGENT_NAME)), datetime.now().astimezone()))
+        print(answer(question, mirror, llm.model_for(profile, AGENT_NAME), datetime.now().astimezone()))
         return 0
     finally:
         mirror.close()
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    sys.exit(guarded(main, sys.argv))

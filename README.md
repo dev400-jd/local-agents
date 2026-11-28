@@ -121,6 +121,10 @@ Anderes Modell: `LOCAL_AGENTS_MODEL=<name>` setzen. Alle Agenten sollten
 dasselbe Modell nutzen und nacheinander laufen; zwei geladene Modelle passen
 nicht in 24 GB.
 
+Läuft Ollama nicht, fehlt das Modell oder fehlt die Freigabe für ein Modell
+außerhalb des Rechners, endet jeder Befehl mit einem Hinweis samt Abhilfe statt
+mit einem Traceback (Code 1). Den Traceback zeigt `LOCAL_AGENTS_DEBUG=1`.
+
 ## Kalender-Agent
 
 Fasst Termine aus dem macOS-Kalender zusammen, ohne Frage die kommende Woche:
@@ -933,7 +937,11 @@ er gefunden wurde, und die Nähe:
 ```
 
 Antwortet das Embedding-Modell nicht, gilt die Wortsuche, und die Ausgabe sagt
-das.
+das. Das Embedding-Modell läuft immer lokal, weil es beim Indexieren den ganzen
+Bestand bekommt, nicht nur eine Frage: Hat der Name eine Vorsilbe wie
+`openai:`, enthält er `-cloud` oder zeigt `OLLAMA_BASE_URL` auf einen anderen
+Rechner, gibt es keine Bedeutungssuche, nur die Wortsuche, auch wenn die
+Agenten selbst ein Modell außerhalb nutzen.
 
 Grenzen:
 
@@ -1693,8 +1701,16 @@ default = "qwen3.8:27b-mlx"
 #                          # nachricht, stories, scrum_master, kalender, asana
 ```
 
-Die Rückmeldung auf den Plan läuft im Planungs-Agenten und nutzt dessen
-Modell (`planner`). Zwei große Modelle passen nicht gleichzeitig in den
+Ein Name ohne Vorsilbe ist ein Ollama-Modell. Hat ein Ollama-Name selbst eine
+Vorsilbe, die auch ein Anbieter sein könnte (`mistral:7b`), lehnt der Code ihn
+ab; dann `ollama:mistral:7b` schreiben. Modelle außerhalb des Rechners (eine
+Vorsilbe wie `openai:`, Ollama Cloud mit `-cloud` im Namen oder ein
+`OLLAMA_BASE_URL` auf einem anderen Rechner) laufen nur nach einer Freigabe,
+siehe [Cloud-Modelle und Abos](#cloud-modelle-und-abos-freiwillig).
+
+Die Rückmeldung auf den Plan läuft im Planungs-Agenten. Sie hat einen eigenen
+Eintrag `rueckmeldung`; fehlt er, gilt der des Planers (`planner`), dann
+`default`. Zwei große Modelle passen nicht gleichzeitig in den
 Speicher: Bekommen Agenten, die nacheinander laufen, verschiedene Modelle,
 lädt Ollama bei jedem Wechsel neu.
 
@@ -1740,6 +1756,47 @@ Läufe):
 | `gpt-oss:20b`, Reasoning niedrig | 3–8 s | sachlich richtig |
 | `qwen3.5:9b-q8_0` mit Nachdenken | 141–147 s | sachlich richtig, gutes Deutsch |
 | `qwen3.5:9b-q8_0` ohne Nachdenken | 3–6 s | erfundene Angabe („in weniger als 6 Minuten"), Grammatikfehler |
+
+## Cloud-Modelle und Abos (freiwillig)
+
+> **Datenschutz:** Standard ist das lokale Modell; dann verlässt kein Inhalt
+> den Rechner. Ein Modell außerhalb des Rechners bekommt, was der Agent dem
+> Modell zeigt: je nach Agent Termine, Kundennamen aus dem Profil, Stories,
+> Dokumente und Asana-Inhalte. Es läuft deshalb nur, wenn du es für diesen
+> Agenten freigegeben hast. Kläre vorher, ob dein Arbeitgeber und deine Kunden
+> das erlauben.
+
+Außerhalb des Rechners heißt (`local_agents/llm.py`, Funktion `choose`):
+
+| Eintrag unter `[models]` | Weg | Konto der Freigabe |
+|---|---|---|
+| `gpt-oss:20b`, `ollama:mistral:7b` | lokales Ollama | keine Freigabe nötig |
+| `gpt-oss:120b-cloud` (enthält `-cloud`) | Ollama Cloud über den eigenen Ollama | `ollama-cloud` |
+| beliebiger Name, `OLLAMA_BASE_URL` zeigt auf einen anderen Rechner | fremder Ollama | `ollama-fern` |
+| `openai:gpt-5-mini` | OpenAI-API mit eigenem Schlüssel | `openai` |
+
+Andere Vorsilben, die Pydantic AI als Anbieter kennt (`mistral:`,
+`anthropic:`, ...), lehnt der Code ab, statt zu raten.
+
+Was der Code dabei erzwingt:
+
+- **Freigabe je Konto und Agent.** Fehlt sie, bricht der Befehl mit einem
+  Hinweis ab und fragt kein Modell. Er weicht nie still auf ein anderes Modell
+  aus, weder von außen nach lokal noch umgekehrt.
+- **Hinweis je Lauf:** einmal je Prozess und Konto eine Zeile, was den Rechner
+  verlässt.
+- **Protokoll ohne Inhalte:** Vor jeder Anfrage schreibt der Code eine Zeile
+  nach `cloud.jsonl` neben der Agenten-Datenbank: Zeit, Agent, Konto, Modell
+  und Zahl der Zeichen. Lässt sich die Zeile nicht schreiben, geht die Anfrage
+  nicht hinaus.
+- **Embeddings, Stimme und Spracherkennung bleiben lokal**, ebenso die
+  Kalenderwache im Hintergrund.
+- **Harter Schalter:** Mit `LOCAL_AGENTS_NUR_LOKAL=1` läuft nichts außerhalb des
+  Rechners, auch keine Messung.
+
+Die Freigabe steht in `cloud-freigabe.json` neben der Agenten-Datenbank
+(`~/.local/share/local-agents/`). Sie gilt für eine Fassung der Hinweistexte;
+ändert sich ein Text, ist sie neu fällig.
 
 ## Profil: gemeinsames Gedächtnis der Agenten
 
@@ -1916,6 +1973,12 @@ Es gibt zwei Wege zu 16K:
   gilt dann auch für große Modelle, die schon ohne das an der Speichergrenze
   laufen.
 
+Modelle außerhalb des Rechners (Anbieter, Ollama Cloud, ein Ollama auf einem
+anderen Rechner) lässt der Befehl aus und nennt sie nur; ihr Fenster legt der
+Anbieter fest. Die Agenten lesen es dann aus dem Modellprofil von Pydantic AI
+(bei `openai:gpt-5-mini` 400 000 Tokens), ein genanntes Dokument geht dann wie
+bei einem lokalen 16K-Modell mit bis zu 24 000 Zeichen hinaus.
+
 Je Anfrage lässt sich das Fenster nicht setzen: Die OpenAI-kompatible
 Schnittstelle, über die die Agenten mit Ollama sprechen, übergeht die Angabe
 (geprüft mit Ollama 0.40), und ein Modell, das über die andere Schnittstelle
@@ -1970,8 +2033,16 @@ Modell nicht jedes Mal gleich antwortet, läuft jeder Fall mehrfach, und das
 Ergebnis ist eine Quote.
 
 Das Programm baut auf [pydantic-evals](https://ai.pydantic.dev/evals/) auf
-(Dateiformat der Fälle, wiederholtes Ausführen, Fortschrittsanzeige). Es läuft
-ohne Cloud-Dienst. Installation: `.venv/bin/pip install -e '.[evals]'`.
+(Dateiformat der Fälle, wiederholtes Ausführen, Fortschrittsanzeige). Mit
+einem lokalen Modell läuft es ohne Cloud-Dienst. Installation:
+`.venv/bin/pip install -e '.[evals]'`.
+
+`--modell` nimmt dieselben Namen wie `[models]` im Profil, auch mit Vorsilbe
+(`--modell openai:gpt-5-mini`). Läuft das Modell außerhalb des Rechners, misst
+das Programm nur mit den erfundenen Fällen aus `evals/`, nie mit den echten aus
+dem privaten Ordner. Eine Freigabe braucht das Messen nicht, wohl aber den
+Schlüssel; Hinweis und Protokoll gelten wie sonst. Für die Suche nennt
+`--modell` das Embedding-Modell, und das muss lokal sein.
 
 ```bash
 .venv/bin/python -m local_agents.evals                    # alle Agenten mit Fällen

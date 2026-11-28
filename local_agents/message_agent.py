@@ -35,8 +35,10 @@ from datetime import datetime
 from pydantic_ai import Agent, ModelRetry, RunContext
 from pydantic_ai.exceptions import UnexpectedModelBehavior
 
-from local_agents.agent import MODEL_SETTINGS, ollama_model
+from local_agents import llm
+from local_agents.agent import MODEL_SETTINGS
 from local_agents.checks import invented_numbers
+from local_agents.errors import guarded
 from local_agents.holidays import WEEKDAYS
 from local_agents.planner_agent import ANNOUNCE, ASK, DECLINE, MOVE, parse_move_title
 from local_agents.profile import Profile, ProfileError, load_profile
@@ -486,7 +488,7 @@ def main(argv: list[str], store: Store | None = None, now: datetime | None = Non
                 print("Es gibt keine offene Verschiebe-Aufgabe zu einem Termin, der noch bevorsteht.")
                 return 0
         event = event_of(store, task)
-        model = ollama_model(profile.model_for(AGENT_NAME))
+        model = llm.model_for(profile, AGENT_NAME)
         try:
             result = draft(task, event, profile, store, model, fresh, now=now)
         except NoMessageTask as exc:
@@ -512,4 +514,4 @@ def main(argv: list[str], store: Store | None = None, now: datetime | None = Non
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    sys.exit(guarded(main, sys.argv))

@@ -33,9 +33,8 @@ from datetime import date, datetime
 
 from pydantic_ai.exceptions import ModelAPIError
 
-from local_agents import keychain
-from local_agents.agent import ollama_model
-from local_agents.errors import explain
+from local_agents import keychain, llm
+from local_agents.errors import explain, guarded
 from local_agents.holidays import is_public_holiday
 from local_agents.profile import Profile, ProfileError, load_profile, profile_path
 from local_agents.scrum_master import (
@@ -255,7 +254,7 @@ def main(argv: list[str]) -> int:
             )
             return 1
         service = TelegramService(
-            api, profile.telegram_chat_id, Store(), profile, ollama_model(profile.model_for(AGENT_NAME))
+            api, profile.telegram_chat_id, Store(), profile, llm.model_for(profile, AGENT_NAME)
         )
         service.skip_past(datetime.now())
         api.updates(timeout=0)  # Nachrichten aus der Zeit vor dem Start nicht nachholen
@@ -278,4 +277,4 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    sys.exit(guarded(main, sys.argv))

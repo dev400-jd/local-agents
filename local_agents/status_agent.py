@@ -17,8 +17,9 @@ from datetime import datetime, timedelta
 
 from pydantic_ai import Agent, RunContext
 
-from local_agents import sync
-from local_agents.agent import MODEL_SETTINGS, answer_with_notes, ollama_model
+from local_agents import llm, sync
+from local_agents.agent import MODEL_SETTINGS, answer_with_notes
+from local_agents.errors import guarded
 from local_agents.holidays import WEEKDAYS
 from local_agents.profile import Profile, ProfileError, load_profile
 from local_agents.store import IN_PROGRESS, OPEN, Store, StoredEvent, Task
@@ -220,9 +221,9 @@ def main(argv: list[str]) -> int:
         return 1
     deps = StatusDeps(now=datetime.now(), store=Store(), profile=profile)
     sync.refresh(deps.store, profile, deps.now)
-    print(answer(question, deps, ollama_model(profile.model_for(AGENT_NAME))))
+    print(answer(question, deps, llm.model_for(profile, AGENT_NAME)))
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    sys.exit(guarded(main, sys.argv))

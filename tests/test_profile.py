@@ -175,6 +175,14 @@ class TestModels(unittest.TestCase):
         self.assertEqual(profile.model_for("termin"), "gross")
         self.assertEqual(Profile().model_for("termin"), "")
 
+    def test_feedback_follows_the_planner_unless_it_has_its_own(self) -> None:
+        self.assertEqual(Profile(models={"default": "gross", "planner": "plan"}).model_for("rueckmeldung"), "plan")
+        self.assertEqual(Profile(models={"default": "gross"}).model_for("rueckmeldung"), "gross")
+        self.assertEqual(
+            Profile(models={"planner": "plan", "rueckmeldung": "eigen"}).model_for("rueckmeldung"), "eigen"
+        )
+        self.assertEqual(Profile(models={"planner": "plan"}).model_for("status"), "")
+
 
 if __name__ == "__main__":
     unittest.main()

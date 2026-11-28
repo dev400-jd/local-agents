@@ -13,7 +13,8 @@ from datetime import date
 
 from pydantic_ai import Agent, ModelRetry, RunContext
 
-from local_agents.agent import MODEL_SETTINGS, answer_with_notes, ollama_model
+from local_agents import llm
+from local_agents.agent import MODEL_SETTINGS, answer_with_notes
 from local_agents.calendar_events import (
     CalendarAccessError,
     Event,
@@ -21,6 +22,7 @@ from local_agents.calendar_events import (
     format_events,
     next_week,
 )
+from local_agents.errors import guarded
 from local_agents.holidays import STATES, WEEKDAYS, holiday_note, is_public_holiday
 from local_agents.planning import move_suggestions
 from local_agents.profile import INTERNAL, Profile, ProfileError, load_profile
@@ -183,7 +185,7 @@ def main(argv: list[str]) -> int:
     question = argv[1] if len(argv) == 2 else DEFAULT_QUESTION
     try:
         deps = CalendarDeps(today=date.today(), profile=load_profile())
-        output = answer(question, deps, ollama_model(deps.profile.model_for("kalender")))
+        output = answer(question, deps, llm.model_for(deps.profile, "kalender"))
     except (CalendarAccessError, ProfileError) as exc:
         print(exc, file=sys.stderr)
         return 1
@@ -192,4 +194,4 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    sys.exit(guarded(main, sys.argv))

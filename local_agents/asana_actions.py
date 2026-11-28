@@ -59,13 +59,14 @@ from pydantic import BaseModel, Field
 from pydantic_ai import Agent, RunContext
 from pydantic_ai.exceptions import UnexpectedModelBehavior
 
-from local_agents import asana_attach, asana_describe, asana_mirror
-from local_agents.agent import MODEL_NAME, MODEL_SETTINGS, ollama_model, structured
+from local_agents import asana_attach, asana_describe, asana_mirror, llm
+from local_agents.agent import MODEL_SETTINGS, structured
 from local_agents.asana_attach import Candidate, Finder, NoAttachments
 from local_agents.asana_describe import Drafter, NoDescription
 from local_agents.asana_source import API_URL, AsanaAccessError, Transport, _explain, asana_token, http_transport
 from local_agents.asana_tasks import _day, _one_day
 from local_agents.asana_tasks import _words as _all_words
+from local_agents.errors import guarded
 from local_agents.profile import Profile, ProfileError, load_profile
 from local_agents.store import db_path
 
@@ -1133,20 +1134,16 @@ def description_drafter(profile: Profile):
 
     def drafter(task: str, hint: str) -> asana_describe.Draft:
         from local_agents import search
-        from local_agents.context_window import OllamaError, fixed_context
         from local_agents.store import Store
 
         store, index = Store(), search.Index()
         opened.extend((store, index))
         search.refresh(index, profile, store)
         embedder = search.prepare_meaning(index, profile)
-        name = profile.model_for(asana_describe.AGENT_NAME)
-        try:
-            large = (fixed_context(name or MODEL_NAME) or 0) >= asana_describe.LARGE_CONTEXT
-        except OllamaError:
-            large = False
+        large = (llm.context_tokens(profile, asana_describe.AGENT_NAME) or 0) >= asana_describe.LARGE_CONTEXT
         budget = asana_describe.LARGE_BUDGET if large else asana_describe.SMALL_BUDGET
-        return asana_describe.draft(index, task, hint, ollama_model(name), embedder, budget)
+        model = llm.model_for(profile, asana_describe.AGENT_NAME)
+        return asana_describe.draft(index, task, hint, model, embedder, budget)
 
     try:
         yield drafter
@@ -1202,7 +1199,7 @@ def main(argv: list[str]) -> int:
             if argv[1] == "rueckgaengig":
                 result = undo_last(profile, transport, writer, journal, now, confirm)
             else:
-                model = ollama_model(profile.model_for(AGENT_NAME))
+                model = llm.model_for(profile, AGENT_NAME)
                 with description_drafter(profile) as drafter, attachment_finder(profile) as finder:
                     result = act(
                         argv[1], profile, model, transport, writer, journal, now, confirm, drafter=drafter, finder=finder
@@ -1224,4 +1221,4 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    sys.exit(guarded(main, sys.argv))

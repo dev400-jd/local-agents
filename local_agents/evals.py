@@ -5,7 +5,7 @@ Aufruf:
   python -m local_agents.evals scrum_master status   nur diese Agenten (scrum_master,
                                                      rueckmeldung, status, termin, stories)
   python -m local_agents.evals --laeufe 3            jeden Fall dreimal (Standard 5)
-  python -m local_agents.evals --modell NAME         anderes Ollama-Modell
+  python -m local_agents.evals --modell NAME         anderes Modell, wie unter [models] im Profil
   python -m local_agents.evals --fall Daily          nur Faelle mit "Daily" im Namen
   python -m local_agents.evals --liste               Faelle zeigen, nichts ausfuehren
   python -m local_agents.evals --schema              Schema-Dateien der Falldateien neu schreiben
@@ -27,7 +27,8 @@ Namen des Agenten (``scrum_master.yaml``, ``scrum_master-alltag.yaml``):
 - ``evals/`` im Repo: erfundene Faelle.
 - ``~/.local/share/local-agents/evals/`` (oder ``LOCAL_AGENTS_EVALS``): echte
   Faelle aus dem Alltag. Sie enthalten Termintitel und Story-Inhalte und
-  bleiben deshalb ausserhalb des Repos.
+  bleiben deshalb ausserhalb des Repos. Laeuft das Modell ausserhalb des
+  Rechners (llm.py), misst das Programm nur mit den erfundenen Faellen.
 
 Jeder Messlauf wird in ``ergebnisse.jsonl`` im zweiten Ordner festgehalten; die
 Ausgabe nennt, was sich gegenueber dem letzten Lauf mit demselben Modell
@@ -45,7 +46,9 @@ from pathlib import Path
 
 from pydantic_evals import Case
 
-from local_agents.agent import MODEL_NAME, OUTPUT_MODE, ollama_model
+from local_agents import llm, search
+from local_agents.agent import MODEL_NAME, OUTPUT_MODE
+from local_agents.errors import guarded
 from local_agents.eval_suites import AGENTS
 from local_agents.profile import Profile, ProfileError, load_profile
 
@@ -85,6 +88,11 @@ class CaseResult:
 
 def private_dir() -> Path:
     return Path(os.environ.get("LOCAL_AGENTS_EVALS", DEFAULT_PRIVATE_DIR))
+
+
+def case_folders(remote: bool) -> list[Path]:
+    """Wo die Faelle liegen. Mit einem Modell ausserhalb des Rechners nur die erfundenen aus dem Repo."""
+    return [REPO_CASES] if remote else [REPO_CASES, private_dir()]
 
 
 def schema_path(agent: str, folder: Path = REPO_CASES) -> Path:
@@ -333,18 +341,28 @@ def main(argv: list[str]) -> int:
         print("--laeufe braucht eine ganze Zahl ab 1.", file=sys.stderr)
         return 2
     try:
-        cases = load_cases([REPO_CASES, private_dir()])
-    except CaseError as exc:
-        print(exc, file=sys.stderr)
-        return 1
-    try:
         profile = load_profile()
     except ProfileError:
         profile = Profile()
+    # Ausserhalb des Rechners nur die erfundenen Faelle; die echten liest das Programm nur, wenn es sie braucht.
+    remote = {
+        agent: suite.uses_model and llm.is_remote(options["--modell"] or profile.model_for(agent))
+        for agent, suite in AGENTS.items()
+    }
+    try:
+        repo_cases = load_cases(case_folders(remote=True))
+        local = not all(remote[agent] for agent in wanted or AGENTS)
+        cases = load_cases(case_folders(remote=False)) if local else repo_cases
+    except CaseError as exc:
+        print(exc, file=sys.stderr)
+        return 1
     word = options["--fall"].casefold()
     exit_code = 0
     for agent in wanted or sorted(cases):
-        selected = [case for case in cases.get(agent, []) if word in case.name.casefold()]
+        if remote[agent]:
+            print(f"{agent}: Das Modell läuft nicht lokal, gemessen wird nur mit den Fällen aus evals/.", file=sys.stderr)
+        pool = repo_cases if remote[agent] else cases
+        selected = [case for case in pool.get(agent, []) if word in case.name.casefold()]
         if not selected:
             print(f"{agent}: keine Fälle.")
             continue
@@ -355,12 +373,20 @@ def main(argv: list[str]) -> int:
             continue
         uses_model = AGENTS[agent].uses_model
         name = options["--modell"] or profile.model_for(agent)
+        # Ohne Sprachmodell (die Suche): --modell nennt das Embedding-Modell, sonst nur Wortsuche.
+        embedding = "" if uses_model else options["--modell"]
+        if embedding:
+            try:
+                search.local_embedder(embedding)
+            except search.EmbeddingError as exc:
+                print(f"{agent}: Bedeutungssuche nicht verfügbar, nur Wortsuche: {exc}", file=sys.stderr)
+                embedding = ""
         results = evaluate(
             agent,
             selected,
-            # Ohne Sprachmodell (die Suche): --modell nennt das Embedding-Modell, sonst nur Wortsuche.
-            ollama_model(name) if uses_model else (options["--modell"] or None),
-            (name or MODEL_NAME) if uses_model else (options["--modell"] or NO_MODEL),
+            # Messen braucht keine Freigabe (nur erfundene Faelle), aber den Schluessel.
+            llm.model_for(profile, agent, spec=options["--modell"], measuring=True) if uses_model else (embedding or None),
+            (name or MODEL_NAME) if uses_model else (embedding or NO_MODEL),
             # Ohne Sprachmodell kommt jedes Mal dasselbe heraus.
             int(options["--laeufe"]) if uses_model else 1,
             # Ein Teil-Lauf wuerde den Vergleich verfaelschen, also nicht festhalten.
@@ -375,4 +401,4 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    sys.exit(guarded(main, sys.argv))

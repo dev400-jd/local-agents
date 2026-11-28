@@ -18,8 +18,9 @@ gespeichert ist.
 import sys
 from datetime import datetime
 
-from local_agents import meeting_agent, message_agent, status_agent, sync
-from local_agents.agent import format_notes, ollama_model
+from local_agents import llm, meeting_agent, message_agent, status_agent, sync
+from local_agents.agent import format_notes
+from local_agents.errors import guarded
 from local_agents.profile import Profile, ProfileError, load_profile
 from local_agents.store import Store
 
@@ -77,7 +78,7 @@ def main(argv: list[str]) -> int:
             now,
             store,
             profile,
-            lambda agent: ollama_model(profile.model_for(agent)),
+            lambda agent: llm.model_for(profile, agent),
             fresh="--neu" in argv,
         )
     )
@@ -85,4 +86,4 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    sys.exit(guarded(main, sys.argv))

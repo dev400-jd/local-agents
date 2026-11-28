@@ -1,8 +1,10 @@
 """Tests fuer die Pruefung des Kontextfensters; Ollama wird nicht angesprochen."""
 
 import unittest
+from unittest import mock
 
 from local_agents import context_window as cw
+from local_agents import llm
 from local_agents.profile import Profile
 
 
@@ -74,6 +76,15 @@ class TestContextWindow(unittest.TestCase):
             ],
         )
         self.assertIn("nutzt kein Agent", cw.profile_hint("anderes:1b", "anderes:1b-ctx16k", profile)[0])
+
+    def test_models_outside_the_computer_are_skipped(self) -> None:
+        profile = Profile(models={"default": "gpt-oss:120b-cloud", "fragen": "openai:gpt-5-mini", "status": "klein:1b"})
+        ollama = FakeOllama({"klein:1b": "num_ctx 16384"})
+        with mock.patch.object(llm.defaults, "OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1"):
+            self.assertEqual([state.name for state in cw.states(profile, ollama)], ["klein:1b"])
+            self.assertEqual(cw.remote_names(profile), ["gpt-oss:120b-cloud", "openai:gpt-5-mini"])
+        with mock.patch.object(llm.defaults, "OLLAMA_BASE_URL", "http://gpu-server.example:11434/v1"):
+            self.assertEqual(cw.states(profile, self.fail), [])  # einen fremden Ollama nicht fragen
 
 
 if __name__ == "__main__":

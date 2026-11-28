@@ -1,17 +1,48 @@
-"""Tests fuer die Modellschicht: Aufloesung der Eintraege unter [models]."""
+"""Tests fuer die Modellschicht: Aufloesung, Freigabe, Huelle, Hinweis und Protokoll.
 
+Freigabe und Protokoll liegen in temporaeren Ordnern; kein Test fragt ein echtes
+Modell oder den echten Schluesselbund.
+"""
+
+import json
+import os
+import re
+import tempfile
 import unittest
+import warnings
+from pathlib import Path
+from unittest import mock
 
-from pydantic_ai import models
+from pydantic_ai import Agent, models
+from pydantic_ai.messages import ModelResponse, TextPart
+from pydantic_ai.models.function import FunctionModel
+from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers import infer_provider_class
+from pydantic_ai.providers.ollama import OllamaProvider
 
-from local_agents import llm
-from local_agents.profile import ProfileError
+from local_agents import (
+    asana_actions,
+    asana_describe,
+    asana_tasks,
+    ask,
+    feedback,
+    llm,
+    meeting_agent,
+    message_agent,
+    planner_agent,
+    scrum_master,
+    search,
+    status_agent,
+    stories,
+)
+from local_agents.agent import MODEL_SETTINGS
+from local_agents.profile import Profile, ProfileError
 
 models.ALLOW_MODEL_REQUESTS = False
 
 HERE = "http://127.0.0.1:11434/v1"
 ELSEWHERE = "http://gpu-server.example:11434/v1"
+PACKAGE = Path(llm.__file__).resolve().parent
 
 
 class TestChoose(unittest.TestCase):
@@ -105,6 +136,316 @@ class TestRegistry(unittest.TestCase):
         for prefix in llm.PREFIXES:
             self.assertNotIn(prefix, llm.PLANNED)
             self.assertNotEqual(prefix, "ollama")
+
+
+def consent(account: str, agents: list[str], **extra) -> dict:
+    """Eine gueltige Freigabe, wie ``einrichten`` sie schreibt."""
+    entry = {"agenten": agents, "datum": "2026-11-28T10:00:00", "hintergrund": False, **extra}
+    return {"fassung": llm.NOTICE_VERSION, "fingerabdruck": llm.fingerprint(), "konten": {account: entry}}
+
+
+class LlmCase(unittest.TestCase):
+    """Freigabe und Protokoll in einem temporaeren Ordner, Hinweise gesammelt statt auf stderr."""
+
+    def setUp(self) -> None:
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.consent_file = self.folder / llm.CONSENT_NAME
+        self.protocol = self.folder / llm.PROTOCOL_NAME
+        self.notices: list[str] = []
+        llm._NOTICED.clear()
+        self.addCleanup(llm._NOTICED.clear)
+        self.enterContext(mock.patch.dict(os.environ, {llm.ONLY_LOCAL_ENV: ""}))
+        self.enterContext(mock.patch.object(llm.defaults, "OLLAMA_BASE_URL", HERE))
+
+    def grant(self, account: str, agents: list[str], **extra) -> None:
+        self.consent_file.write_text(json.dumps(consent(account, agents, **extra)), encoding="utf-8")
+
+    def build(self, profile: Profile, agent: str, key: str = "sk-test", **options):
+        return llm.model_for(
+            profile,
+            agent,
+            notice=self.notices.append,
+            consent_file=self.consent_file,
+            protocol=self.protocol,
+            secret=lambda env, service: key,
+            **options,
+        )
+
+    def refused(self, profile: Profile, agent: str, **options) -> str:
+        with self.assertRaises(llm.LlmError) as caught:
+            self.build(profile, agent, **options)
+        return str(caught.exception)
+
+
+class TestLocalUnchanged(LlmCase):
+    def test_local_model_is_the_plain_ollama_model(self) -> None:
+        for models_entry, expected in (({}, llm.defaults.MODEL_NAME), ({"status": "qwen3.5:9b-q8_0"}, "qwen3.5:9b-q8_0"),
+                                       ({"status": "ollama:mistral:7b"}, "mistral:7b")):
+            model = self.build(Profile(models=models_entry), "status")
+            self.assertIs(type(model), OpenAIChatModel)
+            self.assertEqual(model.model_name, expected)
+            self.assertIsInstance(model._provider, OllamaProvider)
+            self.assertEqual(str(model.client.base_url).rstrip("/"), HERE.rstrip("/"))
+        self.assertEqual(self.notices, [])
+        self.assertFalse(self.protocol.exists())
+
+    def test_local_needs_no_consent_even_with_the_switch(self) -> None:
+        with mock.patch.dict(os.environ, {llm.ONLY_LOCAL_ENV: "1"}):
+            self.assertIs(type(self.build(Profile(), "fragen")), OpenAIChatModel)
+
+
+class TestConsent(LlmCase):
+    CLOUD = Profile(models={"status": "gpt-oss:120b-cloud"})
+
+    def test_without_consent_nothing_is_built(self) -> None:
+        text = self.refused(self.CLOUD, "status")
+        self.assertIn("status soll über Ollama Cloud laufen (gpt-oss:120b-cloud), das ist nicht freigegeben.", text)
+        self.assertIn("python -m local_agents.llm einrichten", text)
+        self.assertEqual(self.notices, [])
+
+    def test_consent_counts_per_account_and_agent(self) -> None:
+        self.grant("ollama-cloud", ["fragen"])
+        self.assertIn("nicht freigegeben", self.refused(self.CLOUD, "status"))
+        self.grant("openai", ["status"])
+        self.assertIn("nicht freigegeben", self.refused(self.CLOUD, "status"))
+        self.grant("ollama-cloud", ["status"])
+        self.assertTrue(llm.is_cloud(self.build(self.CLOUD, "status")))
+
+    def test_old_version_or_changed_texts_need_a_new_consent(self) -> None:
+        data = consent("ollama-cloud", ["status"])
+        self.consent_file.write_text(json.dumps({**data, "fassung": llm.NOTICE_VERSION - 1}), encoding="utf-8")
+        self.assertIn("neu fällig", self.refused(self.CLOUD, "status"))
+        self.grant("ollama-cloud", ["status"])
+        self.assertEqual(llm.consent_problem(llm.load_consent(self.consent_file), "ollama-cloud", "status"), "")
+        changed = llm.DataClass("Termine", "Ein geänderter Satz.")
+        with mock.patch.dict(llm.CLASSES, {"termine": changed}):
+            self.assertIn("neu fällig", self.refused(self.CLOUD, "status"))
+
+    def test_broken_file_is_no_consent(self) -> None:
+        self.consent_file.write_text("{kaputt", encoding="utf-8")
+        self.assertIn("nicht lesbar", self.refused(self.CLOUD, "status"))
+
+    def test_unattended_needs_consent_for_the_background(self) -> None:
+        self.grant("ollama-cloud", ["status"])
+        self.assertIn("ohne dich am Rechner", self.refused(self.CLOUD, "status", unattended=True))
+        self.grant("ollama-cloud", ["status"], hintergrund=True)
+        self.assertTrue(llm.is_cloud(self.build(self.CLOUD, "status", unattended=True)))
+
+    def test_hard_switch_refuses_everything_outside(self) -> None:
+        self.grant("ollama-cloud", ["status"])
+        with mock.patch.dict(os.environ, {llm.ONLY_LOCAL_ENV: "1"}):
+            self.assertIn("LOCAL_AGENTS_NUR_LOKAL=1", self.refused(self.CLOUD, "status"))
+            self.assertIn("LOCAL_AGENTS_NUR_LOKAL=1", self.refused(self.CLOUD, "status", measuring=True))
+
+    def test_remote_ollama_host_needs_consent(self) -> None:
+        with mock.patch.object(llm.defaults, "OLLAMA_BASE_URL", ELSEWHERE):
+            self.assertIn("Ollama auf einem anderen Rechner", self.refused(Profile(), "status"))
+            self.grant("ollama-fern", ["status"])
+            model = self.build(Profile(), "status")
+        self.assertTrue(llm.is_cloud(model))
+        self.assertEqual(str(model.wrapped.client.base_url).rstrip("/"), ELSEWHERE)
+
+    def test_measuring_needs_the_key_but_no_consent(self) -> None:
+        profile = Profile(models={"status": "openai:gpt-5-mini"})
+        self.assertIn("nicht freigegeben", self.refused(profile, "status"))
+        text = self.refused(profile, "status", measuring=True, key="")
+        self.assertIn("python -m local_agents.llm schluessel openai", text)
+        self.assertIn("OPENAI_API_KEY", text)
+        self.assertTrue(llm.is_cloud(self.build(profile, "status", measuring=True)))
+
+    def test_feedback_has_its_own_consent(self) -> None:
+        profile = Profile(models={"planner": "gpt-oss:120b-cloud"})
+        self.grant("ollama-cloud", ["planner"])
+        self.assertTrue(llm.is_cloud(self.build(profile, "planner")))
+        self.assertIn("rueckmeldung soll über Ollama Cloud", self.refused(profile, "rueckmeldung"))
+
+
+class TestCloudModel(LlmCase):
+    def test_key_goes_explicitly_to_the_provider_and_into_no_text(self) -> None:
+        self.grant("openai", ["fragen"])
+        environment = {"OPENAI_API_KEY": "sk-aus-der-umgebung", "OPENAI_BASE_URL": "http://anderswo.example/v1"}
+        with mock.patch.dict(os.environ, environment):
+            model = self.build(Profile(models={"fragen": "openai:gpt-5-mini"}), "fragen", key="sk-GEHEIM-4711")
+        self.assertEqual(model.wrapped.client.api_key, "sk-GEHEIM-4711")
+        self.assertEqual(str(model.wrapped.client.base_url).rstrip("/"), llm.OPENAI_URL)
+        for text in (repr(model), str(model), repr(model.wrapped), "\n".join(self.notices)):
+            self.assertNotIn("GEHEIM", text)
+
+    def test_notice_once_per_process_and_account(self) -> None:
+        self.grant("ollama-cloud", ["status", "fragen"])
+        profile = Profile(models={"default": "gpt-oss:120b-cloud"})
+        self.build(profile, "status")
+        self.build(profile, "fragen")
+        self.assertEqual(len(self.notices), 1)
+        self.assertEqual(
+            self.notices[0],
+            "Hinweis: status läuft über Ollama Cloud (gpt-oss:120b-cloud); Termine, Kundennamen, Arbeitsstand "
+            "verlassen den Rechner. Übersicht: python -m local_agents.llm",
+        )
+        self.grant("openai", ["status"])
+        self.build(Profile(models={"status": "openai:gpt-5-mini"}), "status")
+        self.assertEqual(len(self.notices), 2)
+
+    def wrapped(self, seen: list, neutral: bool = True) -> llm.CloudModel:
+        def respond(messages, info) -> ModelResponse:
+            return ModelResponse(parts=[TextPart("Antwort ANTWORT-0815")])
+
+        class Recording(FunctionModel):
+            async def request(self, messages, model_settings, parameters):
+                seen.append(model_settings)
+                return await super().request(messages, model_settings, parameters)
+
+        return llm.CloudModel(
+            Recording(respond, model_name="beispiel"), agent="fragen", account="openai",
+            log_path=self.protocol, neutral_effort=neutral,
+        )
+
+    def run_agent(self, model) -> str:
+        agent = Agent(instructions="Auftrag mit AUFTRAG-GEHEIM", model_settings=MODEL_SETTINGS)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # FunctionModel kennt "thinking" nicht
+            return agent.run_sync("Frage mit KUNDE-ACME", model=model).output
+
+    def test_effort_becomes_thinking_for_providers(self) -> None:
+        seen: list = []
+        self.assertEqual(self.run_agent(self.wrapped(seen)), "Antwort ANTWORT-0815")
+        self.assertNotIn("openai_reasoning_effort", seen[0])
+        self.assertEqual(seen[0]["thinking"], "low")
+        self.assertEqual(seen[0]["max_tokens"], MODEL_SETTINGS["max_tokens"])
+
+    def test_ollama_routes_keep_the_effort(self) -> None:
+        seen: list = []
+        self.run_agent(self.wrapped(seen, neutral=False))
+        self.assertEqual(seen[0]["openai_reasoning_effort"], "low")
+        self.assertNotIn("thinking", seen[0])
+
+    def test_protocol_has_counts_but_no_content(self) -> None:
+        self.run_agent(self.wrapped([]))
+        text = self.protocol.read_text(encoding="utf-8")
+        (line,) = [json.loads(row) for row in text.splitlines()]
+        self.assertEqual(set(line), {"zeit", "agent", "konto", "modell", "zeichen"})
+        self.assertEqual((line["agent"], line["konto"], line["modell"]), ("fragen", "openai", "beispiel"))
+        self.assertGreaterEqual(line["zeichen"], len("Auftrag mit AUFTRAG-GEHEIM") + len("Frage mit KUNDE-ACME"))
+        for secret in ("AUFTRAG-GEHEIM", "KUNDE-ACME", "ANTWORT-0815"):
+            self.assertNotIn(secret, text)
+
+    def test_unwritable_protocol_sends_nothing(self) -> None:
+        seen: list = []
+        model = self.wrapped(seen)
+        model.log_path = self.folder / "datei" / "cloud.jsonl"
+        (self.folder / "datei").write_text("kein Ordner", encoding="utf-8")
+        with self.assertRaises(llm.LlmError):
+            self.run_agent(model)
+        self.assertEqual(seen, [])
+
+    def test_provider_errors_are_marked_with_the_account(self) -> None:
+        from pydantic_ai.exceptions import ModelAuthenticationError
+
+        from local_agents import errors
+
+        def respond(messages, info):
+            raise ModelAuthenticationError("gpt-5-mini", "invalid key")
+
+        model = llm.CloudModel(FunctionModel(respond), agent="fragen", account="openai", log_path=self.protocol)
+        with self.assertRaises(ModelAuthenticationError) as caught:
+            self.run_agent(model)
+        self.assertIn("schluessel openai", errors.explain(caught.exception))
+
+
+class TestContextTokens(unittest.TestCase):
+    def test_local_asks_ollama_remote_reads_the_model_profile(self) -> None:
+        def ollama(path: str, payload: dict | None) -> dict:
+            return {"parameters": "num_ctx 16384"} if payload == {"model": "gpt-oss:20b-ctx16k"} else {}
+
+        with mock.patch.object(llm.defaults, "OLLAMA_BASE_URL", HERE):
+            self.assertEqual(llm.context_tokens(Profile(models={"fragen": "gpt-oss:20b-ctx16k"}), "fragen", ollama), 16384)
+            self.assertIsNone(llm.context_tokens(Profile(models={"fragen": "gpt-oss:20b"}), "fragen", ollama))
+            self.assertEqual(llm.context_tokens(Profile(models={"fragen": "openai:gpt-5-mini"}), "fragen", self.fail), 400000)
+            self.assertIsNone(llm.context_tokens(Profile(models={"fragen": "gpt-oss:120b-cloud"}), "fragen", self.fail))
+            self.assertIsNone(llm.context_tokens(Profile(models={"fragen": "mistral:7b"}), "fragen", self.fail))
+        with mock.patch.object(llm.defaults, "OLLAMA_BASE_URL", ELSEWHERE):  # einen fremden Ollama nicht fragen
+            self.assertIsNone(llm.context_tokens(Profile(), "fragen", self.fail))
+
+
+class TestTables(unittest.TestCase):
+    MODEL_AGENTS = (
+        ask.AGENT_NAME, asana_tasks.AGENT_NAME, asana_actions.AGENT_NAME, asana_describe.AGENT_NAME,
+        meeting_agent.AGENT_NAME, message_agent.AGENT_NAME, feedback.AGENT_NAME, planner_agent.AGENT_NAME,
+        status_agent.AGENT_NAME, scrum_master.AGENT_NAME, stories.AGENT_NAME, "kalender", "asana", "datei",
+    )
+
+    def test_every_agent_with_a_model_says_what_leaves(self) -> None:
+        self.assertEqual(set(llm.AGENT_CLASSES), set(self.MODEL_AGENTS))
+        for agent, data in llm.AGENT_CLASSES.items():
+            self.assertTrue(data.classes and data.detail and data.label, agent)
+            self.assertLessEqual(set(data.classes), set(llm.CLASSES), agent)
+
+    def test_presets_only_name_known_agents(self) -> None:
+        self.assertEqual(set(llm.PRESETS), {"Steuern", "Tag", "Wissen", "Alle"})
+        for name, agents in llm.PRESETS.items():
+            self.assertLessEqual(set(agents), set(llm.AGENT_CLASSES), name)
+        self.assertEqual(set(llm.PRESETS["Alle"]), set(llm.AGENT_CLASSES))
+
+    def test_largest_amounts_match_the_code(self) -> None:
+        def german(number: int) -> str:
+            return f"{number:,}".replace(",", ".")
+
+        self.assertIn(german(ask.ENTRY_BUDGET), llm.AGENT_CLASSES["fragen"].detail)
+        self.assertIn(german(ask.LARGE_BUDGET), llm.AGENT_CLASSES["fragen"].detail)
+        self.assertIn(german(asana_describe.SMALL_BUDGET), llm.AGENT_CLASSES["asana_beschreibung"].detail)
+        self.assertIn(german(asana_describe.LARGE_BUDGET), llm.AGENT_CLASSES["asana_beschreibung"].detail)
+        from local_agents.agent import MAX_FILE_CHARS
+
+        self.assertIn(german(MAX_FILE_CHARS), llm.AGENT_CLASSES["datei"].detail)
+
+    def test_fingerprint_matches_the_version(self) -> None:
+        self.assertEqual(
+            llm.fingerprint(),
+            llm.NOTICE_FINGERPRINT,
+            f"Die Hinweise haben sich geändert: NOTICE_VERSION erhöhen und NOTICE_FINGERPRINT = "
+            f"\"{llm.fingerprint()}\" setzen. Damit ist die Freigabe neu fällig.",
+        )
+
+
+class TestEmbeddingsStayLocal(unittest.TestCase):
+    def test_only_local_embedding_models(self) -> None:
+        with mock.patch.object(llm.defaults, "OLLAMA_BASE_URL", HERE):
+            self.assertTrue(callable(search.local_embedder("bge-m3")))
+            for name in ("openai:text-embedding-3-small", "bge-m3-cloud", "mistral:embed"):
+                with self.assertRaises(search.EmbeddingError, msg=name):
+                    search.local_embedder(name)
+        with mock.patch.object(llm.defaults, "OLLAMA_BASE_URL", ELSEWHERE):
+            with self.assertRaises(search.EmbeddingError) as caught:
+                search.local_embedder("bge-m3")
+        self.assertIn("nur lokal", str(caught.exception))
+
+    def test_meaning_search_falls_back_to_words(self) -> None:
+        index = search.Index(":memory:")
+        self.addCleanup(index.close)
+        notes: list[str] = []
+        with mock.patch.object(llm.defaults, "OLLAMA_BASE_URL", ELSEWHERE):
+            self.assertIsNone(search.prepare_meaning(index, Profile(search_embeddings="bge-m3"), notes))
+        self.assertTrue(notes[0].startswith("Bedeutungssuche nicht verfügbar, nur Wortsuche: Embeddings laufen nur lokal"))
+
+
+class TestSourceGuard(unittest.TestCase):
+    """Nur die Modellschicht baut Modelle; Embeddings nur ueber den lokalen Weg."""
+
+    ALLOWED = {
+        "ollama_model(": {"agent.py", "llm.py"},
+        "OllamaProvider(": {"agent.py", "llm.py"},
+        "ollama_embedder(": {"search.py"},
+    }
+
+    def test_model_construction_only_in_the_model_layer(self) -> None:
+        for path in sorted(PACKAGE.glob("*.py")):
+            text = path.read_text(encoding="utf-8")
+            for needle, allowed in self.ALLOWED.items():
+                if path.name not in allowed:
+                    self.assertNotIn(needle, text, f"{path.name} baut selbst: {needle}")
+        search_text = (PACKAGE / "search.py").read_text(encoding="utf-8")
+        calls = re.findall(r"(?<!def )ollama_embedder\(", search_text)
+        self.assertEqual(len(calls), 1, "ollama_embedder nur hinter local_embedder aufrufen")
 
 
 if __name__ == "__main__":

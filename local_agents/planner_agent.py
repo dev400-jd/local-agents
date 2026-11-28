@@ -33,11 +33,12 @@ from datetime import date, datetime, timedelta
 
 from pydantic_ai import Agent, ModelRetry, RunContext
 
-from local_agents import feedback, listen, voice
-from local_agents.agent import MODEL_SETTINGS, answer_with_notes, format_notes, ollama_model
+from local_agents import feedback, listen, llm, voice
+from local_agents.agent import MODEL_SETTINGS, answer_with_notes, format_notes
 from local_agents.briefing import spoken_summary
 from local_agents.calendar_agent import MAX_RANGE_DAYS, is_holiday_entry
 from local_agents.calendar_events import CalendarAccessError, Event, fetch_events, next_week
+from local_agents.errors import guarded
 from local_agents.holidays import WEEKDAYS
 from local_agents.planning import is_large_round, move_groups
 from local_agents.profile import Profile, ProfileError, load_profile
@@ -427,7 +428,7 @@ def main(argv: list[str]) -> int:
     try:
         profile = load_profile()
         deps = PlannerDeps(today=date.today(), store=Store(), profile=profile)
-        model = ollama_model(profile.model_for(AGENT_NAME))
+        model = llm.model_for(profile, AGENT_NAME)
         output = run(question, deps, model)
     except (CalendarAccessError, ProfileError) as exc:
         print(exc, file=sys.stderr)
@@ -463,7 +464,7 @@ def main(argv: list[str]) -> int:
         except (EOFError, KeyboardInterrupt):
             print()
             return 0
-    outcome = feedback.handle(answer, deps.store, profile, deps.today, model)
+    outcome = feedback.handle(answer, deps.store, profile, deps.today, llm.model_for(profile, feedback.AGENT_NAME))
     # Mit der Antwort gilt der Plan als abgesegnet; darauf baut der Status-Agent auf.
     approval = deps.store.start_run(APPROVAL)
     deps.store.finish_run(
@@ -475,4 +476,4 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    sys.exit(guarded(main, sys.argv))

@@ -27,7 +27,7 @@ from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
 from pydantic_evals import Dataset
 from pydantic_evals.evaluators import EvaluationReason, Evaluator, EvaluatorContext
 
-from local_agents import asana_actions, asana_describe, asana_tasks, ask, feedback, meeting_agent, message_agent, scrum_master, search, status_agent, stories
+from local_agents import asana_actions, asana_describe, asana_tasks, ask, feedback, llm, meeting_agent, message_agent, scrum_master, search, status_agent, stories
 from local_agents.asana_mirror import MirroredTask
 from local_agents.checks import invented_numbers
 from local_agents.meeting_types import BY_ID
@@ -689,7 +689,7 @@ def suche_task(model: object) -> Callable[[SucheInputs], SucheOutput]:
     """
     embedder = None
     if isinstance(model, str) and model:
-        ask = search.ollama_embedder(model)
+        ask = search.local_embedder(model)  # Embeddings nur lokal
         known: dict[str, list[float]] = {}  # dieselben Dokumente in jedem Fall: nur einmal berechnen
 
         def embedder(texts: list[str]) -> list[list[float]]:
@@ -788,6 +788,8 @@ def fragen_task(model: object) -> Callable[[FragenInputs], FragenOutput]:
     """Die Aufgabe fuer pydantic-evals: Eintraege auswaehlen, antworten lassen, Antwort pruefen."""
 
     def run(inputs: FragenInputs) -> FragenOutput:
+        if not inputs.ordner and llm.is_cloud(model):
+            raise ValueError("Ein Fall ohne „ordner“ liest den echten Bestand; mit einem Cloud-Modell nicht erlaubt.")
         index = search.Index(":memory:")
         try:
             if inputs.ordner:

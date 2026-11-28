@@ -38,8 +38,10 @@ from pydantic import BaseModel, Field
 from pydantic_ai import Agent, ModelRetry, RunContext
 from pydantic_ai.exceptions import UnexpectedModelBehavior
 
-from local_agents.agent import MODEL_SETTINGS, ollama_model, structured
+from local_agents import llm
+from local_agents.agent import MODEL_SETTINGS, structured
 from local_agents.dates import mentioned_dates
+from local_agents.errors import guarded
 from local_agents.holidays import WEEKDAYS, is_public_holiday
 from local_agents.meeting_types import keyword_hint
 from local_agents.profile import Profile, ProfileError, load_profile
@@ -457,11 +459,11 @@ def main(argv: list[str], store: Store | None = None) -> int:
         print("Keine Stories gefunden. stories_dir im Profil setzen, siehe README.", file=sys.stderr)
         return 1
     agent = ScrumMaster(
-        store, profile, ollama_model(profile.model_for(AGENT_NAME)), datetime.now(), stories
+        store, profile, llm.model_for(profile, AGENT_NAME), datetime.now(), stories
     )
     agent.check_in(DialogChannel() if args else TerminalChannel())
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    sys.exit(guarded(main, sys.argv))

@@ -40,12 +40,11 @@ from datetime import datetime
 from pydantic_ai import Agent, ModelRetry, RunContext
 from pydantic_ai.exceptions import ModelAPIError, UnexpectedModelBehavior
 
-from local_agents import asana_tasks, search
-from local_agents.agent import MODEL_NAME, MODEL_SETTINGS, ollama_model
+from local_agents import asana_tasks, llm, search
+from local_agents.agent import MODEL_SETTINGS
 from local_agents.asana_mirror import Mirror, mirror_path
 from local_agents.checks import invented_numbers
-from local_agents.context_window import OllamaError, fixed_context
-from local_agents.errors import explain
+from local_agents.errors import explain, guarded
 from local_agents.profile import ProfileError, load_profile
 from local_agents.search import DOCUMENT, REMARK, STORY, Embedder, Index, Passage
 from local_agents.store import Store
@@ -699,13 +698,10 @@ def main(argv: list[str]) -> int:
         if not sum(index.counts().values()):
             print("Der Index ist leer: Im Profil hat kein Kontext ein stories_dir mit Story-Dateien.", file=sys.stderr)
             return 1
-        name = profile.model_for(AGENT_NAME)
-        try:
-            large = (fixed_context(name or MODEL_NAME) or 0) >= LARGE_CONTEXT
-        except OllamaError:
-            large = False
+        large = (llm.context_tokens(profile, AGENT_NAME) or 0) >= LARGE_CONTEXT
         conversation = Conversation(
-            index, ollama_model(name), embedder, store, mirror, budget=LARGE_BUDGET if large else ENTRY_BUDGET
+            index, llm.model_for(profile, AGENT_NAME), embedder, store, mirror,
+            budget=LARGE_BUDGET if large else ENTRY_BUDGET,
         )
         if args:
             print(answer_lines(conversation.ask(args[0])))
@@ -720,4 +716,4 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    sys.exit(guarded(main, sys.argv))

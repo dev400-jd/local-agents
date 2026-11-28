@@ -4,6 +4,7 @@ import os
 
 os.environ["LOCAL_AGENTS_ASANA_DB"] = "/gibt/es/nicht/asana.db"  # nie den echten Asana-Spiegel lesen
 
+import io
 import json
 import tempfile
 import unittest
@@ -517,6 +518,75 @@ class TestCaseFiles(unittest.TestCase):
 
     def test_missing_folder_is_no_error(self) -> None:
         self.assertEqual(evals.load_cases([Path("/gibt/es/nicht")]), {})
+
+    def test_cases_that_read_the_real_stock_name_a_folder(self) -> None:
+        # Ohne "ordner" laesen sie Profil und Agenten-Datenbank; mit einem Cloud-Modell ginge das hinaus.
+        cases = evals.load_cases([evals.REPO_CASES])
+        for agent in ("fragen", "suche"):
+            for case in cases[agent]:
+                self.assertTrue(case.inputs.ordner, f"{agent}: {case.name}")
+
+
+class TestCloudMeasurement(unittest.TestCase):
+    """Mit einem Modell ausserhalb des Rechners misst das Programm nur mit den erfundenen Faellen."""
+
+    def setUp(self) -> None:
+        from unittest import mock
+
+        from local_agents import llm
+
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        private = folder / "evals"
+        private.mkdir()
+        (private / "status-alltag.yaml").write_text(
+            "cases:\n- name: \"Echter Fall aus dem Alltag\"\n  inputs:\n    umgebung:\n"
+            "      jetzt: 2026-11-16T09:00:00\n      aufgaben:\n"
+            "      - {titel: \"Vorbereitung: Kunde X\", faellig: 2026-11-16, termin: 2026-11-17T10:00:00}\n"
+            "  evaluators:\n  - Status:\n      naechste: 1\n",
+            encoding="utf-8",
+        )
+        self.enterContext(mock.patch.dict(os.environ, {
+            "LOCAL_AGENTS_PROFILE": str(folder / "profil-gibt-es-nicht.toml"),
+            "LOCAL_AGENTS_EVALS": str(private),
+            "LOCAL_AGENTS_DB": str(folder / "agents.db"),
+            "OPENAI_API_KEY": "sk-test",
+            llm.ONLY_LOCAL_ENV: "",
+        }))
+        self.enterContext(mock.patch.object(llm.defaults, "OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1"))
+        self.enterContext(mock.patch.object(llm, "_NOTICED", {"openai"}))  # kein Hinweis auf stderr
+        self.enterContext(mock.patch.object(evals, "code_state", lambda: "test"))
+        self.measured: list[tuple[str, list[str], object]] = []
+
+        def evaluate(agent, cases, model, *args, **kwargs):
+            self.measured.append((agent, [case.name for case in cases], model))
+            return []
+
+        self.enterContext(mock.patch.object(evals, "evaluate", evaluate))
+        self.enterContext(mock.patch("sys.stderr", io.StringIO()))
+        self.enterContext(mock.patch("sys.stdout", io.StringIO()))
+
+    def test_cloud_model_gets_only_repo_cases(self) -> None:
+        from local_agents import llm
+
+        self.assertEqual(evals.main(["evals", "status", "--modell", "openai:gpt-5-mini"]), 0)
+        ((agent, names, model),) = self.measured
+        self.assertEqual(agent, "status")
+        self.assertNotIn("Echter Fall aus dem Alltag", names)
+        self.assertIn("Heute fällige Aufgabe", names)
+        self.assertTrue(llm.is_cloud(model))
+
+    def test_local_model_gets_the_real_cases_too(self) -> None:
+        from local_agents import llm
+
+        self.assertEqual(evals.main(["evals", "status", "--modell", "gpt-oss:20b"]), 0)
+        ((agent, names, model),) = self.measured
+        self.assertIn("Echter Fall aus dem Alltag", names)
+        self.assertFalse(llm.is_cloud(model))
+
+    def test_remote_embeddings_fall_back_to_word_search(self) -> None:
+        self.assertEqual(evals.main(["evals", "suche", "--modell", "openai:text-embedding-3-small"]), 0)
+        ((agent, names, model),) = self.measured
+        self.assertEqual((agent, model), ("suche", None))
 
 
 if __name__ == "__main__":

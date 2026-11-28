@@ -31,7 +31,9 @@ from pydantic import BaseModel, Field
 from pydantic_ai import Agent, ModelRetry, RunContext
 from pydantic_ai.exceptions import UnexpectedModelBehavior
 
-from local_agents.agent import MODEL_SETTINGS, ollama_model, structured
+from local_agents import llm
+from local_agents.agent import MODEL_SETTINGS, structured
+from local_agents.errors import guarded
 from local_agents.profile import Profile, ProfileError, load_profile
 
 AGENT_NAME = "stories"
@@ -522,7 +524,7 @@ def main(argv: list[str], profile: Profile | None = None, classify=None) -> int:
         print("Kein Kontext im Profil hat stories_dir gesetzt. Siehe README.", file=sys.stderr)
         return 1
     if classify is None:
-        model = ollama_model(profile.model_for(AGENT_NAME))
+        model = llm.model_for(profile, AGENT_NAME)
 
         def classify(sections: list[Section]) -> set[int]:
             return model_stories(sections, model)
@@ -543,4 +545,4 @@ def main(argv: list[str], profile: Profile | None = None, classify=None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    sys.exit(guarded(main, sys.argv))

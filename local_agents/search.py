@@ -194,7 +194,8 @@ class Hit:
     similarity: float | None = None  # Naehe zur Frage (0 bis 1), wenn die Bedeutungssuche lief
 
 
-# Texte -> je Text ein Vektor. Das Embedding-Modell laeuft lokal ueber Ollama.
+# Texte -> je Text ein Vektor. Das Embedding-Modell laeuft immer lokal ueber Ollama
+# (local_embedder): Beim Indexieren bekommt es den ganzen Bestand, nicht nur eine Frage.
 Embedder = Callable[[list[str]], list[list[float]]]
 
 
@@ -216,6 +217,24 @@ def ollama_embedder(model: str) -> Embedder:
         return vectors
 
     return embed
+
+
+def local_embedder(model: str) -> Embedder:
+    """Der Embedder fuer die Bedeutungssuche, nur auf dem eigenen Rechner.
+
+    Zeigt der Name (Vorsilbe eines Anbieters, Ollama Cloud) oder OLLAMA_BASE_URL
+    aus dem Rechner hinaus, gibt es keine Bedeutungssuche: EmbeddingError, und
+    es gilt die Wortsuche.
+    """
+    from local_agents import llm
+
+    try:
+        choice = llm.choose(model)
+    except llm.LlmError as exc:
+        raise EmbeddingError(str(exc)) from exc
+    if choice.remote:
+        raise EmbeddingError(f"Embeddings laufen nur lokal; „{model}“ ginge an {choice.where}.")
+    return ollama_embedder(choice.name)
 
 
 def _unit(vector: list[float]) -> np.ndarray:
@@ -927,8 +946,8 @@ def prepare_meaning(index: Index, profile: Profile, notes: list[str] | None = No
     model = profile.search_embeddings
     if not model:
         return None
-    embedder = ollama_embedder(model)
     try:
+        embedder = local_embedder(model)
         index.embed_missing(embedder, model)
     except EmbeddingError as exc:
         if notes is not None:

@@ -24,6 +24,8 @@ EXTERNAL_UNKNOWN = "extern"  # fremde Domains, die keinem Kontext zugeordnet sin
 OTHER = "sonstig"  # ohne Teilnehmer: Feiertage, Blocker, Privates
 # Wie stark ein Kundenprojekt gerade beansprucht, aufsteigend.
 STRESS_LEVELS = ("niedrig", "mittel", "hoch")
+# Agenten ohne eigenen Eintrag unter [models] nehmen den eines anderen, bevor default gilt.
+MODEL_FALLBACKS = {"rueckmeldung": "planner"}
 
 
 class ProfileError(ValueError):
@@ -102,7 +104,7 @@ class Profile:
     listen_enabled: bool = True
     listen_model: str = "large-v3-turbo"
     listen_language: str = "de"
-    # Ollama-Modell je Agent (Agentenname -> Modell); fehlt einer, gilt das Standardmodell.
+    # Modell je Agent (Agentenname -> Eintrag, aufgeloest von llm.choose); fehlt einer, gilt das Standardmodell.
     models: dict[str, str] = field(default_factory=dict)
     # Telegram fuer den Scrum Master: nur auf ausdruecklichen Wunsch, weil die
     # Nachrichten den Rechner verlassen. Zugelassen ist genau ein Chat.
@@ -111,9 +113,11 @@ class Profile:
     telegram_ask_at: tuple[str, ...] = ()  # Uhrzeiten "HH:MM", an denen der Bot nachfragt
 
     def model_for(self, agent: str) -> str:
-        """Modellname fuer den Agenten: sein eigener Eintrag, sonst ``default`` aus
-        ``[models]``; leer fuer das Standardmodell aus dem Code."""
-        return self.models.get(agent) or self.models.get("default", "")
+        """Eintrag fuer den Agenten: sein eigener, sonst der aus ``MODEL_FALLBACKS``
+        (die Rueckmeldung nimmt den des Planers), sonst ``default`` aus ``[models]``;
+        leer fuer das Standardmodell aus dem Code."""
+        fallback = MODEL_FALLBACKS.get(agent, "")
+        return self.models.get(agent) or (fallback and self.models.get(fallback, "")) or self.models.get("default", "")
 
     def context_ids(self) -> list[str]:
         """Alle Werte, die ``classify`` liefern kann."""
