@@ -308,8 +308,8 @@ sondern gleicht ab:
 - abgesagter oder verschobener Termin → offene Aufgabe wird verworfen (ein
   verschobener Termin bekommt eine neue Aufgabe mit neuem Datum).
 
-Keine Aufgabe bekommen ganztägige Einträge, Feiertage und Termine, die im
-Profil ausgenommen sind. Doppelt eingetragene Termine ergeben eine Aufgabe,
+Keine Aufgabe bekommen ganztägige Einträge, Feiertage, Termine, die im
+Profil ausgenommen sind, und Termine, die beim Planen schon begonnen haben. Doppelt eingetragene Termine ergeben eine Aufgabe,
 jeder Termin einer Serie eine eigene. Einstellungen im Profil:
 
 ```toml
@@ -630,7 +630,7 @@ Repos, weil Termintitel und Kundennamen darin stehen. Anderer Pfad:
 | `briefs` | Einordnung des Termins hinter einer Aufgabe: Terminart, Begründung, Ergebnisse für den Nutzer, Rolle |
 | `story_notes` | Bemerkungen zu User Stories: Story, Feature, Text, Daily-Datum, Status, Kanal, Wortlaut |
 | `preferences` | Vorgaben des Nutzers für einzelne Agenten, aus seinen Korrekturen (bisher: Nachrichten-Agent) |
-| `runs` | Protokoll: welcher Agent wann lief, mit Status und Kurzfassung. Einträge: `planner` (Planungslauf), `rueckmeldung` (Antwort mit Änderungen ausgewertet), `freigabe` (Plan abgesegnet), `termin` (Termin eingeordnet), `scrum_master` (Nachfrage-Runde), `abgleich` (Kalenderabgleich, nur wenn sich etwas geändert hat), `nachricht` (Entwurf geschrieben) |
+| `runs` | Protokoll: welcher Agent wann lief, mit Status und Kurzfassung. Einträge: `planner` (Planungslauf, je Zeitraum; die Kurzfassung beginnt mit dem Zeitraum, etwa `2026-11-30 bis 2026-12-06: 5 neu, …`), `rueckmeldung` (Antwort mit Änderungen ausgewertet), `freigabe` (Plan abgesegnet), `termin` (Termin eingeordnet), `scrum_master` (Nachfrage-Runde), `abgleich` (Kalenderabgleich, nur wenn sich etwas geändert hat), `nachricht` (Entwurf geschrieben) |
 
 Status einer Aufgabe: `offen`, `in_arbeit`, `erledigt`, `verworfen` (Termin
 entfallen) und `abgelehnt` (von dir herausgenommen). Die

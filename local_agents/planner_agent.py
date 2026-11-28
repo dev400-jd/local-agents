@@ -29,7 +29,7 @@ import sys
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 
 from pydantic_ai import Agent, ModelRetry, RunContext
 
@@ -59,6 +59,7 @@ PREPARATION = "vorbereitung"
 MOVE = "verschieben"
 APPROVAL = "freigabe"
 DEFAULT_QUESTION = "Plane meine naechste Woche."
+PROMPT = "\nDeine Antwort (Enter = passt so): "
 
 
 @dataclass(frozen=True)
@@ -80,6 +81,7 @@ class Plan:
     discarded: int  # verworfene Aufgaben zu entfallenen Terminen
     tasks: list[Task]  # alle nicht verworfenen Aufgaben zu Terminen des Zeitraums
     moves: tuple[Move, ...] = ()
+    events: tuple[StoredEvent, ...] = ()  # die Termine des Zeitraums, zu denen es Aufgaben gibt
 
 
 def event_key(event: Event) -> str:
@@ -243,7 +245,8 @@ def plan_events(
         for task in store.tasks()
         if task.event_id in kept and task.status not in (DISCARDED, REJECTED)
     ]
-    return Plan(start, end, counts, discarded, tasks, tuple(moves))
+    events = tuple(event for event in store.events(start, end) if event.id in kept)
+    return Plan(start, end, counts, discarded, tasks, tuple(moves), events)
 
 
 def move_title(event: Event, what: str, reason: str) -> str:
@@ -316,6 +319,12 @@ class PlannerDeps:
     fetch: Callable[[date, date], list[Event]] = fetch_events
     notes: dict[str, list[str]] = field(default_factory=dict)
     plans: list[Plan] = field(default_factory=list)
+    # Zeitpunkt des Laufs: Termine, die dann schon begonnen haben, bekommen
+    # keine Aufgabe mehr. Ohne Angabe der Beginn von ``today``.
+    now: datetime | None = None
+
+    def moment(self) -> datetime:
+        return self.now or datetime.combine(self.today, time.min)
 
 
 planner_agent = Agent(deps_type=PlannerDeps, model_settings=MODEL_SETTINGS, retries=2)
@@ -353,9 +362,48 @@ def plan_week(ctx: RunContext[PlannerDeps], start: date, end: date) -> str:
     return _plan(ctx.deps, start, end)
 
 
+def plan_range(
+    store: Store,
+    profile: Profile,
+    start: date,
+    end: date,
+    now: datetime,
+    fetch: Callable[[date, date], list[Event]] = fetch_events,
+) -> Plan:
+    """Plant den Zeitraum ohne Modell und protokolliert den Lauf ``planner``.
+
+    Legt fuer die Termine von ``start`` bis einschliesslich ``end`` Aufgaben an
+    und merkt die Tage als geplant, auch wenn der Plan noch nicht abgesegnet
+    ist (das erledigt ``settle``). Termine, die um ``now`` schon begonnen haben,
+    bekommen keine Aufgabe. Ein zweiter Aufruf fuer denselben Zeitraum legt
+    nichts doppelt an, er gleicht ab. Die Kurzfassung des Laufs beginnt mit dem
+    Zeitraum (``run_range``).
+    """
+    span = f"{start.isoformat()} bis {end.isoformat()}"
+    run_id = store.start_run(AGENT_NAME)
+    try:
+        plan = plan_events(fetch(start, end), profile, store, start, end, now.date(), now=now)
+        store.mark_planned(start, end)
+    except BaseException:
+        store.finish_run(run_id, "fehler", span)
+        raise
+    store.finish_run(run_id, "ok", f"{span}: {plan_summary(plan)}")
+    return plan
+
+
+RUN_RANGE = re.compile(r"(\d{4}-\d\d-\d\d) bis (\d{4}-\d\d-\d\d)")
+
+
+def run_range(summary: str) -> tuple[date, date] | None:
+    """Der Zeitraum eines Laufs ``planner`` aus seiner Kurzfassung; None bei aelteren Laeufen."""
+    match = RUN_RANGE.match(summary)
+    if match is None:
+        return None
+    return date.fromisoformat(match[1]), date.fromisoformat(match[2])
+
+
 def _plan(deps: PlannerDeps, start: date, end: date) -> str:
-    plan = plan_events(deps.fetch(start, end), deps.profile, deps.store, start, end, deps.today)
-    deps.store.mark_planned(start, end)
+    plan = plan_range(deps.store, deps.profile, start, end, deps.moment(), deps.fetch)
     deps.plans.append(plan)
     heading = f"Aufgaben für {start:%d.%m.}–{end:%d.%m.%Y} ({plan_summary(plan)})"
     deps.notes[heading] = plan_lines(plan, deps.profile) or ["- keine Aufgaben"]
@@ -374,18 +422,15 @@ def _plan(deps: PlannerDeps, start: date, end: date) -> str:
 
 
 def run(question: str, deps: PlannerDeps, model) -> str:
-    """Laesst den Agenten planen und protokolliert den Lauf in der Datenbank."""
-    run_id = deps.store.start_run(AGENT_NAME)
-    try:
-        output = answer_with_notes(planner_agent, question, deps, model)
-        if not deps.plans:
-            # Das Modell hat das Werkzeug nicht aufgerufen: trotzdem planen.
-            _plan(deps, *next_week(deps.today))
-            output += format_notes(deps.notes)
-    except BaseException:
-        deps.store.finish_run(run_id, "fehler")
-        raise
-    deps.store.finish_run(run_id, "ok", "; ".join(plan_summary(plan) for plan in deps.plans))
+    """Laesst das Modell den Zeitraum waehlen und das Ergebnis kommentieren.
+
+    Geplant und protokolliert wird je Zeitraum in ``plan_range``.
+    """
+    output = answer_with_notes(planner_agent, question, deps, model)
+    if not deps.plans:
+        # Das Modell hat das Werkzeug nicht aufgerufen: trotzdem planen.
+        _plan(deps, *next_week(deps.today))
+        output += format_notes(deps.notes)
     return output
 
 
@@ -397,6 +442,35 @@ def briefing(deps: PlannerDeps) -> str:
     ids = {event.id for event in events}
     tasks = [task for task in deps.store.tasks((OPEN, IN_PROGRESS)) if task.event_id in ids]
     return spoken_summary(tasks, events, deps.today)
+
+
+def settle(
+    store: Store,
+    profile: Profile,
+    today: date,
+    model,
+    ask: Callable[[str], str] = input,
+    out: Callable[[str], None] = print,
+) -> feedback.Outcome | None:
+    """Rueckfrage zum Plan: Antwort auswerten und den Plan als abgesegnet protokollieren.
+
+    Ein Ja laesst den Plan stehen und braucht kein Modell; alles andere wertet
+    ``feedback.handle`` mit ``model`` aus (Lauf ``rueckmeldung``). In beiden
+    Faellen gilt der Plan danach als abgesegnet (Lauf ``freigabe``). Bricht der
+    Nutzer die Eingabe ab, bleibt alles, wie es ist, und das Ergebnis ist None.
+    Ueber ``ask`` und ``out`` laeuft die Rueckfrage auch ausserhalb des Terminals.
+    """
+    try:
+        answer = ask(PROMPT)
+    except (EOFError, KeyboardInterrupt):
+        out("")
+        return None
+    outcome = feedback.handle(answer, store, profile, today, model)
+    # Mit der Antwort gilt der Plan als abgesegnet; darauf baut der Status-Agent auf.
+    approval = store.start_run(APPROVAL)
+    store.finish_run(approval, "ok", f"{outcome.removed} herausgenommen, {outcome.added} ergänzt")
+    out("\n".join([*outcome.lines, outcome.spoken]))
+    return outcome
 
 
 def hear(profile: Profile, listener=listen.listen) -> str:
@@ -426,7 +500,8 @@ def main(argv: list[str]) -> int:
     question = args[0] if args else DEFAULT_QUESTION
     try:
         profile = load_profile()
-        deps = PlannerDeps(today=date.today(), store=Store(), profile=profile)
+        now = datetime.now()
+        deps = PlannerDeps(today=now.date(), store=Store(), profile=profile, now=now)
         model = ollama_model(profile.model_for(AGENT_NAME))
         output = run(question, deps, model)
     except (CalendarAccessError, ProfileError) as exc:
@@ -454,24 +529,25 @@ def main(argv: list[str]) -> int:
     say(summary)
     if not sys.stdin.isatty():
         return 0
-    answer = ""
-    if aloud and profile.listen_enabled:
-        answer = hear(profile)
-    if not answer:
-        try:
-            answer = input("\nDeine Antwort (Enter = passt so): ")
-        except (EOFError, KeyboardInterrupt):
-            print()
-            return 0
-    outcome = feedback.handle(answer, deps.store, profile, deps.today, model)
-    # Mit der Antwort gilt der Plan als abgesegnet; darauf baut der Status-Agent auf.
-    approval = deps.store.start_run(APPROVAL)
-    deps.store.finish_run(
-        approval, "ok", f"{outcome.removed} herausgenommen, {outcome.added} ergänzt"
-    )
-    print("\n".join([*outcome.lines, outcome.spoken]), flush=True)
-    say(outcome.spoken)
+    outcome = settle(deps.store, profile, deps.today, model, spoken_or_typed(profile, aloud), shown)
+    if outcome is not None:
+        say(outcome.spoken)
     return 0
+
+
+def spoken_or_typed(profile: Profile, aloud: bool) -> Callable[[str], str]:
+    """Antwort auf die Rueckfrage: gesprochen, wenn vorgelesen wird; sonst oder ersatzweise getippt."""
+
+    def ask(prompt: str) -> str:
+        answer = hear(profile) if aloud and profile.listen_enabled else ""
+        return answer or input(prompt)
+
+    return ask
+
+
+def shown(text: str) -> None:
+    """Ausgabe im Terminal, sofort sichtbar (vor dem Vorlesen)."""
+    print(text, flush=True)
 
 
 if __name__ == "__main__":

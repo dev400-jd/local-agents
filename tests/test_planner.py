@@ -11,7 +11,15 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from local_agents import tasks as tasks_cli
 from local_agents.calendar_events import Event
-from local_agents.planner_agent import PlannerDeps, briefing, plan_events, run
+from local_agents.planner_agent import (
+    PlannerDeps,
+    briefing,
+    plan_events,
+    plan_range,
+    run,
+    run_range,
+    settle,
+)
 from local_agents.profile import Context, Profile
 from local_agents.store import CHANGED, DISCARDED, DONE, NEW, OPEN, UNCHANGED, Store
 
@@ -298,6 +306,103 @@ class TestPlannerAgent(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             run("Frage", self.deps, scripted_model())
         self.assertEqual(self.store.runs()[0]["status"], "fehler")
+
+
+class TestPlanRange(unittest.TestCase):
+    """Planen ohne Modell: Den Zeitraum gibt der Aufrufer vor, nicht das Modell."""
+
+    def setUp(self) -> None:
+        self.store = Store(":memory:")
+        self.addCleanup(self.store.close)
+        self.fetched: list[tuple[date, date]] = []
+
+    def fetch(self, start: date, end: date) -> list[Event]:
+        self.fetched.append((start, end))
+        return WEEK
+
+    def plan(self, now: datetime = datetime(2026, 11, 14, 10)):
+        return plan_range(self.store, PROFILE, START, END, now, fetch=self.fetch)
+
+    def test_creates_tasks_marks_days_and_logs_the_run(self) -> None:
+        plan = self.plan()
+        self.assertEqual(self.fetched, [(START, END)])
+        self.assertEqual((plan.counts[NEW], len(self.store.tasks())), (2, 2))
+        self.assertEqual([event.title for event in plan.events], ["Daily", "Jour fixe"])
+        self.assertEqual(self.store.planned_days(START), {START + timedelta(days=n) for n in range(7)})
+        (logged,) = self.store.runs()
+        self.assertEqual(
+            (logged["agent"], logged["status"], logged["summary"]),
+            ("planner", "ok", "2026-11-16 bis 2026-11-22: 2 neu, 0 geändert, 0 unverändert, 0 verworfen"),
+        )
+        self.assertEqual(run_range(logged["summary"]), (START, END))
+
+    def test_planning_twice_creates_nothing_twice(self) -> None:
+        self.plan()
+        plan = self.plan()
+        self.assertEqual((plan.counts[NEW], plan.counts[UNCHANGED]), (0, 2))
+        self.assertEqual(len(self.store.tasks()), 2)
+        self.assertEqual([logged["agent"] for logged in self.store.runs()], ["planner", "planner"])
+
+    def test_meeting_that_has_started_gets_no_task(self) -> None:
+        # Montag 11 Uhr: Das Daily um 9 Uhr ist vorbei, der Jour fixe am Mittwoch nicht.
+        plan = self.plan(now=datetime(2026, 11, 16, 11))
+        self.assertEqual([task.title for task in plan.tasks], ["Vorbereitung: Jour fixe (Mi 18.11. 10:00)"])
+        self.assertEqual([event.title for event in self.store.events(START, END)], ["Jour fixe"])
+
+    def test_failed_calendar_logs_the_range(self) -> None:
+        def broken(start: date, end: date) -> list[Event]:
+            raise RuntimeError("kaputt")
+
+        with self.assertRaises(RuntimeError):
+            plan_range(self.store, PROFILE, START, END, datetime(2026, 11, 14), fetch=broken)
+        self.assertEqual((self.store.runs()[0]["status"], self.store.runs()[0]["summary"]), ("fehler", "2026-11-16 bis 2026-11-22"))
+        self.assertEqual(self.store.planned_days(START), set())
+
+    def test_older_runs_have_no_range(self) -> None:
+        self.assertIsNone(run_range("2 neu, 0 geändert, 0 unverändert, 0 verworfen"))
+        self.assertIsNone(run_range(""))
+
+
+class TestSettle(unittest.TestCase):
+    """Absegnen: ein Ja kostet keinen Modellaufruf und protokolliert die Freigabe."""
+
+    def setUp(self) -> None:
+        self.store = Store(":memory:")
+        self.addCleanup(self.store.close)
+        plan_range(self.store, PROFILE, START, END, datetime(2026, 11, 14, 10), fetch=lambda start, end: WEEK)
+        self.shown: list[str] = []
+        self.asked: list[str] = []
+
+    def settle(self, answer: str | BaseException):
+        def ask(prompt: str) -> str:
+            self.asked.append(prompt)
+            if isinstance(answer, BaseException):
+                raise answer
+            return answer
+
+        # Ohne Modell: Ein Ja darf es nicht brauchen (ALLOW_MODEL_REQUESTS ist aus).
+        return settle(self.store, PROFILE, date(2026, 11, 14), None, ask, self.shown.append)
+
+    def test_yes_keeps_the_plan_and_logs_the_approval(self) -> None:
+        outcome = self.settle("passt")
+        self.assertEqual((outcome.removed, outcome.added), (0, 0))
+        self.assertEqual(self.asked, ["\nDeine Antwort (Enter = passt so): "])
+        self.assertEqual(self.shown, ["Alles klar, der Plan bleibt so."])
+        self.assertEqual({task.status for task in self.store.tasks()}, {OPEN})
+        approval = self.store.runs()[0]
+        self.assertEqual(
+            (approval["agent"], approval["status"], approval["summary"]),
+            ("freigabe", "ok", "0 herausgenommen, 0 ergänzt"),
+        )
+
+    def test_enter_counts_as_yes(self) -> None:
+        self.settle("")
+        self.assertEqual(self.store.runs()[0]["agent"], "freigabe")
+
+    def test_aborted_answer_approves_nothing(self) -> None:
+        for interruption in (EOFError(), KeyboardInterrupt()):
+            self.assertIsNone(self.settle(interruption))
+        self.assertEqual([logged["agent"] for logged in self.store.runs()], ["planner"])
 
 
 class TestTasksCommand(unittest.TestCase):
