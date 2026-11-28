@@ -2368,12 +2368,14 @@ gelaufen (Abbruch durch Speichermangel).
   verlorener Kalenderzugriff mit Neustart, Asana ohne Kalender und Aufwachen
   aus dem Ruhezustand sind mit nachgestellter Uhr, nachgestelltem Kalender
   und nachgestelltem Asana getestet, nicht am echten Dienst. Dass ein
-  Python-Prozess ohne eigenen Autorelease-Pool Objective-C-Objekte nie
-  freigibt, ist mit PyObjC 13 nachgeprüft; ob das den Kalenderzugriff
-  blockiert hat, zeigt erst der Dauerbetrieb nach `watch einrichten`.
-  Im Protokoll auf Zeilen „Kalender gestört" (mit Freigabestatus) und
-  „Kalenderzugriff verloren" achten, auch mit dem Grund „Der Kalender
-  liefert keine Termine": Fehlen sie, hat das Leck die Störung verursacht.
+  Python-Prozess ohne eigenen Autorelease-Pool autoreleaste
+  Objective-C-Objekte nie freigibt, ist mit PyObjC 13 an Foundation-Objekten
+  nachgeprüft, nicht an EventKit. Ob das den Kalenderzugriff blockiert hat,
+  zeigt erst der Dauerbetrieb nach `watch einrichten`. Im Protokoll auf
+  Zeilen „Kalender gestört" (mit Freigabestatus) und „Kalenderzugriff
+  verloren" achten, auch mit dem Grund „Der Kalender liefert keine Termine".
+  Bleiben sie über Wochen aus, haben Pool oder Statusprüfung die Störung
+  behoben; welches von beiden, bleibt offen.
 - Erste Messung mit `gpt-oss:20b`, erfundene Fälle, je drei Läufe (2026-11-16):
   - Scrum Master: 15 von 16 Fällen immer bestanden, 47 von 48 Läufen. Einmal
     blieb die Bitte („schreib bitte rein, dass") im Text der Bemerkung.
