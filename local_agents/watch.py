@@ -356,7 +356,10 @@ class AsanaSync:
     beendet den Abgleich mit einer Zeile im Protokoll; der naechste Versuch
     kommt dann frueher (``retry_minutes``). Jeder Versuch steht in der Frische
     (Quelle ``asana``, Schreiber ``dienst``), wenn ``open_store`` gesetzt ist;
-    das erledigt der ``Service``.
+    das erledigt der ``Service``. Er setzt auch ``beat``, den Herzschlag, den
+    der Abgleich vor jeder Anfrage an Asana ruft: Ein voller Abgleich liest
+    die Kommentare jeder Aufgabe einzeln und dauert so leicht laenger als die
+    drei Minuten, nach denen ``watch status`` den Dienst fuer tot haelt.
     """
 
     def __init__(
@@ -369,11 +372,13 @@ class AsanaSync:
         exists: Callable[[], bool] = lambda: asana_mirror.mirror_path().is_file(),
         open_mirror: Callable[[], asana_mirror.Mirror] = asana_mirror.Mirror,
         open_store: Callable[[], Store] | None = None,
+        beat: Callable[[], None] | None = None,
     ) -> None:
         self.profile = profile
         self.log = log
         self.connect, self.clock, self.now, self.exists, self.open_mirror = connect, clock, now, exists, open_mirror
         self.open_store = open_store  # Frische eintragen; None = nicht eintragen
+        self.beat = beat  # Herzschlag zwischen den Anfragen; None = keiner
         self.synced_at: float | None = None
         self.hold_until: float | None = None  # nach dem Aufwachen: Schonfrist fuer das Netz
         self.last_error = ""
@@ -401,7 +406,7 @@ class AsanaSync:
         try:
             mirror = self.open_mirror()
             try:
-                result = asana_mirror.sync(mirror, self.connect(), self.now())
+                result = asana_mirror.sync(mirror, self.transport(), self.now())
             finally:
                 mirror.close()
         except AsanaAccessError as exc:
@@ -422,6 +427,18 @@ class AsanaSync:
         if result.new or result.changed or result.removed:
             self.log(f"{stamp} Asana: {line}")
         return True
+
+    def transport(self) -> asana_mirror.Transport:
+        """Der Transport aus ``connect``; mit ``beat`` schlaegt das Herz vor jeder Anfrage."""
+        transport, beat = self.connect(), self.beat
+        if beat is None:
+            return transport
+
+        def get(path: str, params: dict[str, str]) -> dict:
+            beat()  # schreibt hoechstens einmal je Minute
+            return transport(path, params)
+
+        return get
 
     def _failed(self, stamp: str, text: str, transient: bool, exc: Exception) -> None:
         # Dieselbe Stoerung (kein Netz, Token abgelaufen) nicht bei jedem Versuch wiederholen.
@@ -617,6 +634,8 @@ class Service:
         reporter.fetch, reporter.check = calendar.fetch, calendar.check
         if asana.open_store is None:
             asana.open_store = self.open_store
+        if asana.beat is None:
+            asana.beat = self.beat
         # Im Hauptthread, wo der Kalender lesbar ist; gleiche Uhr wie der Kalenderabgleich.
         self.planner = triggers.WeekPlanner(
             profile, log, self.open_store, calendar.fetch, notify, now=reporter.now, wall=wall,

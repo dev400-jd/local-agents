@@ -650,7 +650,7 @@ Nachrichten und ändert keinen Kalender; er bereitet nur lokal vor.
 | Kalender | sobald macOS eine Änderung meldet (nach fünf Sekunden Ruhe), beim Start, alle 30 Minuten und sofort nach dem Aufwachen | Kalenderabgleich wie im Terminal ([oben](#kalenderabgleich)) |
 | Asana-Spiegel | alle `sync_minutes` (Standard 30), nach einem Netzfehler früher, nach dem Aufwachen 45 Sekunden später | [Asana-Spiegel](#asana-spiegel) abgleichen, nur lesend |
 | Vorplanung | freitags ab 13:00, nachgeholt bis Montag 10:00; montags bis donnerstags, wenn die laufende Woche ungeplant ist | plant die Woche ohne Modell vor ([unten](#vorplanung-der-woche)) |
-| Herzschlag | jede Minute | Lebenszeichen mit PID in der [Frische](#frische-je-quelle) |
+| Herzschlag | jede Minute, auch zwischen den Anfragen eines langen Asana-Abgleichs | Lebenszeichen mit PID in der [Frische](#frische-je-quelle) |
 
 Jeder Versuch steht mit Ergebnis in der Tabelle `freshness`
 ([Frische je Quelle](#frische-je-quelle)); `watch status` liest sie

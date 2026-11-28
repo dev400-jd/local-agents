@@ -864,6 +864,24 @@ class TestService(unittest.TestCase):
         self.assertTrue(asana.ok)
         self.assertIsNone(freshness.find(self.rows(), freshness.CALENDAR, freshness.TERMINAL))
 
+    def test_heartbeat_goes_on_during_a_long_asana_sync(self) -> None:
+        # Jede Anfrage an Asana dauert 100 Sekunden; ohne Herzschlag dazwischen hielte watch status den Dienst fuer tot.
+        transport = self.transport
+
+        def slow(path: str, params: dict) -> dict:
+            self.time += 100
+            return transport(path, params)
+
+        self.transport = slow
+        service = self.service()
+        service.start()
+        service.step()
+        calls = self.asana_calls
+        self.assertGreaterEqual(calls, 3)
+        beat = freshness.find(self.rows(), freshness.HEARTBEAT, freshness.SERVICE)
+        # Der letzte Herzschlag kam vor der letzten Anfrage, nicht beim Start der Runde.
+        self.assertEqual(beat.last_ok, self.now() - timedelta(seconds=100))
+
     def test_heartbeat_in_the_foreground_says_so(self) -> None:
         service = self.service(as_service=False)
         service.start()
