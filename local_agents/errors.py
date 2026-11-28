@@ -32,6 +32,8 @@ from pydantic_ai.exceptions import (
     ModelNotFoundError,
     ModelQuotaExceededError,
     ModelRateLimitError,
+    ModelRequestTimeout,
+    ModelTimeoutError,
 )
 
 DEBUG_ENV = "LOCAL_AGENTS_DEBUG"
@@ -75,6 +77,14 @@ def _model_problem(exc: ModelAPIError) -> Problem:
     who = _label(account)
     name = exc.model_name
     via_daemon = account in (LOCAL, "ollama-cloud")  # Ollama Cloud laeuft ueber den eigenen Ollama
+    # Vor ModelConnectionError: Eine Zeitueberschreitung ist auch ein Verbindungsfehler,
+    # aber der Dienst laeuft, nur zu langsam.
+    if isinstance(exc, (ModelTimeoutError, ModelRequestTimeout)):
+        return Problem(
+            f"Das Sprachmodell ({who}, {name}) hat nicht rechtzeitig geantwortet.",
+            "Die Frage enger fassen oder ein kleineres Modell eintragen (unter [models] im Profil), "
+            "dann erneut versuchen.",
+        )
     if isinstance(exc, ModelConnectionError):
         if via_daemon:
             from local_agents.agent import OLLAMA_BASE_URL
@@ -122,11 +132,24 @@ def _model_problem(exc: ModelAPIError) -> Problem:
     return Problem(f"Das Sprachmodell ({who}, {name}) hat nicht geantwortet.", f"Erneut versuchen. {DEBUG_HINT}")
 
 
+def _own(cls: type) -> bool:
+    """Ob eine Fehlerklasse aus diesem Projekt stammt.
+
+    Laeuft ein Modul als ``python -m local_agents.x``, heissen seine Klassen
+    ``__main__.Klasse``; dann zaehlt der Name, unter dem es gestartet wurde.
+    """
+    module = cls.__module__
+    if module == "__main__":
+        spec = getattr(sys.modules.get("__main__"), "__spec__", None)
+        module = getattr(spec, "name", "") or ""
+    return module.startswith("local_agents.")
+
+
 def problem(exc: BaseException) -> Problem | None:
     """Der Hinweis zu einem bekannten Fehler; None bei einem unbekannten."""
     if isinstance(exc, ModelAPIError):
         return _model_problem(exc)
-    if type(exc).__module__.startswith("local_agents."):
+    if _own(type(exc)):
         # Eigene Fehler des Projekts (ProfileError, die Freigabe-Fehler aus llm,
         # CalendarAccessError, AsanaAccessError, ...) bringen ihren Text mit.
         return Problem(str(exc))

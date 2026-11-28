@@ -3,6 +3,7 @@
 import io
 import os
 import sqlite3
+import sys
 import unittest
 from unittest import mock
 
@@ -15,6 +16,8 @@ from pydantic_ai.exceptions import (
     ModelNotFoundError,
     ModelQuotaExceededError,
     ModelRateLimitError,
+    ModelRequestTimeout,
+    ModelTimeoutError,
     UserError,
 )
 
@@ -33,6 +36,12 @@ class TestExplain(unittest.TestCase):
         text = errors.explain(ModelConnectionError("gpt-oss:20b", "Connection error."))
         self.assertIn("Ollama läuft nicht", text)
         self.assertIn("ollama serve", text)
+
+    def test_timeout_is_not_a_stopped_ollama(self) -> None:
+        for exc in (ModelTimeoutError("gpt-oss:20b", "Request timed out."), ModelRequestTimeout("gpt-oss:20b", 120)):
+            text = errors.explain(exc)
+            self.assertIn("nicht rechtzeitig geantwortet", text)
+            self.assertNotIn("Ollama läuft nicht", text)
 
     def test_model_missing_names_the_pull(self) -> None:
         text = errors.explain(ModelNotFoundError("gibtsnicht:1b", "model 'gibtsnicht:1b' not found"))
@@ -87,6 +96,19 @@ class TestCloudTexts(unittest.TestCase):
         from local_agents import llm
 
         self.assertEqual(errors.explain(llm.CloudNotAllowed("nicht freigegeben")), "nicht freigegeben")
+
+    def test_own_errors_of_a_module_started_with_m(self) -> None:
+        # python -m local_agents.llm: Die Klassen des Moduls heissen dann __main__.LlmSetupError.
+        started = type("LlmSetupError", (ProfileError,), {"__module__": "__main__"})
+        foreign = type("Fremd", (Exception,), {"__module__": "__main__"})
+        module = mock.Mock(__spec__=mock.Mock())
+        module.__spec__.name = "local_agents.llm"
+        with mock.patch.dict(sys.modules, {"__main__": module}):
+            self.assertEqual(errors.explain(started("Einen Schlüssel gibt es für: openai.")),
+                             "Einen Schlüssel gibt es für: openai.")
+        module.__spec__.name = "anderes.paket"
+        with mock.patch.dict(sys.modules, {"__main__": module}):
+            self.assertIsNone(errors.explain(foreign("x")))
 
 
 class TestGuarded(unittest.TestCase):

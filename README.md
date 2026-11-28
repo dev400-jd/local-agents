@@ -124,9 +124,10 @@ Anderes Modell: `LOCAL_AGENTS_MODEL=<name>` setzen. Alle Agenten sollten
 dasselbe Modell nutzen und nacheinander laufen; zwei geladene Modelle passen
 nicht in 24 GB.
 
-Läuft Ollama nicht, fehlt das Modell oder fehlt die Freigabe für ein Modell
-außerhalb des Rechners, endet jeder Befehl mit einem Hinweis samt Abhilfe statt
-mit einem Traceback (Code 1). Den Traceback zeigt `LOCAL_AGENTS_DEBUG=1`.
+Läuft Ollama nicht, antwortet das Modell nicht rechtzeitig, fehlt das Modell
+oder fehlt die Freigabe für ein Modell außerhalb des Rechners, endet jeder
+Befehl mit einem Hinweis samt Abhilfe statt mit einem Traceback (Code 1). Den
+Traceback zeigt `LOCAL_AGENTS_DEBUG=1`.
 
 ## Kalender-Agent
 
