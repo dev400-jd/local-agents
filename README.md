@@ -107,7 +107,7 @@ Code die Datenbank vor jedem Lesen der Aufgaben mit dem Kalender ab, siehe
 
 ```text
 Mein Tag · Mo 30.11.2026, 08:00 Uhr
-Kalender <1 Min · Asana 14 Min · Index 2 Tage
+Kalender <1 Min · Asana 14 Min · Index 2 Tage · Plan wartet auf Freigabe
 Modell: gpt-oss:20b lokal
 ! Plan 30.11.–06.12. wartet auf Freigabe, 4 Aufgaben (/plan)
 
@@ -116,6 +116,8 @@ Termine heute
   10:00–10:30 Jour fixe [Intern]
 
 Jetzt dran
+  #1 Vorbereitung: Daily (Mo 30.11. 09:00) [Kunde ACME; überfällig; …]
+  #2 Vorbereitung: Jour fixe (Mo 30.11. 10:00) [Intern; überfällig; …]
   #4 Nachricht an Muster, Erika: Steuerkreis intern (Mi 02.12. 14:00) verschieben, weil Kundentag Kunde ACME [Intern; heute fällig; …]
   #3 Vorbereitung: Steuerkreis intern (Mi 02.12. 14:00) [Intern; morgen fällig; …]
 Enter: nächste Aufgabe · /plan · /hilfe · Frage eintippen (nur lesend) · /ende
@@ -136,7 +138,9 @@ Die Tagesansicht (`local_agents/day.py`) stellt der Code zusammen, ohne Modell:
   (`freshness.status_line`, siehe [Hintergrunddienst](#hintergrunddienst-kalenderwache)):
   Probleme zuerst, etwa „Dienst aus“, wenn der Hintergrunddienst seit drei
   Minuten keinen Herzschlag hat, oder „Kalender 1 Min (Dienst: zugang)“, wenn
-  das Terminal den Kalender lesen kann, der Dienst aber nicht.
+  das Terminal den Kalender lesen kann, der Dienst aber nicht. Am Ende steht
+  der Stand des Plans („Woche nicht geplant“, „Plan wartet auf Freigabe“), den
+  der Hinweis darunter mit Zeitraum und Zahl der Aufgaben wiederholt.
 - **Hinweise:** „Woche … nicht geplant“ oder „Plan … wartet auf Freigabe“
   (wie beim [Status-Agenten](#status-agent)).
 - **Termine heute**, live aus dem Kalender und mit Kontext. Ist der Kalender
