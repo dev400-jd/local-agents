@@ -62,7 +62,10 @@ Was die Messung der Agenten ergeben hat, steht in
 Die Bausteine greifen so ineinander. Ohne eigenes Zutun läuft alles auf dem
 Rechner, auch Modell, Stimme und Spracherkennung. Inhalte verlassen ihn nur auf
 ausdrücklichen Wunsch: über den [Telegram-Kanal](#telegram-freiwillig) des
-Scrum Masters und über [Cloud-Modelle](#cloud-modelle-und-abos-freiwillig), die du je Agent freigibst:
+Scrum Masters, über [Cloud-Modelle](#cloud-modelle-und-abos-freiwillig), die du je Agent freigibst,
+und über [Asana steuern](#asana-steuern) (`/asana`, `asana_actions`), das nach deinem `j`
+in Asana schreibt, auch Beschreibungen aus deinen Dokumenten und Links auf
+SharePoint-Dateien:
 
 1. **Planen** (`planner_agent`): liest die Termine der anstehenden Woche und
    legt Aufgaben in der Agenten-Datenbank an, je Termin eine Vorbereitung und
@@ -2196,7 +2199,8 @@ ein Vermerk nicht; entferne ihn und sag ihn neu.
 ### Telegram (freiwillig)
 
 > **Datenschutz:** Hier verlassen Inhalte den Rechner (sonst nur bei
-> freigegebenen [Cloud-Modelle](#cloud-modelle-und-abos-freiwillig)). Was du dem Bot schreibst und was er antwortet, läuft über
+> freigegebenen [Cloud-Modellen](#cloud-modelle-und-abos-freiwillig) und beim
+> Schreiben über [Asana steuern](#asana-steuern)). Was du dem Bot schreibst und was er antwortet, läuft über
 > die Server von Telegram und ist dort nicht Ende-zu-Ende-verschlüsselt. Der
 > Kanal ist abgeschaltet, bis du ihn einrichtest. Kläre vorher, ob du
 > Projektinhalte eines Kunden über einen privaten Messenger schicken darfst.
