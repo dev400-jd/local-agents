@@ -14,6 +14,8 @@ Was die Messung der Agenten ergeben hat, steht in
 
 | Baustein | Datei | Zweck |
 |---|---|---|
+| Mein Tag | `local_agents/__main__.py` | der Einstieg: `python -m local_agents` |
+| Tagesansicht | `local_agents/day.py` | was heute ansteht, nur aus Code: Termine, Aufgaben, Entwürfe, Asana, Daily, Hinweise |
 | Datei-Agent | `local_agents/agent.py` | beantwortet Fragen zu Dateien eines Verzeichnisses |
 | Kalender-Agent | `local_agents/calendar_agent.py` | fasst Termine aus dem macOS-Kalender zusammen |
 | Terminquelle | `local_agents/calendar_events.py` | liest Termine über EventKit |
@@ -80,11 +82,50 @@ Code die Datenbank vor jedem Lesen der Aufgaben mit dem Kalender ab, siehe
 [Kalenderabgleich](#kalenderabgleich).
 
 ```bash
+.venv/bin/python -m local_agents heute           # was heute ansteht, siehe Mein Tag
 .venv/bin/python -m local_agents.planner_agent   # Schritte 1 bis 3
 .venv/bin/python -m local_agents.orchestrator    # Schritt 4
 .venv/bin/python -m local_agents.message_agent   # Schritt 5
 .venv/bin/python -m local_agents.tasks           # der ganze Plan
 ```
+
+## Mein Tag: der Einstieg
+
+```bash
+.venv/bin/python -m local_agents heute
+```
+
+zeigt, was heute ansteht, ohne Sprachmodell und ohne Rückfrage
+(`local_agents/day.py`):
+
+- **Kopf:** Datum und Uhrzeit, eine Zeile zum Stand der Daten und eine zum
+  Modell je Agent (lokal oder außerhalb, ein nicht freigegebenes steht als
+  solches da, siehe [Cloud-Modelle](#cloud-modelle-und-abos-freiwillig)).
+  Der Stand ist vorerst ungefähr: wie der Kalender eben zu lesen war, wann
+  der Asana-Spiegel abgeglichen wurde und wann ein Kalenderabgleich zuletzt
+  etwas geändert hat.
+- **Hinweise:** „Woche … nicht geplant“ oder „Plan … wartet auf Freigabe“
+  (wie beim [Status-Agenten](#status-agent)).
+- **Termine heute**, live aus dem Kalender und mit Kontext. Ist der Kalender
+  nicht lesbar, steht dort der gespeicherte Stand mit dem Hinweis „gespeicherter
+  Stand, nur Termine mit Aufgabe“: Die Datenbank kennt keine ganztägigen
+  Einträge und keine Termine aus `plan_skip`.
+- **Jetzt dran:** die offenen Aufgaben in der Reihenfolge des Status-Agenten,
+  ohne dessen Satz; Aufgaben zu Terminen, die schon begonnen haben, fehlen.
+- **Entwürfe warten auf Freigabe:** Nachrichten, die der Nachrichten-Agent
+  geschrieben hat und deren Termin noch bevorsteht.
+- **Asana, dir zugewiesen:** überfällig und heute fällig, aus dem
+  [Asana-Spiegel](#asana-spiegel); ohne Spiegel entfällt der Abschnitt.
+- **Für das Daily heute:** offene Bemerkungen des Scrum Masters für heute,
+  wenn heute ein Daily im Kalender steht.
+
+Vorher gleicht der Befehl den Kalender selbst ab, wie Status-Agent und
+Orchestrierung ([Kalenderabgleich](#kalenderabgleich)); er verlässt sich also
+nicht darauf, dass die Kalenderwache gerade Zugriff hat. Der Kalender wird dabei
+einmal gelesen. Text aus Kalender und Asana erscheint ohne Steuerzeichen, eine
+Escape-Folge in einem Termintitel kann das Terminal nicht umstellen.
+
+`python -m local_agents` ohne Argumente zeigt vorerst dieselbe Ansicht.
 
 ## Einrichtung
 
@@ -113,8 +154,12 @@ Ollama muss das Modell mit 16K Kontext laden, siehe
 [Kontextfenster](#kontextfenster). Dann:
 
 ```bash
-.venv/bin/python -m local_agents "Was steht in der README.md?" .
+.venv/bin/python -m local_agents.agent "Was steht in der README.md?" .
 ```
+
+Der alte Aufruf `python -m local_agents "Frage" [Verzeichnis]` geht noch eine
+Version lang, mit einem Hinweis auf den neuen; ohne Argumente öffnet
+`python -m local_agents` [Mein Tag](#mein-tag-der-einstieg).
 
 Der Agent (`local_agents/agent.py`) hat ein Werkzeug, `read_file`. Es liest nur
 Dateien innerhalb des angegebenen Verzeichnisses und kürzt Inhalte auf 8000

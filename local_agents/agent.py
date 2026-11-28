@@ -1,5 +1,7 @@
 """Minimaler Agent: beantwortet Fragen zu Dateien eines Verzeichnisses.
 
+Aufruf: python -m local_agents.agent "Frage" [Verzeichnis]
+
 Das Modell laeuft lokal ueber Ollama, ausser ``[models]`` im Profil nennt ein
 freigegebenes Modell ausserhalb des Rechners (llm.py); ``ollama_model`` baut das
 lokale, alle Agenten bekommen ihr Modell ueber ``llm.model_for``. Der Agent hat
@@ -8,6 +10,7 @@ beschraenkt ist.
 """
 
 import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -104,3 +107,23 @@ def read_file(ctx: RunContext[Deps], path: str) -> str:
     if len(text) > MAX_FILE_CHARS:
         return text[:MAX_FILE_CHARS] + f"\n[gekuerzt: {len(text)} Zeichen insgesamt]"
     return text
+
+
+def main(argv: list[str]) -> int:
+    """Datei-Agent: beantwortet eine Frage zu den Dateien eines Verzeichnisses (Standard: das aktuelle)."""
+    if not 2 <= len(argv) <= 3:
+        print(__doc__.split("\n\n")[1], file=sys.stderr)
+        return 2
+    from local_agents import llm  # erst hier: llm baut auf diesem Modul auf
+    from local_agents.profile import load_profile
+
+    root = Path(argv[2]) if len(argv) == 3 else Path.cwd()
+    result = agent.run_sync(argv[1], model=llm.model_for(load_profile(), "datei"), deps=Deps(root=root))
+    print(result.output)
+    return 0
+
+
+if __name__ == "__main__":
+    from local_agents.errors import guarded
+
+    sys.exit(guarded(main, sys.argv))
