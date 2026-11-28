@@ -1,5 +1,7 @@
-"""Tests fuer den Zugriff auf den Schluesselbund (ohne echten Schluesselbund: security ist nachgestellt)."""
+"""Tests fuer den Zugriff auf den Schluesselbund (ohne echten Schluesselbund: security und das
+Security-Framework sind nachgestellt)."""
 
+import ctypes
 import os
 import subprocess
 import unittest
@@ -69,6 +71,106 @@ class TestSetSecret(unittest.TestCase):
             keychain.setup_command("local-agents-openai"),
             'security add-generic-password -s local-agents-openai -a "$USER" -w',
         )
+
+
+class Symbol:
+    """Eine Funktion der Bibliothek: aufrufbar, mit argtypes und restype wie bei ctypes."""
+
+    def __init__(self, function) -> None:
+        self.function = function
+
+    def __call__(self, *args):
+        return self.function(*args)
+
+
+class FakeSecurityFramework:
+    """Stellt die Funktionen des Security-Frameworks nach, die MacKeychain aufruft (ctypes-Verweise wie echt)."""
+
+    def __init__(self, items: dict[bytes, bytes] | None = None, status: int = 0) -> None:
+        self.items = dict(items or {})
+        self.status = status  # Fehlercode fuer jeden Aufruf
+        self.buffers: list = []
+        self.calls: list[tuple] = []
+        self.current = b""
+        self.SecKeychainFindGenericPassword = Symbol(self.find)
+        self.SecKeychainAddGenericPassword = Symbol(self.add)
+        self.SecKeychainItemModifyAttributesAndData = Symbol(self.modify)
+        self.SecKeychainItemFreeContent = Symbol(self.free)
+        self.CFRelease = Symbol(self.release)
+
+    def find(self, chain, service_length, service, account_length, account, length, data, item):
+        self.calls.append(("find", service[:service_length], length is not None))
+        if self.status:
+            return self.status
+        if service not in self.items:
+            return keychain.ITEM_NOT_FOUND
+        if data is not None:
+            buffer = ctypes.create_string_buffer(self.items[service])
+            self.buffers.append(buffer)
+            length._obj.value = len(self.items[service])
+            data._obj.value = ctypes.addressof(buffer)
+        item._obj.value = 4711
+        self.current = service
+        return 0
+
+    def add(self, chain, service_length, service, account_length, account, length, data, item):
+        self.calls.append(("add", service, account, data[:length]))
+        self.items[service] = data[:length]
+        return 0
+
+    def modify(self, item, attributes, length, data):
+        self.calls.append(("modify", item.value, data[:length]))
+        self.items[self.current] = data[:length]
+        return 0
+
+    def free(self, attributes, data):
+        self.calls.append(("free",))
+        return 0
+
+    def release(self, item):
+        self.calls.append(("release", item.value))
+
+
+class TestItems(unittest.TestCase):
+    """Eintraege, die das Programm selbst schreibt: ueber das Security-Framework, nie ueber Argumente."""
+
+    def vault(self, framework: FakeSecurityFramework) -> keychain.MacKeychain:
+        return keychain.MacKeychain(framework, framework)
+
+    def test_read_existing_and_missing(self) -> None:
+        framework = FakeSecurityFramework({b"local-agents-chatgpt": b'{"a": 1}'})
+        self.assertEqual(keychain.read_item("local-agents-chatgpt", self.vault(framework)), '{"a": 1}')
+        self.assertEqual([call[0] for call in framework.calls], ["find", "free", "release"])
+        self.assertIsNone(keychain.read_item("gibt-es-nicht", self.vault(framework)))
+
+    def test_write_adds_or_replaces(self) -> None:
+        framework = FakeSecurityFramework()
+        long_value = "x" * 6000  # laenger, als security ueber stdin oder beim Nachfragen nimmt
+        keychain.write_item("local-agents-chatgpt", long_value, self.vault(framework), account="erika")
+        self.assertEqual(framework.calls[-1], ("add", b"local-agents-chatgpt", b"erika", long_value.encode()))
+        keychain.write_item("local-agents-chatgpt", "neu", self.vault(framework), account="erika")
+        self.assertEqual(framework.calls[-2:], [("modify", 4711, b"neu"), ("release", 4711)])
+        self.assertEqual(framework.items[b"local-agents-chatgpt"], b"neu")
+        # Beim Ersetzen liest es die alten Daten gar nicht erst.
+        self.assertIn(("find", b"local-agents-chatgpt", False), framework.calls)
+        self.assertNotIn(("free",), framework.calls)
+
+    def test_errors_name_the_code_but_not_the_value(self) -> None:
+        with self.assertRaises(keychain.KeychainError) as caught:
+            keychain.read_item("x", self.vault(FakeSecurityFramework(status=-128)))
+        self.assertIn("Code -128", str(caught.exception))
+        framework = FakeSecurityFramework()
+        framework.SecKeychainAddGenericPassword = Symbol(lambda *args: -25299)
+        with self.assertRaises(keychain.KeychainError) as caught:
+            keychain.write_item("x", "GEHEIM", self.vault(framework), account="erika")
+        self.assertIn("nicht gespeichert (Code -25299)", str(caught.exception))
+        self.assertNotIn("GEHEIM", str(caught.exception))
+
+    def test_no_subprocess_involved(self) -> None:
+        framework = FakeSecurityFramework()
+        with mock.patch("subprocess.run", side_effect=AssertionError("kein security")):
+            keychain.write_item("x", "geheim", self.vault(framework), account="erika")
+            self.assertEqual(keychain.read_item("x", self.vault(framework)), "geheim")
 
 
 if __name__ == "__main__":
