@@ -1,6 +1,6 @@
 # Stand und Fahrplan
 
-Stand: 2026-11-19. Diese Seite beschreibt, was die Agenten heute können, wo
+Stand: 2026-11-28. Diese Seite beschreibt, was die Agenten heute können, wo
 ihre Grenzen liegen und woran als Nächstes zu arbeiten ist. Wie die Bausteine
 bedient werden, steht in der [README](../README.md). Was die Messung der
 Agenten ergeben hat, steht in [messung-erkenntnisse.md](messung-erkenntnisse.md).
@@ -10,18 +10,23 @@ beschrieben ist, zieht die betroffene Zeile nach und setzt das Datum oben neu.
 
 ## Bestand
 
-Zwanzig Agenten und Bausteine lesen Kalender, Asana und Story-Dateien, machen
-daraus Aufgaben und Notizen und sprechen mit dem Nutzer. Einer davon erledigt
-selbst eine Aufgabe: Der Nachrichten-Agent schreibt den Entwurf zu einer
-Verschiebe-Aufgabe.
+Dreiundzwanzig Agenten und Bausteine lesen Kalender, Asana und Story-Dateien,
+machen daraus Aufgaben und Notizen und sprechen mit dem Nutzer. Einer davon
+erledigt selbst eine Aufgabe: Der Nachrichten-Agent schreibt den Entwurf zu
+einer Verschiebe-Aufgabe. Seit 2026-11-28 führt ein Einstieg („Mein Tag") durch
+den Tag, ein Hintergrunddienst hält Kalender und Asana-Spiegel ohne Modell
+aktuell, und einzelne Agenten dürfen nach Freigabe ein Modell außerhalb des
+Rechners nutzen. Was davon nur mit Tests geprüft ist, steht in den Grenzen.
 
 | Baustein | Modul | Kann | Grenzen |
 |---|---|---|---|
+| Einstieg „Mein Tag" | `__main__.py`, `day.py`, `session.py` | `python -m local_agents` zeigt die Tagesansicht, nur aus Code: Termine heute, was jetzt dran ist, wartende Entwürfe, fällige Asana-Aufgaben, Notizen fürs Daily, die Hinweise „Woche nicht geplant" oder „Plan wartet auf Freigabe", eine Zeile zum Stand der Daten aus der Frische und eine zum Modell je Agent. Danach Aufgabe für Aufgabe als Karte: Entwurf mit derselben Freigabe wie beim Nachrichten-Agenten, Vorbereitung mit Einordnung, sonst erledigt, später oder ablehnen. Dazu `/plan`, `/aufgaben`, `/erledigt`, `/notizen`, `/asana` (ausgeführt nur nach `j`) und `/modell`; freier Text ist eine Frage an den Gesprächs-Agenten, mit Verlauf. Ein Modell fragt die Sitzung nur auf einen Tastendruck, ohne Terminal gibt sie keine Freigabe. `heute` zeigt nur die Ansicht | Einfache Eingabeschleife im Klartext, noch keine Textual-Oberfläche. Freier Text geht immer an das Gespräch, eine Weiterleitung an andere Agenten fehlt. „Später" überdauert keinen Neustart. Den Suchindex gleicht sie einmal je Sitzung ab. Kein Tagesabschluss zur Uhrzeit. Unbekannte Fehler erscheinen nur als „Unerwarteter Fehler", ein Sitzungsprotokoll fehlt. Nach `/asana` gleicht sie den Spiegel selbst ab, ohne Frische-Eintrag und ohne Sperre gegen den Dienst. Nur mit nachgestelltem Kalender, Modell und Eingaben getestet. |
 | Kalender-Agent | `calendar_agent.py` | Fasst die Woche zusammen, ordnet Termine nach Kontext (intern/Kunde), kennt Feiertage, schlägt Verschiebungen vor | Liest nur Titel, Ort und Mail-Domains, keine Beschreibungen oder Anhänge. Schreibt nichts in den Kalender. |
 | Asana-Agent | `asana_agent.py` | Findet Erwähnungen und gefolgte Aufgaben der letzten Tage | Nur lesend, nur Kommentar-Auszüge. Nicht mit der Aufgaben-Datenbank verbunden. |
-| Planungs-Agent | `planner_agent.py` | Legt je Termin Vorbereitungs- und Verschiebe-Aufgaben mit Fälligkeit an, liest eine Kurzfassung vor, nimmt Rückmeldung an | Regeln sind fest im Code. Manuell ergänzte Aufgaben fehlen in Planliste und Kurzfassung. Plant nur auf Aufruf. |
-| Kalenderabgleich und Kalenderwache | `sync.py`, `watch.py` | Halten die Datenbank im Hintergrund aktuell, erkennen verschobene, abgesagte und neue Termine | Serienfälle sind nur in Tests nachgestellt. Verhalten nach Ruhezustand und Neuanmeldung ist nicht erprobt. |
-| Status-Agent | `status_agent.py` | Nennt die eine Aufgabe, die jetzt dran ist | Reihenfolge nur nach Fälligkeit, ohne Aufwand, Wichtigkeit oder freie Zeit im Kalender. |
+| Planungs-Agent | `planner_agent.py` | Legt je Termin Vorbereitungs- und Verschiebe-Aufgaben mit Fälligkeit an, liest eine Kurzfassung vor, nimmt Rückmeldung an. Ohne Frage wählt der Code den Zeitraum (freitags bis sonntags die nächste Woche, montags bis donnerstags den Rest der laufenden, solange sie nicht ganz geplant ist) und plant ohne Modell (`plan_range`). Absegnen geht getrennt davon (`settle`): gleich nach dem Planen, später mit `planner_agent absegnen` oder mit `/plan` in „Mein Tag"; ein Ja braucht kein Modell. Der Hintergrunddienst plant die Woche freitags vor | Regeln sind fest im Code. Manuell ergänzte Aufgaben fehlen in Planliste und Kurzfassung. Jede nicht leere Antwort gilt als Freigabe, auch eine unklare. Warten mehrere Pläne, zeigt `absegnen` nur den frühesten. Ohne Frage kommentiert kein Modell den Plan mehr. |
+| Kalenderabgleich und Kalenderwache | `sync.py`, `watch.py` | Halten die Datenbank vor jedem Lesen und im Hintergrund aktuell, erkennen verschobene, abgesagte und neue Termine. Seit 2026-11-28 läuft jeder Kalenderzugriff in einem eigenen Autorelease-Pool, die Freigabe wird nur noch gelesen statt jedes Mal angefragt, ein gestörter Kalender heilt sich mit neuem Zugriff und, als Dienst, mit einem Neustart (höchstens 3 in 6 Std); nach dem Aufwachen wird sofort abgeglichen. Mitteilungen nennen nur Zahlen | Serienfälle sind nur in Tests nachgestellt. Ruhezustand, Selbstheilung und Neustart sind nur mit nachgestellter Uhr und nachgestelltem Kalender getestet, nicht am echten Dienst; Neuanmeldung ist nicht erprobt. Ob Pool oder Statusprüfung die 106 Meldungen „Kein Zugriff" vom 17. bis 27.11. beheben, zeigt erst der Dauerbetrieb nach `watch einrichten`; das Speicherleck ist nur an Foundation-Objekten nachgeprüft, nicht an EventKit. Löscht jemand wirklich alle künftigen Termine, startet die Wache einmal unnötig neu. |
+| Hintergrunddienst und Frische | `watch.py`, `triggers.py`, `freshness.py`, `db.py` | Hält Kalender und Asana-Spiegel ohne Modell aktuell und plant die nächste Woche vor (freitags ab 13:00, nachgeholt bis Montag 10:00), nur in der lokalen Datenbank. Netzfehler, Drosselung und kaputte Antworten von Asana beenden ihn nicht mehr (neuer Versuch nach 5, 10, 20 Minuten); Asana läuft auch ohne Kalender. Jede Minute ein Herzschlag; je Quelle und Schreiber (Dienst oder Terminal) steht der Stand in der Tabelle `freshness`. `watch status` zeigt ihn mit Exit 0, 1 oder 2, „Mein Tag" in einer Fußzeile. Alle Datenbanken im WAL-Modus: Dienst und Terminal greifen gleichzeitig zu, ein zweiter Schreiber wartet bis zu 10 s | Nur mit nachgestellter Uhr, nachgestelltem Kalender, Asana und `launchctl` getestet, nicht am echten Dienst. Herzschlag, Frische, Vorplanung und Selbstheilung greifen erst nach `watch einrichten`, das noch aussteht; bis dahin läuft der alte Stand weiter, samt Mitteilungen mit Termintiteln. Neuen Code nimmt der Dienst nur nach erneutem `einrichten` auf (kein Code-Stempel). Den Suchindex pflegt er nicht. Keine Sperre gegen eine zweite Wache und keine gegen gleichzeitige Abgleiche desselben Spiegels; nach einer Asana-Aktion fehlt der Frische-Eintrag. Kurz nach dem Aufwachen und selten während eines langen Asana-Abgleichs meldet `watch status` kurz Exit 2. |
+| Status-Agent | `status_agent.py` | Nennt die eine Aufgabe, die jetzt dran ist; die Überschrift sagt, wenn ein Plan auf Freigabe wartet. `plan_state` liefert ohne Modell, ob die Woche ungeplant ist, ein Plan wartet oder alles abgesegnet ist, mit Zeitraum und Zahl offener Aufgaben; daraus lesen „Mein Tag" und die Fußzeile der Frische | Reihenfolge nur nach Fälligkeit, ohne Aufwand, Wichtigkeit oder freie Zeit im Kalender. Eine ungeplante Woche nennt die Überschrift bewusst nicht. |
 | Nachrichten-Agent | `message_agent.py` | Schreibt den Entwurf der Nachricht zu einer Verschiebe-Aufgabe, prüft ihn selbst, legt ihn zur Freigabe vor und merkt sich Korrekturen als Vorgaben | Sendet nichts und schlägt keinen Ersatztermin vor. Noch nicht gegen ein Modell gemessen, Freigabe-Dialog nicht von Hand erprobt. Vorgaben gelten für alle Empfänger. |
 | Termin-Agent und Orchestrierung | `meeting_agent.py`, `orchestrator.py` | Erkennt die Terminart (14 Typen) und nennt Ergebnisse, die dem Nutzer in seiner Rolle helfen | Rät aus Titel und Organisator. Die Ergebnisse schwanken zwischen Läufen, und niemand erarbeitet sie. |
 | Story-Leser | `stories.py` | Liest User Stories aus Markdown unabhängig vom Aufbau der Dateien | Nur Markdown im Ordner, kein Anschluss an das Projektwerkzeug. Erkennt keine Änderungen zwischen zwei Ständen. |
@@ -29,14 +34,81 @@ Verschiebe-Aufgabe.
 | Sprache | `voice.py`, `listen.py` | Vorlesen (Piper) und Zuhören (Whisper), beides lokal | Kein durchgehendes Gespräch, nur Frage und Antwort an einer Stelle im Planungs-Agenten. |
 | Messung | `evals.py`, `eval_suites.py`, `eval_capture.py` | Lässt fünf Agenten gegen feste Fälle laufen (auf Basis von pydantic-evals): Scrum Master, Rückmeldung, Status-Agent, Terminart, Story-Erkennung. Mehrfach, mit Quote, Mitschnitt der Modellantwort und Vergleich zum letzten Lauf. `merke` hält echte Fälle fest. | 55 erfundene Fälle, noch keine echten. Nicht gemessen: Ergebnisliste des Termin-Agenten, freie Texte von Kalender- und Asana-Agent, Spracheingabe. |
 | Gesprächs-Agent | `ask.py` | Beantwortet Fragen zum Inhalt der Stories im Gespräch: Der Code wählt die Einträge (Kürzel, Stelle im Feature, Anschlussfrage, Suche), das Modell antwortet daraus, der Code prüft Kürzel und Zahlen | Nur lesend. Regeln lesen Worte, nicht Absichten. Geprüft wird nicht der Sinn der Antwort. 12 erfundene Messfälle (60 von 60 Läufen mit `gpt-oss:20b`), keine echten. |
-| Asana-Spiegel | `asana_mirror.py` | Hält einen lokalen, nur lesenden Abzug der eigenen und der gefolgten Asana-Aufgaben mit Kommentaren; Suche und Gesprächs-Agent lesen ihn mit | Im Hintergrund nur mit laufender Kalenderwache, dort nicht am echten Konto erprobt. Keine ganzen Projekte, Anhänge, Statusberichte. |
+| Asana-Spiegel | `asana_mirror.py` | Hält einen lokalen, nur lesenden Abzug der eigenen und der gefolgten Asana-Aufgaben mit Kommentaren; Suche und Gesprächs-Agent lesen ihn mit. Der Hintergrunddienst gleicht ihn alle 30 Minuten ab und trägt den Stand in die Frische ein | Läuft im Hintergrund mit dem Dienst am echten Konto (belegt durch Protokoll der Wache und `asana.db`); bis 2026-11-28 hat ein Netzfehler dabei den ganzen Dienst beendet. Ohne laufenden Dienst nur auf Aufruf. Keine ganzen Projekte, Anhänge, Statusberichte. |
 | Asana-Aufgaben abfragen | `asana_tasks.py` | Beantwortet Listenfragen aus dem Spiegel (fällig, überfällig, geändert, bei anderen, je Projekt oder Person): Das Modell macht aus der Frage einen Filter, der Code rechnet Zeitangaben, filtert und schreibt die Liste | Ein Filter, keine Auswertung über Projekte hinweg. 14 erfundene Messfälle (69 von 70 Läufen mit `gpt-oss:20b`), keine echten. |
 | Asana steuern | `asana_actions.py` | Führt je Satz eine Aktion in einem freigegebenen Projekt aus (anlegen, abschließen, Fälligkeit, Abschnitt, umbenennen, Unteraufgabe, Beschreibung aus einem Dokument, passende Dateien als SharePoint-Link anhängen): Plan mit alt → neu, Freigabe, Grenzkontrolle vor jeder Anfrage, Kontrolle danach, Protokoll und Zurücknehmen | Genau ein Projekt. Keine Kommentare, Zuweisungen, Massenänderungen. Am echten Asana erprobt: anlegen, Abschnitt anlegen, Fälligkeit mit Uhrzeit. Auch Link-Anhänge sind am echten Asana erprobt; Messfälle gibt es dafür nur für das Übersetzen des Satzes, nicht für die Auswahl der Dateien. 24 erfundene Messfälle (119 von 120 Läufen mit `gpt-oss:20b`). |
 | Beschreibung aus Dokument | `asana_describe.py` | Sucht zu einer Asana-Aufgabe das passende Dokument im Vault (Protokoll, Recap), lässt daraus eine Beschreibung entwerfen, prüft Zahlen, Kürzel und Form und legt sie über den Asana-Agenten zur Freigabe vor | Nur annehmen oder ablehnen, kein Änderungswunsch. Geprüft wird nicht der Sinn. Dichtet bei dünnen Dokumenten gelegentlich Schritte dazu; der Plan nennt deshalb Hauptworte, die im Dokument fehlen. 8 erfundene Messfälle (39 von 40 Läufen mit `gpt-oss:20b`), am echten Asana nicht erprobt. |
 | Dokumentordner | `documents.py` | Liest Word, PowerPoint, PDF und Excel aus Ordnern des Profils (etwa eine lokal abgeglichene SharePoint-Bibliothek) abschnittsweise in den Suchindex | Nur Dateien, keine SharePoint-Seiten oder Listen. „Nur online" wird übersprungen. Wenig Text in Excel und PowerPoint. Keine Messfälle zur Trefferqualität in Office-Dateien. |
 | Suche | `search.py` | Findet nach Worten und, mit Embedding-Modell, nach Bedeutung die passenden Stories, Abschnitte, Bemerkungen, Einordnungen und Nachrichten zu einer Frage; gleicht den Index bei jedem Aufruf ab | Bedeutungssuche nur mit Embedding-Modell im Profil, ihre Schwelle ist an erfundenen Fragen eingestellt. Fragen nach dem Aufbau („was kommt zuletzt?") beantwortet sie nicht. Der Kalender fehlt. 21 erfundene Messfälle, keine echten. |
 | Kontextfenster | `context_window.py` | Zeigt je Modell, ob das Kontextfenster feststeht, und legt eine Variante mit 16K an | Die Variante muss von Hand ins Profil. Für das große Modell nicht erprobt. Kein Agent warnt, wenn ein Auftrag das Fenster sprengt. |
-| Profil und Datenbank | `profile.py`, `store.py` | Gemeinsames Gedächtnis: Kontexte, Rolle, Stresslevel, Aufgaben, Notizen, Laufprotokoll | Kein Gedächtnis über Gespräche, keine gelernten Vorlieben. |
+| Modellschicht | `llm.py`, `claude_abo.py`, `chatgpt_abo.py`, `keychain.py`, `errors.py` | Einzige Quelle für Modelle (`llm.model_for`): Der Eintrag unter `[models]` wählt je Agent lokales Ollama, Ollama Cloud, einen fremden Ollama-Host, OpenAI mit eigenem Schlüssel, das Claude-Abo über die eigene, unveränderte `claude`-CLI oder das ChatGPT-Abo über Sign in with ChatGPT. Außerhalb des Rechners nur mit Freigabe je Konto und Agent (`llm einrichten`: je Agent, was hinausgeht, dann ein getipptes „ja"), geprüft vor jeder Anfrage, sodass ein Widerruf auch laufende Dienste erreicht; ein Hinweis je Prozess und Konto, Protokoll `cloud.jsonl` ohne Inhalte, `LOCAL_AGENTS_NUR_LOKAL=1` als harter Schalter. Schlüssel und Anmeldungen liegen im Schlüsselbund. Fehler erscheinen als Hinweis mit Abhilfe statt als Traceback; Gespräch und Telegram-Dienst überstehen einen Modellausfall | Am echten Anbieter gelaufen ist nur das Claude-Abo, in einem Rauchtest mit erfundenen Fällen (5 Aufrufe mit `sonnet`, 1,3 bis 2,4 s je Anfrage), nicht mit den Messsuiten. Sign in with ChatGPT, Ollama Cloud, OpenAI und das Schreiben in den Schlüsselbund samt seinen Fehlerwegen sind nur gegen Nachbauten getestet. Gegen kein Cloud-Modell gemessen; `max_tokens` und `thinking` bei Anbietern ungeprüft. Keine Datengrenze je Kunde: Der Hinweis ist der einzige Schutz. Ollama Cloud erkennt der Code nur am Namen. `llm schluessel openai` schneidet Schlüssel über 128 Zeichen womöglich ab. |
+| Profil und Datenbank | `profile.py`, `store.py` | Gemeinsames Gedächtnis: Kontexte, Rolle, Stresslevel, Modell je Agent (die Rückmeldung nimmt ohne eigenen Eintrag den des Planers), Aufgaben, Notizen, Laufprotokoll; dazu Frische je Quelle und Auslöser des Dienstes (Tabellen `freshness` und `triggers`). Die Vorplanung lässt sich im Profil abschalten oder verlegen (`auto`, `auto_at` unter `[planning]`). Freigaben und Protokoll der Cloud-Modelle liegen bewusst als Dateien neben der Datenbank | Kein Gedächtnis über Gespräche (der Verlauf gilt nur je Sitzung), keine gelernten Vorlieben. Keine Datengrenze je Kunde im Profil. Zurücksetzen nur bei gestopptem Dienst und samt `-wal` und `-shm`. |
+
+## Zielbild (2026-11-28)
+
+Am Ende gibt es einen Einstieg („Mein Tag", `python -m local_agents`), einen
+Hintergrunddienst, der alle Datenbestände ohne Sprachmodell frisch hält und
+seinen Stand zeigt, und eine Modellschicht, in der das lokale Modell der
+Standard ist. Cloud, API-Schlüssel oder Abo gehen nur nach einer Freigabe, und
+dabei steht ausdrücklich da, welche Inhalte den Rechner verlassen.
+
+| Ziel | Gewählter Weg | Stand 2026-11-28 |
+|---|---|---|
+| G1 Modellschicht | Der Eintrag unter `[models]` entscheidet: ohne Vorsilbe ein Ollama-Name (außerhalb des Rechners, wenn es ein Cloud-Modell von Ollama ist oder der Ollama auf einem anderen Rechner läuft), mit Vorsilbe wie `openai:` oder `claude-abo:` ein Anbieter. Abos nur über erlaubte Wege: die eigene, unveränderte `claude`-CLI (nur für den eigenen Gebrauch) und Sign in with ChatGPT. Freigabe je Konto und Agent nach einem Hinweis, keine Sperre, nie ein stiller Wechsel zwischen lokal und Cloud | gebaut; am echten Anbieter nur das Claude-Abo in einem Rauchtest, alles andere nur mit Tests |
+| G2 „Mein Tag" | Ein Sitzungskern, der über einen schmalen Kanal spricht (sagen, fragen, wählen, freigeben), darauf zuerst eine Eingabeschleife im Klartext. Der Code stellt den Tag zusammen, ein Modell kommt nur auf Tastendruck. Planen ohne Modell, Absegnen getrennt davon | Stufe 1 gebaut: Tagesansicht, Karten, Befehle, freie Fragen; nur mit Tests geprüft |
+| G3 Hintergrunddienst | Die Kalenderwache wird zum Dienst für alle Quellen, ohne Modell: Frische je Quelle mit Herzschlag und `watch status`, Selbstheilung statt Absturz, WAL für gleichzeitigen Zugriff, Vorplanung der Woche | gebaut für Kalender, Asana und Vorplanung; nur mit Tests geprüft, greift erst nach `watch einrichten` |
+
+„Mein Tag" verbindet die Kette Planen → Kurzfassung → Absegnen → Abarbeiten →
+Freigeben, die vorher auf vier Befehle verteilt war, in fünf Teilen:
+Tagesstart (die Ansicht, nie ein Modell), Jetzt dran (Karten auf Enter),
+Fragen und Handeln (freier Text und Befehle), Wochenplan (`/plan`) und
+Tagesabschluss (Nachfrage des Scrum Masters). Nur der Tagesabschluss fehlt
+noch als eigener Teil; Bemerkungen gehen bis dahin von Hand mit `/notizen`.
+
+Die drei Ziele teilen sich ihre Grundlagen, statt sie je Ziel zu bauen:
+
+- ein Modul für Fehlertexte (`errors.py`) für alle Einstiege
+- eine Modellquelle (`llm.model_for`); ob ein Modell lokal ist, sagt nur
+  `llm.choose`
+- eine Tabelle `freshness`, aus der `watch status` und die Fußzeile von „Mein
+  Tag" lesen
+- ein Planer ohne Modell (`plan_range`, `settle`, `plan_state`) für Dienst,
+  „Mein Tag" und `planner_agent`
+- WAL für alle Datenbanken
+
+Die Regeln des Repos gelten unverändert: Der Code entscheidet, das Modell
+formuliert. Was andere sehen, läuft über Plan → Freigabe → Kontrolle →
+Protokoll. Fremder Text löst nie etwas aus. Ein neuer Modell-Agent kommt nur
+mit Messfällen; deshalb kam keiner dazu, und Tagesansicht, Vorplanung und
+Dienst laufen ohne Modell.
+
+Offene Stufen, jeweils auf diesen Grundlagen:
+
+| Stufe | Inhalt | Ziel |
+|---|---|---|
+| Textual-Oberfläche | Verlauf, Freigabe-Karten, Panel „Heute", Statuszeile und Palette auf demselben Sitzungskern (`textual` unter Version 9, als Extra `ui`). Dafür typisierte Freigaben, Vorbereiten und Ausführen getrennt in `asana_actions` und `message_agent` mit erneuter Prüfung vor dem Ausführen und Modellaufrufe, die sich mit Esc abbrechen lassen. Die alten Funktionen bleiben als Hüllen | G2 |
+| Datengrenze je Kunde | `[[contexts]] cloud = false`: Inhalte dieses Kunden gehen nie an ein Modell außerhalb, im Code durchgesetzt und mit einem Test des Datenflusses. Gedacht, bevor das Paket „Wissen" (Dokumente, Asana-Inhalte, Stories) mit einem Modell außerhalb läuft; bis dahin schützt nur der Hinweis | G1 |
+| Index und Vektoren im Dienst | Suchindex und Embeddings im Dienst, in einem eigenen Thread; Vektoren nur mit lokalem Embedding-Modell und mit Pause, solange ein großes Modell geladen ist. Dazu `watch jetzt`. Vorher: Ein nicht lesbarer Dokumentordner behält seine Einträge, ein neuerer Index wird nicht überschrieben, eine Sperre je Quelle (`source_lock`) | G3 |
+| Morgen-Mitteilung und Nachfrage | Auslöser im Dienst wie die Vorplanung: an Werktagen morgens eine Mitteilung nur mit Zahlen (aus `day.counts`), zu den Uhrzeiten aus `ask_at` die Nachfrage des Scrum Masters per Mitteilung, solange Telegram aus ist | G3 |
+| Weiterleitung | Freier Text in „Mein Tag" geht an den passenden Agenten: zuerst nach Regeln ohne Modell, mit Modell erst nach der Suite `weiterleitung` (etwa 34 erfundene Fälle, davon 3 mit zitiertem fremdem Text, der nie eine Asana-Aktion auslösen darf). Dazu Tagesabschluss und Wochenplan zur Uhrzeit | G2 |
+| ACP-Adapter | dieselbe Sitzung in Toad oder Zed, optional | G2 |
+| Frische-Vertrag je Agent | Jeder Agent legt fest, wie alt seine Quellen sein dürfen. Vor jedem Lauf zieht der Code billige Quellen nach und sagt bei den anderen, wie alt sie sind | G3 |
+| Messung gegen Cloud-Modelle | die vorhandenen Suiten gegen Ollama Cloud, OpenAI und beide Abos, nur mit erfundenen Fällen; danach Einstellungen je Anbieter. Ein Anbieter wird für einen Agenten erst empfohlen, wenn er dort die Werte von `gpt-oss:20b` erreicht | G1 |
+
+Nach dem Plan vom 2026-11-28 kommen zuerst die Messung gegen Cloud-Modelle,
+die Weiterleitung nach Regeln und die Vorarbeiten für den Index, dann Textual
+und der Index im Dienst, dann Datengrenze, Morgen-Mitteilung, Nachfrage und
+Weiterleitung mit Modell; Frische-Vertrag und ACP später. Dazu kleinere
+Punkte:
+
+- `watch einrichten` einmal ausführen, damit der Dienst den neuen Stand lädt
+  (Betrieb, kein Code)
+- Code-Stempel, damit der Dienst neuen Code von selbst lädt; Sperre gegen eine
+  zweite Wache
+- Frische auch nach einer Asana-Aktion und nach `/asana` eintragen
+- eine unklare Antwort auf den Plan nicht mehr als Freigabe werten
+- ein Sitzungsprotokoll für unerwartete Fehler in „Mein Tag"
+- in der Messung HTTP 503 und 529 als Ausfall zählen, nicht als Fehlschlag
 
 ## Fahrplan je Kategorie
 
@@ -128,14 +200,40 @@ Einzelfall.
 
 ### 6. Eigeninitiative
 
-Die Kalenderwache ist der erste Baustein, der von selbst läuft. Planung am
-Freitag, Status am Morgen und Nachfrage des Scrum Masters laufen noch auf
-Zuruf.
+Was ansteht, soll von selbst kommen: Planung am Freitag, Status am Morgen,
+Nachfrage des Scrum Masters. Bis 2026-11-19 lief nur die Kalenderwache von
+selbst, alles andere auf Zuruf.
+
+Stand 2026-11-28: Aus der Kalenderwache ist der Hintergrunddienst geworden. Er
+plant die nächste Woche freitags ab 13:00 selbst vor, ohne Modell und nur in
+der lokalen Datenbank; absegnen bleibt beim Nutzer, die Mitteilung nennt nur
+Zahlen. Er übersteht Netzfehler, Ruhezustand und verlorenen Kalenderzugriff,
+und Asana läuft auch ohne Kalender. „Mein Tag" zeigt beim Öffnen, wenn die
+Woche ungeplant ist oder ein Plan wartet; solange die Sitzung offen ist, läuft
+dort nichts von selbst. Das alles ist nur mit Tests geprüft und greift erst
+nach `watch einrichten`. Status am Morgen und Nachfrage des Scrum Masters
+laufen noch auf Zuruf. Als Nächstes:
+
+- Morgen-Mitteilung nur mit Zahlen
+- Nachfrage des Scrum Masters zu den Uhrzeiten aus `ask_at` als Auslöser im
+  Dienst, per Mitteilung, solange Telegram aus ist
+- Tagesabschluss und Wochenplan zur Uhrzeit in „Mein Tag"
 
 ### 7. Gespräch
 
-Es fehlt ein Einstieg, über den der Nutzer frei spricht oder tippt und der an
-den passenden Agenten weiterleitet, mit Gesprächsverlauf.
+Gebraucht wird ein Einstieg, über den der Nutzer frei spricht oder tippt und
+der an den passenden Agenten weiterleitet, mit Gesprächsverlauf.
+
+Stand 2026-11-28: Der Einstieg ist gebaut (`python -m local_agents`, „Mein
+Tag"). Freier Text geht dort an den Gesprächs-Agenten, nur lesend und mit
+Verlauf, solange die Sitzung läuft; gehandelt wird über Befehle (`/plan`,
+`/notizen`, `/asana` nur nach `j`). Es fehlen die Weiterleitung an andere
+Agenten und das Sprechen statt Tippen. Als Nächstes:
+
+- Weiterleitung nach Regeln, ohne Modell
+- Weiterleitung mit Modell erst nach der Suite `weiterleitung` (etwa 34
+  erfundene Fälle, davon 3 mit zitiertem fremdem Text)
+- die Textual-Oberfläche auf demselben Sitzungskern
 
 ## Einordnung
 
@@ -183,6 +281,9 @@ SharePoint selbst. Schreiben nach SharePoint steht nicht an.
 
 Ohne Messung ist nicht zu erkennen, ob die anderen Schritte etwas verbessern.
 
+Für Einstieg, Modellschicht und Hintergrunddienst gelten die offenen Stufen im
+[Zielbild](#zielbild-2026-11-28).
+
 ## Entscheidungen
 
 - 2026-11-16: Ein eigener Daily-Agent ist zurückgestellt. Der Scrum Master
@@ -201,3 +302,49 @@ Ohne Messung ist nicht zu erkennen, ob die anderen Schritte etwas verbessern.
   (Nachrichten-Agent), dann „Wissen heranholen". Die Nachricht braucht keine
   Suche, und mit ihr steht das Freigabe-Muster, bevor die Inhalte schwieriger
   werden.
+- 2026-11-28: Lokal bleibt der Standard. Ein Modell außerhalb des Rechners
+  läuft nur nach Freigabe je Konto und Agent: `llm einrichten` zeigt je Agent,
+  welche Inhalte hinausgehen und was der Anbieter laut eigener Angabe damit
+  macht, erst ein getipptes „ja" gibt frei. Danach steht einmal je Prozess und
+  Konto ein Hinweis da, und jede Anfrage kommt ohne Inhalte ins Protokoll. Ohne
+  Freigabe bricht der Aufruf mit einem Hinweis ab, nie wechselt er still
+  zwischen lokal und Cloud. Der Hinweis reicht: Eine Sperre für Agenten-Pakete
+  oder Kundendaten gibt es bewusst nicht, die Datengrenze je Kunde ist eine
+  spätere Stufe.
+- 2026-11-28: Vorerst nutzt nur der Nutzer selbst das Repo, ein Ausbau für
+  Kollegen kommt später. Das Claude-Abo ist deshalb zulässig, aber nur für den
+  eigenen Gebrauch und nur über die eigene, unveränderte `claude`-CLI; das
+  README kennzeichnet es so. Anderen einen claude.ai-Login anzubieten, ist
+  nicht erlaubt.
+- 2026-11-28: Das ChatGPT-Abo läuft über Sign in with ChatGPT, die Anmeldung
+  liegt als ein Eintrag im Schlüsselbund. Geschrieben wird er über das
+  Security-Framework, nicht über `security`: Dessen Nachfrage nimmt höchstens
+  128 Zeichen, und ein Wert in den Argumenten stünde in der Prozessliste.
+- 2026-11-28: Nicht gebaut werden Gemini mit Google-Login (abgeschaltet) sowie
+  `openai-codex` und `github-copilot` (Grauzone: Sie melden sich als fremde
+  Anwendung an).
+- 2026-11-28: Der Hintergrunddienst bleibt ohne Sprachmodell, Cloud im
+  Hintergrund ist aus. Auch „Mein Tag" fragt ein Modell nur auf einen
+  Tastendruck.
+- 2026-11-28: Ohne Frage wählt der Code den Zeitraum, und der Planer plant ohne
+  Modell; einen Kommentar des Modells gibt es dann nicht mehr.
+- 2026-11-28: Der Dienst plant die nächste Woche selbst vor (freitags ab 13:00,
+  nachgeholt bis Montag 10:00) und setzt dabei `planned_days` schon vor dem
+  Absegnen, damit der Kalenderabgleich in der neuen Woche Aufgaben anlegt.
+  Absegnen bleibt beim Nutzer: in „Mein Tag" mit `/plan` oder mit
+  `planner_agent absegnen`.
+- 2026-11-28: Mitteilungen des Dienstes nennen nur Zahlen, keine Termintitel,
+  auch die bei Kalenderänderungen, denn sie stehen auch auf dem
+  Sperrbildschirm. Welcher Termin wohin verschoben wurde, steht nur im
+  Protokoll.
+- 2026-11-28: Verliert die Wache als Dienst den Kalenderzugriff, beendet sie
+  sich mit Exit 75, und launchd startet sie neu (höchstens 3-mal in 6 Std):
+  Im Protokoll hat ein Neustart jedes Mal geholfen.
+- 2026-11-28: `python -m local_agents` ist der Einstieg „Mein Tag". Der
+  Datei-Agent zieht nach `python -m local_agents.agent "Frage" [Verzeichnis]`;
+  der alte Aufruf geht noch eine Version lang, mit Hinweis.
+- 2026-11-28: Erst der Sitzungskern mit einer einfachen Oberfläche im
+  Terminal, die Textual-Oberfläche danach auf demselben Kern. Der Kern spricht
+  über einen schmalen Kanal (sagen, fragen, wählen, freigeben), damit eine neue
+  Oberfläche nur ein weiterer Kanal ist.
+- 2026-11-28: Tests bleiben bei `unittest`, nicht pytest.
