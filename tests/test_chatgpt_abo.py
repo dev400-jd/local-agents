@@ -260,6 +260,42 @@ class TestSignIn(unittest.TestCase):
             self.assertIn(words, str(caught.exception))
             self.assertEqual(vault.writes, [])
 
+    def test_network_failure_during_the_token_exchange_is_explained(self) -> None:
+        from local_agents import errors
+
+        vault = FakeVault()
+        with self.assertRaises(chatgpt_abo.SignInError) as caught:
+            self.sign_in(vault, httpx2.ConnectError("[Errno 8] nodename nor servname provided"))
+        text = errors.explain(caught.exception)
+        self.assertIn("OpenAI ist bei der Anmeldung nicht erreichbar (ConnectError). Nichts gespeichert", text)
+        self.assertIn(chatgpt_abo.LOGIN_COMMAND, text)
+        self.assertEqual(vault.writes, [])
+
+    def test_unreadable_keychain_stops_before_a_second_registration(self) -> None:
+        class Refusing(FakeVault):
+            def find(self, service: str) -> bytes | None:
+                raise keychain.KeychainError("nicht gelesen.", "Zugriff abgelehnt, Code -128")
+
+        vault = Refusing()
+        with self.assertRaises(chatgpt_abo.SignInError) as caught:
+            self.sign_in(vault, credentials())
+        self.assertIn("gibt die bisherige Anmeldung (local-agents-chatgpt) nicht heraus (Zugriff abgelehnt, Code -128)",
+                      str(caught.exception))
+        self.assertEqual((FakeFlow.made, vault.writes, self.opened), ([], [], []))
+        # Unlesbarer Inhalt dagegen: neu registrieren.
+        self.sign_in(FakeVault({chatgpt_abo.SERVICE: "kaputt"}), credentials())
+        self.assertIsNone(FakeFlow.made[-1].options["client_id"])
+
+    def test_signed_in_but_not_stored_says_so(self) -> None:
+        class Full(FakeVault):
+            def store(self, service: str, account: str, data: bytes) -> None:
+                raise keychain.KeychainError("nicht gespeichert.", "Zugriff abgelehnt, Code -128")
+
+        with self.assertRaises(chatgpt_abo.SignInError) as caught:
+            self.sign_in(Full(), credentials())
+        self.assertIn("Angemeldet, aber der Schlüsselbund hat die Anmeldung nicht gespeichert", str(caught.exception))
+        self.assertIn(chatgpt_abo.LOGIN_COMMAND, str(caught.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

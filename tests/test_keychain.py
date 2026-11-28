@@ -158,12 +158,14 @@ class TestItems(unittest.TestCase):
     def test_errors_name_the_code_but_not_the_value(self) -> None:
         with self.assertRaises(keychain.KeychainError) as caught:
             keychain.read_item("x", self.vault(FakeSecurityFramework(status=-128)))
-        self.assertIn("Code -128", str(caught.exception))
+        self.assertIn("nicht gelesen (Zugriff abgelehnt, Code -128)", str(caught.exception))
+        self.assertEqual(caught.exception.reason, "Zugriff abgelehnt, Code -128")
         framework = FakeSecurityFramework()
         framework.SecKeychainAddGenericPassword = Symbol(lambda *args: -25299)
         with self.assertRaises(keychain.KeychainError) as caught:
             keychain.write_item("x", "GEHEIM", self.vault(framework), account="erika")
         self.assertIn("nicht gespeichert (Code -25299)", str(caught.exception))
+        self.assertEqual(caught.exception.reason, "Code -25299")
         self.assertNotIn("GEHEIM", str(caught.exception))
 
     def test_no_subprocess_involved(self) -> None:

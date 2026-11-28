@@ -21,6 +21,7 @@ from collections.abc import Callable
 
 import anyio
 import anyio.to_thread
+import httpx2
 from openai import OpenAIError
 from pydantic_ai.exceptions import ModelAuthenticationError, UserError
 from pydantic_ai.models import Model
@@ -188,12 +189,19 @@ def sign_in(
     """Anmelden im Browser und die Anmeldung im Schluesselbund ablegen; der Abschlusstext.
 
     Eine fruehere Anmeldung liefert die Registrierung der App (``client_id``) und
-    die Kennung dieser Installation, damit ChatGPT sie wiedererkennt.
+    die Kennung dieser Installation, damit ChatGPT sie wiedererkennt. Gibt der
+    Schluesselbund sie nicht heraus, bricht es ab, statt die App ein zweites Mal
+    zu registrieren.
     """
     try:
         before = stored(vault)
-    except (ValueError, keychain.KeychainError):
+    except ValueError:  # unlesbar: neu registrieren
         before = None
+    except keychain.KeychainError as exc:
+        raise SignInError(
+            f"Der Schlüsselbund gibt die bisherige Anmeldung ({SERVICE}) nicht heraus ({exc.reason}). Den Zugriff "
+            "erlauben, wenn macOS fragt, oder den Eintrag in der Schlüsselbundverwaltung prüfen. Nichts geändert."
+        ) from None
     previous, host_id = before if before is not None else (None, None)
     host_id = host_id or uuid.uuid4().urn
     flow = flow_factory(app_name=APP_NAME, host_id=host_id, client_id=previous.client_id if previous else None)
@@ -214,7 +222,18 @@ def sign_in(
         ) from None
     except (UserError, CredentialsRefreshError) as exc:
         raise SignInError(f"Die Anmeldung ist nicht zustande gekommen ({exc}). Nichts gespeichert.") from None
-    keychain.write_item(SERVICE, to_json(credentials, host_id), vault)
+    except httpx2.HTTPError as exc:  # Netz, Proxy oder VPN zwischen Python und auth.openai.com
+        raise SignInError(
+            f"OpenAI ist bei der Anmeldung nicht erreichbar ({type(exc).__name__}). Nichts gespeichert; Netz bzw. "
+            f"Proxy prüfen und erneut anmelden: {LOGIN_COMMAND}"
+        ) from None
+    try:
+        keychain.write_item(SERVICE, to_json(credentials, host_id), vault)
+    except keychain.KeychainError as exc:
+        raise SignInError(
+            f"Angemeldet, aber der Schlüsselbund hat die Anmeldung nicht gespeichert ({exc.reason}). Den Zugriff "
+            f"erlauben, wenn macOS fragt, und erneut anmelden: {LOGIN_COMMAND}"
+        ) from None
     if not credentials.plan_usage_granted:
         raise SignInError(
             "Angemeldet, aber ohne Erlaubnis, deinen ChatGPT-Plan zu nutzen. Erneut anmelden und die Nutzung "

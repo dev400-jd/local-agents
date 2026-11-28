@@ -80,10 +80,28 @@ def setup_command(service: str) -> str:
 SECURITY = "/System/Library/Frameworks/Security.framework/Security"
 CORE_FOUNDATION = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
 ITEM_NOT_FOUND = -25300  # errSecItemNotFound
+# Haeufige Codes (SecBase.h) mit dem, was sie fuer dich heissen.
+STATUS_TEXTS = {
+    -128: "Zugriff abgelehnt",  # errSecUserCanceled: bei der Nachfrage von macOS abgelehnt
+    -25293: "Kennwort des Schlüsselbunds abgelehnt",  # errSecAuthFailed
+    -25308: "keine Nachfrage möglich, etwa im Hintergrund",  # errSecInteractionNotAllowed
+}
 
 
 class KeychainError(Exception):
-    """Der Schluesselbund hat einen Eintrag nicht gelesen oder nicht gespeichert."""
+    """Der Schluesselbund hat einen Eintrag nicht gelesen oder nicht gespeichert.
+
+    ``reason`` sagt kurz, warum (etwa "Zugriff abgelehnt, Code -128"), fuer Texte, die den Eintrag selbst nennen.
+    """
+
+    def __init__(self, message: str, reason: str = "") -> None:
+        super().__init__(message)
+        self.reason = reason or message
+
+
+def _status_text(status: int) -> str:
+    known = STATUS_TEXTS.get(status)
+    return f"{known}, Code {status}" if known else f"Code {status}"
 
 
 class Vault(Protocol):
@@ -105,7 +123,7 @@ class MacKeychain:
             self.lib = lib or ctypes.cdll.LoadLibrary(SECURITY)
             self.cf = cf or ctypes.cdll.LoadLibrary(CORE_FOUNDATION)
         except OSError as exc:  # kein macOS
-            raise KeychainError(f"Der Schlüsselbund von macOS ist nicht erreichbar ({exc}).") from exc
+            raise KeychainError(f"Der Schlüsselbund von macOS ist nicht erreichbar ({exc}).", "kein macOS") from exc
         u32, ptr = ctypes.c_uint32, ctypes.c_void_p
         self.lib.SecKeychainFindGenericPassword.argtypes = [
             ptr, u32, ctypes.c_char_p, u32, ctypes.c_char_p,
@@ -133,7 +151,8 @@ class MacKeychain:
         if status == ITEM_NOT_FOUND:
             return None, None
         if status != 0:
-            raise KeychainError(f"Der Schlüsselbund hat {service} nicht gelesen (Code {status}).")
+            reason = _status_text(status)
+            raise KeychainError(f"Der Schlüsselbund hat {service} nicht gelesen ({reason}).", reason)
         if not with_data:
             return None, item
         try:
@@ -160,7 +179,8 @@ class MacKeychain:
                 None, len(name), name, len(owner), owner, len(data), data, None
             )
         if status != 0:
-            raise KeychainError(f"Der Schlüsselbund hat {service} nicht gespeichert (Code {status}).")
+            reason = _status_text(status)
+            raise KeychainError(f"Der Schlüsselbund hat {service} nicht gespeichert ({reason}).", reason)
 
 
 def read_item(service: str, vault: Vault | None = None) -> str | None:
