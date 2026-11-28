@@ -1122,6 +1122,17 @@ class TestStatus(unittest.TestCase):
         self.assertIn("Dienstbeschreibung: weicht vom aktuellen Stand ab (ProgramArguments).", self.printed[0])
         self.assertIn("Zu tun: Dienst neu einrichten: python -m local_agents.watch einrichten", self.printed[0])
 
+    def test_unloaded_and_changed_service_asks_once(self) -> None:
+        reinstall = f"Dienst neu einrichten: {watch.INSTALL_HINT}"
+        for differs in (("ProgramArguments",), ("unlesbar",)):
+            lines, todo, code = watch.service_lines(watch.Launchd(True, False, differs=differs), [], self.NOW)
+            self.assertEqual((todo, code), ([reinstall], 2))
+        self.healthy()
+        self.loaded = False
+        self.plist.write_bytes(plistlib.dumps({**self.expected, "ProgramArguments": ["python", "-m", "local_agents.watch"]}))
+        self.assertEqual(self.status(), 2)
+        self.assertEqual(self.printed[-1].count("Zu tun: Dienst neu einrichten"), 1)
+
     def test_not_set_up_or_no_heartbeat_is_exit_two(self) -> None:
         self.plist.unlink()
         self.loaded = False

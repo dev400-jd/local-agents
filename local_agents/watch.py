@@ -921,13 +921,14 @@ def service_lines(state: Launchd, restarts: list[datetime], now: datetime) -> tu
     lines: list[str] = []
     todo: list[str] = []
     code = 0
+    reinstall = f"Dienst neu einrichten: {INSTALL_HINT}"
     if not state.installed and not state.loaded:
         lines.append("Hintergrunddienst: nicht eingerichtet.")
         todo.append(f"Dienst einrichten: {INSTALL_HINT}")
         code = 2
     elif not state.loaded:
         lines.append("Hintergrunddienst: eingerichtet, aber nicht geladen.")
-        todo.append(f"Dienst neu einrichten: {INSTALL_HINT}")
+        todo.append(reinstall)
         code = 2
     elif state.running:
         lines.append("Hintergrunddienst: läuft unter launchd" + (f", PID {state.pid}." if state.pid else "."))
@@ -935,7 +936,8 @@ def service_lines(state: Launchd, restarts: list[datetime], now: datetime) -> tu
         lines.append("Hintergrunddienst: bei launchd geladen, läuft aber gerade nicht.")
     if state.differs:
         lines.append(f"Dienstbeschreibung: weicht vom aktuellen Stand ab ({', '.join(state.differs)}).")
-        todo.append(f"Dienst neu einrichten: {INSTALL_HINT}")
+        if reinstall not in todo:  # nicht geladen und veraltet: ein Schritt behebt beides
+            todo.append(reinstall)
         code = max(code, 1)
     elif state.installed:
         lines.append("Dienstbeschreibung: aktuell.")
