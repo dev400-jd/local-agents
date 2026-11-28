@@ -11,9 +11,10 @@ drei Schichten:
 1. Gliederung: Jede Datei wird in ihre Ueberschriften-Abschnitte zerlegt. Das
    geht mit jedem Markdown.
 2. Welche Abschnitte sind Stories? Zuerst eine Regel: Ueberschriften, die mit
-   einem Kuerzel wie ``QG-1`` beginnen. Findet sie nichts, markiert das lokale
-   Modell die Stories anhand der Liste der Ueberschriften; das Ergebnis steht
-   danach in ``stories-index.json`` im Ordner und laesst sich dort korrigieren.
+   einem Kuerzel wie ``QG-1`` beginnen. Findet sie nichts, markiert das Modell
+   (lokal, ausser freigegeben, llm.py) die Stories anhand der Liste der
+   Ueberschriften; das Ergebnis steht danach in ``stories-index.json`` im
+   Ordner und laesst sich dort korrigieren.
 3. Felder (Zugabe): Schaetzung, Akzeptanzkriterien, Aufgaben und andere werden
    erkannt, wo sie ueblich geschrieben sind. Verlassen kann man sich nur auf
    Name und Text einer Story.

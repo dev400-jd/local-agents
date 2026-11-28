@@ -10,7 +10,8 @@ Aufruf:
   python -m local_agents.scrum_master offen 3      Bemerkung #3 wiederherstellen
 
 Die Antwort ist freier Text, etwa "P-1 und P-2 wurden am 30.10. abgeschlossen".
-Das lokale Modell ordnet sie den Stories zu (aus den Markdown-Dateien,
+Das Modell des Scrum Masters (lokal, ausser es ist eines ausserhalb freigegeben,
+llm.py) ordnet sie den Stories zu (aus den Markdown-Dateien,
 ``stories.py``); der Code prueft das und speichert je Story einen Vermerk in der
 Datenbank (Tabelle ``story_notes``), zusammen mit dem unveraenderten Wortlaut.
 

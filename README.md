@@ -1537,10 +1537,10 @@ Schichten:
 2. **Welche Abschnitte sind Stories?**
    - *Regel:* Überschriften unterhalb des Titels, die mit einem Kürzel
      beginnen: `## QG-1: Titel`, `### CL-1 Titel`, `## ZI-0a Titel`.
-   - *Modell, wenn die Regel nichts findet:* Das lokale Modell bekommt nur
-     die Liste der Überschriften (mit Ebene, Umfang und Textanfang) und
-     markiert die Stories. Es schreibt keinen Inhalt ab, kann also nichts
-     daran verändern.
+   - *Modell, wenn die Regel nichts findet:* Das Modell (`stories`, lokal,
+     außer freigegeben) bekommt nur die Liste der Überschriften (mit Ebene,
+     Umfang und Textanfang) und markiert die Stories. Es schreibt keinen
+     Inhalt ab, kann also nichts daran verändern.
    - Das Ergebnis des Modells steht danach in `stories-index.json` im
      Ordner. Dort korrigierst du es bei Bedarf (Liste der Überschriften) und
      setzt `"geprueft": true`; dann bleibt der Eintrag auch nach Änderungen
@@ -1630,9 +1630,10 @@ Architektur:
 - **Zuordnung in zwei Stufen.** Was wörtlich in deiner Antwort steht, liest
   der Code selbst: ein Kürzel wie `QG-3`, den Daily-Bezug und den Tag dazu
   („am Mittwoch", „morgen", „am 20.11."). Nur wo nichts Eindeutiges steht,
-  entscheidet das lokale Modell anhand der Liste der Story-Namen, etwa bei
-  „die Story mit dem SSO". Der Code prüft, dass es die Story gibt und dass
-  keine Datums- oder Zeitangabe aus deiner Antwort im Text fehlt.
+  entscheidet das Modell des Scrum Masters (lokal, außer freigegeben) anhand
+  der Liste der Story-Namen, etwa bei „die Story mit dem SSO". Der Code
+  prüft, dass es die Story gibt und dass keine Datums- oder Zeitangabe aus
+  deiner Antwort im Text fehlt.
 - **Nächstes Daily:** der nächste geplante Termin mit „Daily" im Titel im
   Kontext der Story, sonst der nächste Werktag.
 - **Nichts geht verloren.** Passt keine Story oder liefert das Modell nichts
@@ -1699,7 +1700,8 @@ Nachrichten aus der Zeit, in der er nicht lief, holt er nicht nach.
 Fällt das Sprachmodell aus, antwortet der Bot „Das Sprachmodell antwortet
 gerade nicht, nichts vermerkt" und läuft weiter; den Grund zeigt das
 Terminal. Ebenso, wenn die Freigabe für ein Modell außerhalb widerrufen
-wird, während er läuft („… ist gerade nicht freigegeben, nichts vermerkt"). Sprachnachrichten versteht er nicht. Token zurückziehen: bei `@BotFather` mit
+wird, während er läuft („… ist gerade nicht freigegeben, nichts vermerkt").
+Sprachnachrichten versteht er nicht. Token zurückziehen: bei `@BotFather` mit
 `/revoke`; im Schlüsselbund löschen mit
 `security delete-generic-password -s local-agents-telegram`.
 
