@@ -612,6 +612,14 @@ class TestPlannerCommand(unittest.TestCase):
         )
         self.assertEqual(plan_state(self.store, thursday.date()).state, "ok")
 
+    def test_nothing_waiting_shows_the_current_period_even_when_approved(self) -> None:
+        self.call(now=datetime(2026, 11, 16, 7))  # Montag: die laufende Woche, abgesegnet
+        wednesday = datetime(2026, 11, 18, 8)
+        code, text = self.call("absegnen", now=wednesday)
+        # Die naechste Woche ist noch ungeplant; gezeigt wird trotzdem der Rest dieser Woche.
+        self.assertEqual(code, 0)
+        self.assertTrue(text.startswith("**Aufgaben für 18.11.–22.11.2026**\n"), text)
+
     def test_approving_without_a_plan_says_how_to_plan(self) -> None:
         code, text = self.call("absegnen")
         self.assertEqual(code, 1)

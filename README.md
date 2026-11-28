@@ -606,15 +606,17 @@ Der Plan für 30.11.–06.12.2026 wartet noch auf Freigabe. Absegnen mit: python
 gespeicherten Plan, der auf Freigabe wartet, liest die Kurzfassung vor und
 stellt dieselbe Rückfrage. Gedacht ist es für einen Plan, der ohne Rückfrage
 entstanden ist, etwa im Hintergrund vorgeplant. Warten mehrere, kommt der
-früheste zuerst; wartet keiner, zeigt es den Plan für den Zeitraum aus der
-Tabelle oben. Ist der noch nicht geplant, sagt `absegnen` das und endet mit
-Exit-Code 1.
+früheste zuerst; wartet keiner, zeigt es den Plan des laufenden Zeitraums
+(freitags bis sonntags die nächste Woche, montags bis donnerstags den Rest
+dieser Woche), auch wenn der schon abgesegnet ist. Ist der noch nicht ganz
+geplant, sagt `absegnen` das und endet mit Exit-Code 1.
 
 Andere Agenten nutzen dieselben Bausteine ohne Terminal, aus
 `local_agents/planner_agent.py` und `local_agents/planning.py`:
 
-- `week_to_plan(today, store)`: der Zeitraum aus der Tabelle oben, `None`, wenn
-  er schon geplant ist.
+- `week_to_plan(today, store)`: der Zeitraum aus den ersten beiden Zeilen der
+  Tabelle oben, `None`, wenn er schon ganz geplant ist (die nächste Woche aus
+  der Zeile „sonst“ wählt erst `default_range`).
 - `plan_range(store, profile, start, end, now)`: plant ohne Modell, merkt die
   Tage als geplant und schreibt den Lauf `planner`. Abgesegnet ist der Plan
   damit noch nicht.
