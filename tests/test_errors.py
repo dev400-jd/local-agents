@@ -66,6 +66,27 @@ class TestExplain(unittest.TestCase):
         self.assertEqual(str(found), f"{found.text}\n{found.remedy}")
 
 
+class TestCloudTexts(unittest.TestCase):
+    def test_wrong_key_names_the_fix(self) -> None:
+        text = errors.explain(via(ModelAuthenticationError("gpt-5-mini", "invalid api key"), "openai"))
+        self.assertIn("OpenAI lehnt den Schlüssel ab", text)
+        self.assertIn("python -m local_agents.llm schluessel openai", text)
+
+    def test_cloud_connection_and_unknown_model(self) -> None:
+        self.assertIn("OpenAI ist nicht erreichbar", errors.explain(via(ModelConnectionError("m", "x"), "openai")))
+        self.assertIn("OpenAI kennt das Modell", errors.explain(via(ModelNotFoundError("gpt-9", "x"), "openai")))
+
+    def test_ollama_cloud_and_remote_ollama(self) -> None:
+        self.assertIn("ollama signin", errors.explain(via(ModelAuthenticationError("m", "x"), "ollama-cloud")))
+        self.assertIn("Ollama läuft nicht", errors.explain(via(ModelConnectionError("m", "x"), "ollama-cloud")))
+        self.assertIn("Ollama-Rechner", errors.explain(via(ModelConnectionError("m", "x"), "ollama-fern")))
+
+    def test_own_model_errors_bring_their_text(self) -> None:
+        from local_agents import llm
+
+        self.assertEqual(errors.explain(llm.CloudNotAllowed("nicht freigegeben")), "nicht freigegeben")
+
+
 class TestGuarded(unittest.TestCase):
     def test_known_error_becomes_a_hint_with_exit_1(self) -> None:
         def main(argv: list[str]) -> int:
