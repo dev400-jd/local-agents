@@ -274,9 +274,9 @@ Die Textauszüge gehen an das lokale Modell, sonst nirgendwohin.
 
 ## Planungs-Agent und Agenten-Datenbank
 
-Der Planungs-Agent liest die Termine der kommenden Woche und legt je Termin
-eine Aufgabe „Vorbereitung" in der Agenten-Datenbank an, fertig am Vortag des
-Termins: Das Daily am Montag, 16.11., ergibt eine Aufgabe, die am Sonntag,
+Der Planungs-Agent liest die Termine der Woche, die als Nächstes ansteht, und
+legt je Termin eine Aufgabe „Vorbereitung" in der Agenten-Datenbank an, fertig
+am Vortag des Termins: Das Daily am Montag, 16.11., ergibt eine Aufgabe, die am Sonntag,
 15.11., fertig sein muss.
 
 Interne Termine, die laut den [Verschiebevorschlägen](#verschiebevorschläge)
@@ -299,6 +299,19 @@ die offene Aufgabe.
 .venv/bin/python -m local_agents.planner_agent
 .venv/bin/python -m local_agents.planner_agent "Plane die Woche ab dem 23.11.2026"
 ```
+
+Ohne Frage wählt der Code den Zeitraum, und zum Planen läuft kein Modell:
+
+| Heute | Geplant wird |
+|---|---|
+| Freitag bis Sonntag | die nächste Woche, Montag bis Sonntag |
+| Montag bis Donnerstag, die Woche ist noch nicht ganz geplant | der Rest der laufenden Woche ab heute |
+| sonst | wie bisher die nächste Woche |
+
+So holt ein Montag nach, was am Freitag liegen geblieben ist; Termine, die
+schon begonnen haben, bekommen dabei keine Aufgabe mehr. Mit einer Frage wählt
+das lokale Modell den Zeitraum und kommentiert das Ergebnis in zwei, drei
+Sätzen.
 
 Der Agent kann beliebig oft laufen. Ein weiterer Lauf legt nichts doppelt an,
 sondern gleicht ab:
@@ -378,7 +391,32 @@ Alles klar, ich habe eine Aufgabe herausgenommen und eine Aufgabe ergänzt.
 - Ergänzte Aufgaben haben die Art `manuell` und hängen an keinem Termin.
 
 Läuft der Agent ohne Terminal (etwa später als geplanter Lauf), entfällt die
-Rückfrage.
+Rückfrage, und der Plan wartet auf Freigabe.
+
+### Plan später absegnen
+
+```bash
+.venv/bin/python -m local_agents.planner_agent absegnen           # gespeicherten Plan zeigen, Kurzfassung, Rückfrage
+.venv/bin/python -m local_agents.planner_agent absegnen --stumm   # ohne Ton
+```
+
+`absegnen` plant nicht neu. Es gleicht den Kalender ab, zeigt den
+gespeicherten Plan für den Zeitraum aus der Tabelle oben, liest die
+Kurzfassung vor und stellt dieselbe Rückfrage. Gedacht ist es für einen Plan,
+der ohne Rückfrage entstanden ist, etwa im Hintergrund vorgeplant. Ist der
+Zeitraum noch nicht geplant, sagt `absegnen` das und endet mit Exit-Code 1.
+
+Andere Agenten nutzen dieselben Bausteine ohne Terminal, aus
+`local_agents/planner_agent.py` und `local_agents/planning.py`:
+
+- `week_to_plan(today, store)`: der Zeitraum aus der Tabelle oben, `None`, wenn
+  er schon geplant ist.
+- `plan_range(store, profile, start, end, now)`: plant ohne Modell, merkt die
+  Tage als geplant und schreibt den Lauf `planner`. Abgesegnet ist der Plan
+  damit noch nicht.
+- `settle(store, profile, today, model, ask, out)`: Rückfrage und Freigabe über
+  die Funktionen `ask` und `out`. Ein Ja braucht kein Modell; der Lauf
+  `freigabe` wird in jedem Fall geschrieben.
 
 ### Gesprochene Antwort
 
@@ -489,9 +527,11 @@ Die aktuelle Liste aller Sprachen zeigt
 `model = ""` im Profil, spricht die macOS-Stimme aus `voice` (Auswahl:
 `say -v '?' | grep de_DE`); sie klingt deutlich künstlicher.
 
-Was in der Datenbank landet, entscheidet der Code. Das Modell wählt nur den
-Zeitraum und kommentiert das Ergebnis; ruft es das Werkzeug nicht auf, plant
-der Agent trotzdem die kommende Woche.
+Was in der Datenbank landet, entscheidet der Code. Ein Modell braucht der
+Planungs-Agent nur für eine Frage und für eine Rückmeldung, die kein schlichtes
+Ja ist. Auf eine Frage hin wählt das Modell den Zeitraum und kommentiert das
+Ergebnis; ruft es das Werkzeug nicht auf, plant der Agent trotzdem den
+Zeitraum, den der Code wählt.
 
 ### Aufgaben ansehen und abhaken
 

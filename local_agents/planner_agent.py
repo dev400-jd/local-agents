@@ -2,6 +2,18 @@
 und schreibt sie in die Agenten-Datenbank.
 
 Aufruf: python -m local_agents.planner_agent [--stumm] ["Frage"]
+        python -m local_agents.planner_agent absegnen [--stumm]
+
+Ohne Frage waehlt der Code den Zeitraum (``planning.week_to_plan``): freitags
+bis sonntags die naechste Woche, montags bis donnerstags den Rest der
+laufenden Woche, solange sie nicht geplant ist; sonst wie bisher die naechste
+Woche. Dann plant der Agent ohne Modell (``plan_range``). Mit Frage ("Plane
+die Woche ab dem 23.11.2026") waehlt das Modell den Zeitraum und kommentiert
+das Ergebnis.
+
+``absegnen`` plant nicht neu: Es zeigt den gespeicherten Plan fuer den
+Zeitraum, um den es gerade geht (etwa im Hintergrund vorgeplant), nach einem
+Kalenderabgleich, und stellt dieselbe Rueckfrage.
 
 Nach dem Plan folgt eine kurze Uebersicht der wichtigsten Aufgaben mit der
 Rueckfrage "Passt das so fuer dich?". Ein Ja laesst alles stehen, sonst nimmt
@@ -20,8 +32,9 @@ faellig ``move_lead_days`` Tage vorher (Standard 3), fruehestens heute.
 Ein zweiter Lauf legt nichts doppelt an: Er gleicht ab, was sich geaendert hat,
 und verwirft Aufgaben zu Terminen, die es nicht mehr gibt.
 
-Was in der Datenbank landet, entscheidet der Code. Das Modell waehlt nur den
-Zeitraum und kommentiert das Ergebnis.
+Was in der Datenbank landet, entscheidet der Code. Das Modell waehlt nur auf
+eine Frage hin den Zeitraum und kommentiert das Ergebnis; ausserdem wertet es
+eine Rueckmeldung aus, die kein schlichtes Ja ist (``settle``).
 """
 
 import re
@@ -39,7 +52,7 @@ from local_agents.briefing import spoken_summary
 from local_agents.calendar_agent import MAX_RANGE_DAYS, is_holiday_entry
 from local_agents.calendar_events import CalendarAccessError, Event, fetch_events, next_week
 from local_agents.holidays import WEEKDAYS
-from local_agents.planning import is_large_round, move_groups
+from local_agents.planning import is_large_round, move_groups, planning_range, week_to_plan
 from local_agents.profile import Profile, ProfileError, load_profile
 from local_agents.store import (
     CHANGED,
@@ -58,7 +71,7 @@ AGENT_NAME = "planner"
 PREPARATION = "vorbereitung"
 MOVE = "verschieben"
 APPROVAL = "freigabe"
-DEFAULT_QUESTION = "Plane meine naechste Woche."
+APPROVE_COMMAND = "absegnen"
 PROMPT = "\nDeine Antwort (Enter = passt so): "
 
 
@@ -429,9 +442,45 @@ def run(question: str, deps: PlannerDeps, model) -> str:
     output = answer_with_notes(planner_agent, question, deps, model)
     if not deps.plans:
         # Das Modell hat das Werkzeug nicht aufgerufen: trotzdem planen.
-        _plan(deps, *next_week(deps.today))
+        _plan(deps, *default_range(deps.today, deps.store))
         output += format_notes(deps.notes)
     return output
+
+
+def default_range(today: date, store: Store) -> tuple[date, date]:
+    """Zeitraum ohne Angabe: was noch ungeplant ist, sonst wie bisher die naechste Woche."""
+    return week_to_plan(today, store) or next_week(today)
+
+
+def plan_ahead(deps: PlannerDeps) -> str:
+    """Plant ohne Modell den Zeitraum, den der Code waehlt; die Aufgabenliste als Text."""
+    _plan(deps, *default_range(deps.today, deps.store))
+    return format_notes(deps.notes).lstrip("\n")
+
+
+def stored_plan(store: Store, start: date, end: date) -> Plan:
+    """Der gespeicherte Plan eines Zeitraums, ohne den Kalender zu lesen."""
+    events = store.events(start, end)
+    ids = {event.id for event in events}
+    tasks = [
+        task
+        for task in store.tasks()
+        if task.event_id in ids and task.status not in (DISCARDED, REJECTED)
+    ]
+    return Plan(start, end, Counter(), 0, tasks, events=tuple(events))
+
+
+def show_stored(deps: PlannerDeps) -> str:
+    """Der gespeicherte Plan des aktuellen Zeitraums als Text; leer, wenn er nicht geplant ist."""
+    if week_to_plan(deps.today, deps.store):
+        return ""
+    start, end = planning_range(deps.today)
+    plan = stored_plan(deps.store, start, end)
+    deps.plans.append(plan)
+    deps.notes[f"Aufgaben für {start:%d.%m.}–{end:%d.%m.%Y}"] = (
+        plan_lines(plan, deps.profile) or ["- keine Aufgaben"]
+    )
+    return format_notes(deps.notes).lstrip("\n")
 
 
 def briefing(deps: PlannerDeps) -> str:
@@ -491,21 +540,52 @@ def hear(profile: Profile, listener=listen.listen) -> str:
     return answer
 
 
-def main(argv: list[str]) -> int:
+def live_deps(refresh: bool) -> PlannerDeps:
+    """Profil, Datenbank und Uhrzeit des echten Aufrufs.
+
+    Mit ``refresh`` zieht der Kalenderabgleich einen gespeicherten Plan vorher
+    auf den Stand des Kalenders.
+    """
+    profile = load_profile()
+    now = datetime.now()
+    deps = PlannerDeps(today=now.date(), store=Store(), profile=profile, now=now)
+    if refresh:
+        from local_agents import sync  # erst hier: sync baut auf diesem Modul auf
+
+        sync.refresh(deps.store, profile, now)
+    return deps
+
+
+def main(
+    argv: list[str], deps: PlannerDeps | None = None, ask: Callable[[str], str] | None = None
+) -> int:
+    """Kommandozeile; Tests reichen ``deps`` und ``ask`` herein (dann ohne Kalenderabgleich)."""
     args = [arg for arg in argv[1:] if arg != "--stumm"]
     silent = len(args) < len(argv) - 1
     if len(args) > 1:
         print(__doc__, file=sys.stderr)
         return 2
-    question = args[0] if args else DEFAULT_QUESTION
+    approving = args == [APPROVE_COMMAND]
     try:
-        profile = load_profile()
-        now = datetime.now()
-        deps = PlannerDeps(today=now.date(), store=Store(), profile=profile, now=now)
+        deps = live_deps(refresh=approving) if deps is None else deps
+        profile = deps.profile
         model = ollama_model(profile.model_for(AGENT_NAME))
-        output = run(question, deps, model)
+        if approving:
+            output = show_stored(deps)
+        elif args:
+            output = run(args[0], deps, model)
+        else:
+            output = plan_ahead(deps)
     except (CalendarAccessError, ProfileError) as exc:
         print(exc, file=sys.stderr)
+        return 1
+    if not output:
+        start, end = planning_range(deps.today)
+        print(
+            f"Für {start:%d.%m.}–{end:%d.%m.%Y} gibt es noch keinen Plan. "
+            "Planen mit: python -m local_agents.planner_agent",
+            file=sys.stderr,
+        )
         return 1
     print(output, flush=True)
     aloud = not silent and profile.voice_enabled
@@ -527,9 +607,12 @@ def main(argv: list[str]) -> int:
     summary = briefing(deps)
     print(f"\n**Kurzfassung{' (wird vorgelesen)' if aloud else ''}**\n{summary}", flush=True)
     say(summary)
-    if not sys.stdin.isatty():
-        return 0
-    outcome = settle(deps.store, profile, deps.today, model, spoken_or_typed(profile, aloud), shown)
+    if ask is None:
+        if not sys.stdin.isatty():
+            # Ohne Terminal keine Rueckfrage: Der Plan wartet auf Freigabe.
+            return 0
+        ask = spoken_or_typed(profile, aloud)
+    outcome = settle(deps.store, profile, deps.today, model, ask, shown)
     if outcome is not None:
         say(outcome.spoken)
     return 0
