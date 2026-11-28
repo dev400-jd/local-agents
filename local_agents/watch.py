@@ -5,40 +5,70 @@ Aufruf:
   python -m local_agents.watch einrichten   als Hintergrunddienst einrichten und starten
   python -m local_agents.watch entfernen    Hintergrunddienst stoppen und entfernen
   python -m local_agents.watch status       laeuft der Dienst? letzte Zeilen des Protokolls
+  python -m local_agents.watch dienst       so startet launchd die Wache (siehe Kalenderzugriff)
 
 macOS meldet jede Aenderung am Kalender (EKEventStoreChangedNotification). Die
 Wache wartet danach einige Sekunden, bis Ruhe ist, und ruft den Abgleich aus
 ``sync.py`` auf. Zusaetzlich gleicht sie beim Start und alle 30 Minuten ab,
-falls eine Meldung verloren ging (etwa im Ruhezustand). Ein Modell braucht sie
-nicht.
+falls eine Meldung verloren ging, und sofort nach dem Aufwachen aus dem
+Ruhezustand (Asana 45 Sekunden spaeter, damit das Netz steht). Das Aufwachen
+erkennt sie am Sprung der Wanduhr gegenueber ``time.monotonic``, das im
+Ruhezustand stillsteht. Ein Modell braucht sie nicht.
 
 Nebenbei haelt die Wache den Asana-Spiegel aktuell (asana_mirror.py): alle 30
 Minuten, wenn es den Spiegel schon gibt. Einstellen oder abschalten mit
 ``sync_minutes`` unter ``[asana]`` im Profil (0 = aus). Das steht nur im
-Protokoll, eine Mitteilung gibt es dafuer nicht.
+Protokoll, eine Mitteilung gibt es dafuer nicht. Ein Netzfehler beendet die
+Wache nicht: eine Zeile im Protokoll, neuer Versuch nach 5, 10, 20 Minuten.
+Auch jede andere unerwartete Ausnahme in einem Abgleich landet mit Traceback
+im Protokoll, und die Wache laeuft weiter.
 
 Hat sich im Kalender etwas geaendert, erscheint eine macOS-Mitteilung; mit ``speak = true``
 unter ``[watch]`` im Profil wird sie auch vorgelesen. Alles bleibt auf dem Rechner.
 
 Der Hintergrunddienst ist ein LaunchAgent des angemeldeten Nutzers: Er startet
 mit der Anmeldung und wird neu gestartet, falls er abstuerzt.
+
+Kalenderzugriff: Scheitert ein Abruf, richtet die Wache die Beobachtung mit
+einem neuen Store ein und versucht es noch einmal, danach alle 5 Minuten. Als
+Fehlschlag zaehlt jeder Fehler beim Lesen und ein leerer Kalender, obwohl
+Termine bekannt sind. Lieferte der Kalender in diesem Prozess schon und
+scheitert er dreimal ueber zehn Minuten, beendet sich die Wache mit Exit 75
+und launchd startet sie neu (hoechstens dreimal in sechs Stunden, gemerkt in
+wache-neustarts.json neben der Datenbank). Das gilt nur fuer den Aufruf mit
+``dienst``, den die Dienstbeschreibung von ``einrichten`` enthaelt; im
+Vordergrund startet niemand neu, dort laeuft die Wache weiter und sagt, dass
+ein Neustart von Hand hilft. Fehlt die Freigabe von Anfang an oder ist der
+Abgleich abgeschaltet, laeuft die Wache fuer Asana weiter.
 """
 
+import http.client
+import json
 import os
 import plistlib
 import sqlite3
 import subprocess
 import sys
 import time
+import traceback
 from collections.abc import Callable
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from local_agents import asana_mirror, sync, voice
 from local_agents.asana_source import AsanaAccessError, asana_token, http_transport
-from local_agents.calendar_events import CalendarAccessError, pump, watch_changes
+from local_agents.calendar_events import (
+    CalendarAccessError,
+    Event,
+    access_status,
+    fetch_events,
+    pump,
+    status_name,
+    unwatch,
+    watch_changes,
+)
 from local_agents.profile import Profile, ProfileError, load_profile
-from local_agents.store import Store
+from local_agents.store import Store, db_path
 
 LABEL = "local-agents.watch"
 PLIST_PATH = Path.home() / "Library" / "LaunchAgents" / f"{LABEL}.plist"
@@ -48,6 +78,42 @@ LOG_PATH = Path.home() / "Library" / "Logs" / "local-agents" / "watch.log"
 QUIET_SECONDS = 5.0
 # Abgleich ohne Meldung, als Netz fuer verlorene Meldungen.
 FALLBACK_SECONDS = 30 * 60.0
+# Erste Wartezeit nach einem voruebergehenden Asana-Fehler; sie verdoppelt sich
+# bis ``sync_minutes``.
+ASANA_RETRY_MINUTES = 5
+# Nach einem Fehlschlag beim Kalenderzugriff schon nach so vielen Sekunden wieder versuchen.
+CALENDAR_RETRY_SECONDS = 5 * 60.0
+# Was ein Abgleich vom Kalender bekam (``Reporter`` an ``Service``); None heisst: nicht gefragt.
+READ = "gelesen"
+EMPTY = "leer"  # keine Termine, obwohl welche bekannt sind: Der Abgleich verwirft das Ergebnis.
+UNREADABLE = "nicht lesbar"
+EMPTY_PROBLEM = "Der Kalender liefert keine Termine."
+# Der Kalenderzugriff gilt als verloren nach so vielen Fehlschlaegen in Folge,
+# die mindestens so weit auseinanderliegen.
+LOST_AFTER_FAILURES = 3
+LOST_AFTER_SECONDS = 10 * 60.0
+# Hoechstens so viele Neustarts wegen verlorenen Kalenderzugriffs im Zeitfenster.
+RESTART_LIMIT = 3
+RESTART_WINDOW = timedelta(hours=6)
+# "Voruebergehend gescheitert" (EX_TEMPFAIL): launchd startet die Wache neu.
+EXIT_RESTART = 75
+# Springt die Wanduhr gegenueber der Laufzeituhr um mehr als so viele Sekunden
+# vor, hat der Rechner geschlafen.
+WAKE_JUMP_SECONDS = 60.0
+# Nach dem Aufwachen bekommt das Netz so lange Zeit, bevor Asana gefragt wird.
+WAKE_GRACE_SECONDS = 45.0
+LOST_NOTICE = (
+    "Kalenderzugriff im Hintergrund verloren, die Wache startet neu. Kommt das wieder: "
+    "Freigabe für Python prüfen (Systemeinstellungen → Datenschutz & Sicherheit → Kalender) "
+    "und „python -m local_agents.watch einrichten“ ausführen."
+)
+CAPPED_NOTICE = (
+    f"Kalender bleibt im Hintergrund ohne Zugriff, auch nach {RESTART_LIMIT} Neustarts. Asana läuft weiter. "
+    "Freigabe für Python prüfen (Systemeinstellungen → Datenschutz & Sicherheit → Kalender) "
+    "und „python -m local_agents.watch einrichten“ ausführen."
+)
+# Mit diesem Argument startet launchd die Wache; nur dann beendet sie sich zum Neustart.
+SERVICE_ARG = "dienst"
 # Durchgereichte Umgebungsvariablen (abweichende Pfade fuer Profil, Datenbank, Stimmen).
 ENVIRONMENT = ("LOCAL_AGENTS_PROFILE", "LOCAL_AGENTS_DB", "LOCAL_AGENTS_VOICES", "LOCAL_AGENTS_ASANA_DB")
 
@@ -68,10 +134,15 @@ class Watcher:
         self.fallback = fallback
         self.changed_at: float | None = None
         self.synced_at: float | None = None
+        self.due_at: float | None = None
 
     def changed(self) -> None:
         """Der Kalender hat eine Aenderung gemeldet."""
         self.changed_at = self.clock()
+
+    def again(self, after: float = 0.0) -> None:
+        """Abgleich in ``after`` Sekunden, auch ohne Meldung (neuer Versuch, Aufwachen)."""
+        self.due_at = self.clock() + after
 
     def tick(self) -> bool:
         """Gleicht ab, wenn es an der Zeit ist; True, wenn abgeglichen wurde."""
@@ -79,20 +150,186 @@ class Watcher:
         first = self.synced_at is None
         settled = self.changed_at is not None and now - self.changed_at >= self.quiet
         stale = self.synced_at is not None and now - self.synced_at >= self.fallback
+        due = self.due_at is not None and now >= self.due_at
         # Solange noch Meldungen eintreffen, wartet auch der Abgleich nach Zeit.
-        if not (first or settled or (stale and self.changed_at is None)):
+        if not (first or settled or due or (stale and self.changed_at is None)):
             return False
-        self.changed_at = None
+        self.changed_at = self.due_at = None
         self.synced_at = now
         self.run()
         return True
+
+
+def problem_of(exc: Exception) -> str:
+    """Text eines Fehlschlags beim Kalender; bei einem unerwarteten Fehler mit dessen Typ."""
+    return str(exc) if isinstance(exc, CalendarAccessError) else f"{type(exc).__name__}: {exc}"
+
+
+class Calendar:
+    """Kalenderzugang der Wache: beobachtet Aenderungen, liest Termine, merkt sich Fehlschlaege.
+
+    Scheitert ein Abruf, richtet ``fetch`` die Beobachtung mit einem neuen
+    Store ein, prueft die Freigabe dabei neu und versucht es ein zweites Mal.
+    Als Fehlschlag zaehlt jede Ausnahme beim Lesen, nicht nur die fehlende
+    Freigabe, und ein leerer Kalender, den der Abgleich verwirft
+    (``Service.settle``). ``lost`` sagt, ob der Zugriff trotzdem dauerhaft weg ist.
+    """
+
+    def __init__(
+        self,
+        on_change: Callable[[], None] = lambda: None,
+        watch: Callable[[Callable[[], None]], object] = watch_changes,
+        unwatch: Callable[[object], None] = unwatch,
+        read: Callable[[date, date], list[Event]] = fetch_events,
+        clock: Callable[[], float] = time.monotonic,
+        status: Callable[[], int | None] = access_status,
+    ) -> None:
+        self.on_change = on_change
+        self.watch, self.unwatch, self.read, self.clock, self.status = watch, unwatch, read, clock, status
+        self.handle: object | None = None
+        self.problem = ""
+        self.worked = False  # hat in diesem Prozess schon Termine geliefert
+        self.failures: list[float] = []  # Zeitpunkte der Fehlschlaege seit dem letzten Erfolg
+
+    def open(self) -> bool:
+        """Beobachtung (neu) einrichten; False, wenn der Kalender nicht lesbar ist."""
+        self.close()
+        try:
+            self.handle = self.watch(self.on_change)
+        except Exception as exc:  # auch ein unerwarteter Fehler von EventKit: Die Wache laeuft weiter.
+            self.problem = problem_of(exc)
+            return False
+        return True
+
+    def close(self) -> None:
+        if self.handle is not None:
+            handle, self.handle = self.handle, None
+            try:
+                self.unwatch(handle)
+            except Exception:  # Aufraeumen darf die Wache nicht beenden
+                pass
+
+    def fetch(self, start: date, end: date) -> list[Event]:
+        """Termine wie ``fetch_events``; scheitert der Abruf, neuer Store und zweiter Versuch.
+
+        Die Ausnahme des Abrufs geht weiter an den Aufrufer. Ein leeres Ergebnis
+        zaehlt hier weder als Erfolg noch als Fehlschlag: Ob es stimmt,
+        entscheidet der Abgleich (``Service.settle``).
+        """
+        try:
+            events = self.read(start, end)
+        except Exception:
+            if not self.open():
+                self.failed(self.problem)
+                raise
+            try:
+                events = self.read(start, end)
+            except Exception as again:
+                self.failed(problem_of(again))
+                raise
+        if self.handle is None:
+            self.open()  # Freigabe kam erst nach dem Start: ab jetzt auch beobachten
+        if events:
+            self.succeeded()
+        return events
+
+    def succeeded(self) -> None:
+        """Der Kalender hat geliefert: Fehlschlaege vergessen."""
+        self.worked = True
+        self.failures.clear()
+
+    def failed(self, problem: str) -> None:
+        """Ein Abruf ist gescheitert, oder der Abgleich hat sein leeres Ergebnis verworfen."""
+        self.problem = problem
+        self.failures.append(self.clock())
+
+    def lost(self) -> bool:
+        """Zugriff dauerhaft verloren: lieferte in diesem Prozess schon und scheitert seither
+        mindestens ``LOST_AFTER_FAILURES``-mal ueber mindestens ``LOST_AFTER_SECONDS``.
+
+        Fehlte die Freigabe von Anfang an, hilft ein Neustart nicht; dann nie.
+        """
+        return (
+            self.worked
+            and len(self.failures) >= LOST_AFTER_FAILURES
+            and self.failures[-1] - self.failures[0] >= LOST_AFTER_SECONDS
+        )
+
+
+def restarts_path() -> Path:
+    """Neustarts wegen verlorenen Kalenderzugriffs, neben der Agenten-Datenbank."""
+    return db_path().with_name("wache-neustarts.json")
+
+
+def read_restarts(path: Path) -> list[datetime]:
+    """Zeitpunkte frueherer Neustarts; leer, wenn die Datei fehlt oder unlesbar ist."""
+    try:
+        stamps = json.loads(path.read_text())["neustarts"]
+        moments = [datetime.fromisoformat(stamp) for stamp in stamps]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    return [moment for moment in moments if moment.tzinfo is not None]
+
+
+def write_restarts(path: Path, moments: list[datetime]) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"neustarts": [moment.isoformat(timespec="seconds") for moment in moments]}))
+    except OSError:
+        pass  # ohne Gedaechtnis gilt nur noch die Regel "lief schon, zehn Minuten Fehlschlaege"
+
+
+def slept(previous_offset: float, offset: float, jump: float = WAKE_JUMP_SECONDS) -> float:
+    """Sekunden im Ruhezustand zwischen zwei Messungen; 0, wenn der Rechner wach blieb.
+
+    ``offset`` ist Wanduhr minus Laufzeituhr (``time.time() - time.monotonic()``).
+    Die Laufzeituhr steht auf macOS im Ruhezustand still (mach_absolute_time),
+    die Wanduhr laeuft weiter: Der Abstand waechst um die Schlafdauer. Eine
+    zurueckgestellte Uhr (negativer Sprung) zaehlt nicht.
+    """
+    gap = offset - previous_offset
+    return gap if gap > jump else 0.0
+
+
+class Wake:
+    """Erkennt das Aufwachen aus dem Ruhezustand am Sprung der Wanduhr, ohne Meldung von macOS."""
+
+    def __init__(self, wall: Callable[[], float] = time.time, clock: Callable[[], float] = time.monotonic) -> None:
+        self.wall, self.clock = wall, clock
+        self.offset = wall() - clock()
+
+    def check(self) -> float:
+        """Sekunden im Ruhezustand seit dem letzten Aufruf; 0 ohne Ruhezustand."""
+        offset = self.wall() - self.clock()
+        gap = slept(self.offset, offset)
+        self.offset = offset
+        return gap
+
+
+def duration_text(seconds: float) -> str:
+    """Dauer fuer das Protokoll: "25 Min" oder "9 Std 40 Min"."""
+    minutes = int(seconds // 60)
+    return f"{minutes} Min" if minutes < 60 else f"{minutes // 60} Std {minutes % 60} Min"
+
+
+def retry_minutes(failures: int, minutes: int) -> int:
+    """Wartezeit bis zum naechsten Asana-Abgleich nach ``failures`` voruebergehenden Fehlschlaegen in Folge.
+
+    5, 10, 20 Minuten und so weiter, hoechstens ``minutes`` (``sync_minutes``).
+    Ohne Fehlschlag gilt ``minutes``.
+    """
+    if failures <= 0:
+        return minutes
+    return min(ASANA_RETRY_MINUTES * 2 ** (failures - 1), minutes)
 
 
 class AsanaSync:
     """Gleicht den Asana-Spiegel in festen Abstaenden ab (``sync_minutes`` unter ``[asana]``).
 
     Nur wenn es den Spiegel schon gibt: Wer ihn nie angelegt hat, bekommt auch
-    im Hintergrund keinen. Geschrieben wird nach Asana nichts.
+    im Hintergrund keinen. Geschrieben wird nach Asana nichts. Ein Netzfehler
+    beendet den Abgleich mit einer Zeile im Protokoll; der naechste Versuch
+    kommt dann frueher (``retry_minutes``).
     """
 
     def __init__(
@@ -109,34 +346,84 @@ class AsanaSync:
         self.log = log
         self.connect, self.clock, self.now, self.exists, self.open_mirror = connect, clock, now, exists, open_mirror
         self.synced_at: float | None = None
+        self.hold_until: float | None = None  # nach dem Aufwachen: Schonfrist fuer das Netz
         self.last_error = ""
+        self.failures = 0  # voruebergehende Fehlschlaege in Folge
+
+    def wake(self, grace: float = WAKE_GRACE_SECONDS) -> None:
+        """Nach dem Aufwachen: abgleichen, sobald das Netz ``grace`` Sekunden Zeit hatte."""
+        self.synced_at = None
+        self.hold_until = self.clock() + grace
 
     def tick(self) -> bool:
         """Gleicht ab, wenn es an der Zeit ist; True, wenn ein Abgleich versucht wurde."""
         minutes = self.profile.asana_sync_minutes
         moment = self.clock()
-        if minutes <= 0 or (self.synced_at is not None and moment - self.synced_at < minutes * 60):
+        wait = retry_minutes(self.failures, minutes) * 60
+        if minutes <= 0 or (self.synced_at is not None and moment - self.synced_at < wait):
             return False
-        self.synced_at = moment
+        if self.hold_until is not None and moment < self.hold_until:
+            return False
+        self.synced_at, self.hold_until = moment, None
         if not self.exists():
             return False
-        stamp = f"{datetime.now():%d.%m. %H:%M}"
+        stamp = f"{self.now():%d.%m. %H:%M}"
         try:
             mirror = self.open_mirror()
             try:
                 result = asana_mirror.sync(mirror, self.connect(), self.now())
             finally:
                 mirror.close()
-        except (AsanaAccessError, sqlite3.Error) as exc:
-            # Dieselbe Stoerung (kein Netz, Token abgelaufen) nicht alle paar Minuten wiederholen.
-            if str(exc) != self.last_error:
-                self.log(f"{stamp} Asana nicht abgeglichen: {exc}")
-            self.last_error = str(exc)
+        except AsanaAccessError as exc:
+            self._failed(stamp, str(exc), exc.transient)
             return True
-        self.last_error = ""
+        except (OSError, http.client.HTTPException) as exc:
+            # Der Transport wandelt Netzfehler schon um; das hier ist das Netz darunter.
+            self._failed(stamp, f"Asana nicht erreichbar: {str(exc) or type(exc).__name__}", transient=True)
+            return True
+        except sqlite3.Error as exc:
+            self._failed(stamp, str(exc), transient=False)
+            return True
+        self.last_error, self.failures = "", 0
         if result.new or result.changed or result.removed:
             self.log(f"{stamp} Asana: {asana_mirror.result_line(result)}")
         return True
+
+    def _failed(self, stamp: str, text: str, transient: bool) -> None:
+        # Dieselbe Stoerung (kein Netz, Token abgelaufen) nicht bei jedem Versuch wiederholen.
+        if text != self.last_error:
+            self.log(f"{stamp} Asana nicht abgeglichen: {text}")
+        self.last_error = text
+        self.failures = self.failures + 1 if transient else 0
+
+
+class Guard:
+    """Grenze um einen Job der Wache: Eine unerwartete Ausnahme beendet den Dienst nicht.
+
+    Den Traceback gibt es je Meldung einmal, danach nur noch eine Zeile. Nur
+    Strg+C (``KeyboardInterrupt``) und ``SystemExit`` gehen durch.
+    """
+
+    MAX_REMEMBERED = 100
+
+    def __init__(self, log: Callable[[str], None], now: Callable[[], datetime] = datetime.now) -> None:
+        self.log = log
+        self.now = now
+        self.seen: set[str] = set()
+
+    def __call__(self, name: str, job: Callable[[], object]) -> None:
+        try:
+            job()
+        except Exception as exc:
+            message = f"{type(exc).__name__}: {exc}"
+            stamp = f"{self.now():%d.%m. %H:%M}"
+            if message in self.seen:
+                self.log(f"{stamp} {name} fehlgeschlagen: {message}")
+                return
+            if len(self.seen) >= self.MAX_REMEMBERED:
+                self.seen.clear()
+            self.seen.add(message)
+            self.log(f"{stamp} {name} fehlgeschlagen, die Wache läuft weiter:\n{traceback.format_exc().rstrip()}")
 
 
 def notify(text: str, title: str = "Kalender abgeglichen") -> None:
@@ -163,7 +450,7 @@ def spoken(lines: list[str]) -> str:
 
 
 class Reporter:
-    """Fuehrt den Abgleich aus und meldet das Ergebnis."""
+    """Fuehrt den Abgleich aus und meldet Aenderungen; einen gescheiterten Abgleich meldet der ``Service``."""
 
     def __init__(
         self,
@@ -182,39 +469,52 @@ class Reporter:
         self.speak = speak
         self.log = log
         self.now = now
-        self.failing = False
 
-    def __call__(self) -> None:
+    def __call__(self) -> str | None:
+        """Gleicht ab, protokolliert und meldet Aenderungen.
+
+        Gibt zurueck, was der Kalender geliefert hat: ``READ``, ``EMPTY`` (der
+        Abgleich hat das leere Ergebnis verworfen) oder ``UNREADABLE``; None,
+        wenn er nicht gefragt wurde (nichts geplant, abgeschaltet, Datenbank belegt).
+        """
         lines: list[str] = []
+        state: list[str] = []
+
+        def fetch(start: date, end: date) -> list[Event]:
+            try:
+                events = (self.fetch or fetch_events)(start, end)
+            except CalendarAccessError:
+                state.append(UNREADABLE)
+                raise
+            state.append(READ if events else EMPTY)
+            return events
+
         try:
             store = self.open_store()
             try:
-                extra = {} if self.fetch is None else {"fetch": self.fetch}
-                sync.refresh(
+                plan = sync.refresh(
                     store,
                     self.profile,
                     self.now(),
+                    fetch=fetch,
                     out=lambda text: lines.extend(text.splitlines()),
-                    **extra,
                 )
             finally:
                 store.close()
         except sqlite3.Error as exc:
             # Etwa wenn gerade ein anderer Agent schreibt; der naechste Abgleich holt es nach.
             self.log(f"{self.now():%d.%m. %H:%M} Abgleich übersprungen: {exc}")
-            return
-        failed = bool(lines) and lines[0].startswith("Kalender nicht abgeglichen")
+            return None
         for line in lines:
             self.log(f"{self.now():%d.%m. %H:%M} {line}")
-        if failed:
-            # Nur beim ersten Mal melden, nicht bei jedem weiteren Versuch.
-            if not self.failing and self.profile.watch_notify:
-                self.notify(lines[0], "Kalenderwache")
-            self.failing = True
-            return
-        self.failing = False
+        if not state:
+            return None
+        # Nach einem gelungenen Abruf liefert der Abgleich immer einen Plan;
+        # ohne Plan hat er ein leeres Ergebnis verworfen (SyncSkipped).
+        if state[-1] == UNREADABLE or plan is None:
+            return state[-1]  # Mitteilung und Selbstheilung uebernimmt der Service
         if not lines:
-            return
+            return READ
         if self.profile.watch_notify:
             body = lines[0].removeprefix("Kalender abgeglichen: ")
             self.notify("\n".join([body, *(line.strip() for line in lines[1:])]), "Kalender abgeglichen")
@@ -223,48 +523,186 @@ class Reporter:
                 self.speak(spoken(lines), self.profile)
             except Exception as exc:  # Vorlesen darf die Wache nicht beenden
                 self.log(f"Vorlesen fehlgeschlagen: {exc}")
+        return READ
 
 
-def serve(profile: Profile) -> int:
-    """Laeuft, bis der Prozess beendet wird.
+def wait(seconds: float) -> None:
+    """Laesst Kalendermeldungen ein; ohne PyObjC nur eine Pause."""
+    try:
+        pump(seconds)
+    except ImportError:
+        time.sleep(seconds)
 
-    Fehlt die Kalenderfreigabe oder ist der Abgleich abgeschaltet, endet die
-    Wache mit 0, damit launchd sie nicht in Dauerschleife neu startet.
+
+class Service:
+    """Die Wache als Ganzes. ``step`` ist eine Runde der Hauptschleife, etwa eine Sekunde.
+
+    Kalender und Asana laufen je in einer eigenen Grenze (``Guard``). Fehlt die
+    Kalenderfreigabe oder ist der Abgleich abgeschaltet, laeuft Asana weiter.
+    Nur ein dauerhaft verlorener Kalenderzugriff beendet die Wache, mit
+    ``EXIT_RESTART``, damit launchd sie neu startet.
     """
+
+    def __init__(
+        self,
+        profile: Profile,
+        calendar: Calendar,
+        reporter: Reporter,
+        asana: AsanaSync,
+        log: Callable[[str], None],
+        notify: Callable[[str, str], None] = notify,
+        clock: Callable[[], float] = time.monotonic,
+        wall: Callable[[], float] = time.time,
+        now: Callable[[], datetime] = lambda: datetime.now().astimezone(),
+        wait: Callable[[float], None] = wait,
+        load: Callable[[], Profile] = load_profile,
+        restarts: Path | None = None,
+        as_service: bool = True,
+    ) -> None:
+        self.profile, self.calendar, self.reporter, self.asana = profile, calendar, reporter, asana
+        self.log, self.notify, self.now, self.wait, self.load = log, notify, now, wait, load
+        self.restarts = restarts or restarts_path()
+        self.as_service = as_service  # unter launchd, das nach Exit 75 neu startet
+        self.watcher = Watcher(self.run_calendar, clock)
+        self.wake = Wake(wall, clock)
+        calendar.on_change = self.watcher.changed
+        reporter.fetch = calendar.fetch
+        self.guard = Guard(log, now)
+        self.capped = False  # kein Neustart (mehr): ohne Kalender weiter, Versuch alle 30 Minuten
+        self.told = False  # "Kalender nicht lesbar" schon mitgeteilt (einmal je Prozess)
+
+    def start(self) -> None:
+        """Beobachtung einrichten. Ohne Freigabe oder Abgleich laeuft die Wache trotzdem, fuer Asana."""
+        stamp = f"{self.now():%d.%m. %H:%M}"
+        if not self.profile.sync_enabled:
+            self.log(f"{stamp} Der Kalenderabgleich ist im Profil abgeschaltet (sync = false unter [planning]).")
+        elif not self.calendar.open():
+            self.log(f"{stamp} {self.calendar.problem} Neuer Versuch alle 30 Minuten.")
+            self.tell(self.calendar.problem)
+        self.log(f"{stamp} Kalenderwache läuft.")
+
+    def tell(self, problem: str) -> None:
+        """Kalender nicht lesbar, seit die Wache laeuft: einmal je Prozess mitteilen, wenn ``notify`` an ist.
+
+        Ging er in diesem Prozess schon, heilt die Wache das selbst und meldet
+        es erst beim Neustart (``calendar_lost``).
+        """
+        if not self.told and self.profile.watch_notify:
+            self.notify(problem, "Kalenderwache")
+        self.told = True
+
+    def run_calendar(self) -> None:
+        try:  # Aenderungen am Profil gelten ohne Neustart
+            self.profile = self.reporter.profile = self.asana.profile = self.load()
+        except ProfileError as exc:
+            self.log(f"Profil nicht lesbar, es gilt der letzte Stand: {exc}")
+        try:
+            self.settle(self.reporter())
+        finally:
+            # Auch nach einem unerwarteten Fehler beim Lesen (den protokolliert der Guard):
+            # nicht erst in 30 Minuten, drei Versuche in zehn Minuten entscheiden ueber den Neustart.
+            calendar = self.calendar
+            if calendar.failures and calendar.worked and not self.capped and not calendar.lost():
+                self.watcher.again(CALENDAR_RETRY_SECONDS)
+                self.log(
+                    f"{self.now():%d.%m. %H:%M} Kalender gestört, Fehlschlag {len(calendar.failures)} in Folge "
+                    f"(Freigabe: {status_name(calendar.status())}). Neuer Versuch in 5 Minuten."
+                )
+
+    def settle(self, state: str | None) -> None:
+        """Was der Abgleich vom Kalender bekam, als Erfolg oder Fehlschlag verbuchen und wenn noetig mitteilen."""
+        if state == READ:
+            self.calendar.succeeded()  # auch leer, wenn keine Termine bekannt waren
+        elif state == EMPTY:
+            # Leer, obwohl Termine bekannt sind: Im Dauerbetrieb kann ein gestoerter
+            # Zugriff genau so aussehen, ohne dass EventKit einen Fehler meldet.
+            self.calendar.failed(EMPTY_PROBLEM)
+        if state in (EMPTY, UNREADABLE) and not self.calendar.worked:
+            self.tell(self.calendar.problem)
+
+    def step(self) -> int | None:
+        """Eine Runde: warten, Aufwachen erkennen, Kalender, Asana. Ein Exit-Code heisst: Wache beenden."""
+        self.wait(1.0)
+        gap = self.wake.check()
+        if gap:
+            # Die 30 Minuten zaehlen nur Wachzeit: nach dem Ruhezustand sofort abgleichen.
+            self.log(f"{self.now():%d.%m. %H:%M} Aufgewacht nach {duration_text(gap)}.")
+            self.watcher.again()
+            self.asana.wake(WAKE_GRACE_SECONDS)
+        self.guard("Kalenderabgleich", self.watcher.tick)
+        if self.calendar.lost():
+            code = self.calendar_lost()
+            if code is not None:
+                return code
+        self.guard("Asana-Abgleich", self.asana.tick)
+        return None
+
+    def calendar_lost(self) -> int | None:
+        """Kalenderzugriff dauerhaft verloren: Exit-Code fuer den Neustart, oder None (weiter ohne Kalender).
+
+        Ein Neustart des Prozesses hat den Zugriff bisher jedes Mal
+        zurueckgebracht. Hoechstens ``RESTART_LIMIT`` Neustarts in
+        ``RESTART_WINDOW``; mitgeteilt werden der erste im Zeitfenster und das
+        Erreichen der Grenze. Ohne launchd (``as_service`` aus) startet
+        niemand neu: Dann laeuft die Wache weiter und sagt, was hilft.
+        """
+        now = self.now()
+        stamp = f"{now:%d.%m. %H:%M}"
+        self.calendar.failures.clear()  # erneut pruefen erst nach weiteren Fehlschlaegen
+        if not self.as_service:
+            if not self.capped:
+                self.log(
+                    f"{stamp} Kalenderzugriff verloren: {self.calendar.problem} Neu starten hilft: im Terminal "
+                    "Strg+C und neu aufrufen, als Hintergrunddienst einmal „python -m local_agents.watch "
+                    "einrichten“. Bis dahin gleicht die Wache Asana weiter ab und versucht den Kalender alle 30 Minuten."
+                )
+            self.capped = True
+            return None
+        recent = [moment for moment in read_restarts(self.restarts) if now - moment < RESTART_WINDOW]
+        if len(recent) >= RESTART_LIMIT:
+            if not self.capped:
+                self.log(
+                    f"{stamp} Kalenderzugriff bleibt verloren, auch nach {len(recent)} Neustarts in "
+                    f"{int(RESTART_WINDOW.total_seconds() // 3600)} Std. Die Wache gleicht Asana weiter ab "
+                    "und versucht den Kalender alle 30 Minuten."
+                )
+                if self.profile.watch_notify:
+                    self.notify(CAPPED_NOTICE, "Kalenderwache")
+            self.capped = True
+            return None
+        write_restarts(self.restarts, [*recent, now])
+        self.log(
+            f"{stamp} Kalenderzugriff verloren: {self.calendar.problem} "
+            "Die Wache beendet sich, launchd startet sie neu."
+        )
+        if not recent and self.profile.watch_notify:
+            self.notify(LOST_NOTICE, "Kalenderwache")
+        return EXIT_RESTART
+
+    def stop(self) -> None:
+        self.calendar.close()
+
+
+def serve(profile: Profile, as_service: bool = False) -> int:
+    """Laeuft, bis der Prozess beendet wird. Als Dienst unter launchd (``as_service``)
+    heisst Exit-Code ``EXIT_RESTART`` "neu starten"; im Vordergrund kommt er nie."""
 
     def log(text: str) -> None:
         print(text, flush=True)
 
-    if not profile.sync_enabled:
-        log("Der Abgleich ist im Profil abgeschaltet (sync = false unter [planning]). Wache beendet.")
-        return 0
-    reporter = Reporter(profile, log=log)
-    asana = AsanaSync(profile, log)
-
-    def run() -> None:
-        try:  # Aenderungen am Profil gelten ohne Neustart
-            reporter.profile = asana.profile = load_profile()
-        except ProfileError as exc:
-            log(f"Profil nicht lesbar, es gilt der letzte Stand: {exc}")
-        reporter()
-
-    watcher = Watcher(run)
-    try:
-        handle = watch_changes(watcher.changed)
-    except CalendarAccessError as exc:
-        log(f"{exc} Wache beendet.")
-        notify(str(exc), "Kalenderwache")
-        return 0
-    print(f"{datetime.now():%d.%m. %H:%M} Kalenderwache läuft.", flush=True)
+    service = Service(
+        profile, Calendar(), Reporter(profile, log=log), AsanaSync(profile, log), log, as_service=as_service
+    )
+    service.start()
     try:
         while True:
-            pump(1.0)
-            watcher.tick()
-            asana.tick()
+            code = service.step()
+            if code is not None:
+                return code
     except KeyboardInterrupt:
         return 0
     finally:
-        del handle
+        service.stop()
 
 
 # --- Hintergrunddienst (LaunchAgent)
@@ -274,7 +712,7 @@ def agent_plist(python: str, folder: Path, environ: dict[str, str]) -> dict:
     """Beschreibung des Dienstes fuer launchd."""
     plist = {
         "Label": LABEL,
-        "ProgramArguments": [python, "-m", "local_agents.watch"],
+        "ProgramArguments": [python, "-m", "local_agents.watch", SERVICE_ARG],
         "WorkingDirectory": str(folder),
         "RunAtLoad": True,
         "KeepAlive": {"SuccessfulExit": False},  # nach Absturz neu starten, nach sauberem Ende nicht
@@ -371,7 +809,7 @@ def main(argv: list[str]) -> int:
     commands = {"einrichten": install, "entfernen": uninstall, "status": status}
     if len(args) == 1 and args[0] in commands:
         return commands[args[0]]()
-    if args:
+    if args not in ([], [SERVICE_ARG]):
         print(__doc__, file=sys.stderr)
         return 2
     try:
@@ -379,7 +817,7 @@ def main(argv: list[str]) -> int:
     except ProfileError as exc:
         print(exc, file=sys.stderr)
         return 1
-    return serve(profile)
+    return serve(profile, as_service=args == [SERVICE_ARG])
 
 
 if __name__ == "__main__":

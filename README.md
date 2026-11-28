@@ -186,7 +186,11 @@ dann neu.
 
 **Fehlerbilder**
 
-- „Kein Zugriff auf den Kalender": Schritt 2 fehlt.
+- „Kein Zugriff auf den Kalender": Schritt 2 fehlt. Dahinter steht, was
+  macOS meldet: „Die Freigabe ist verweigert", „Der Zugriff ist
+  eingeschränkt" (Richtlinie) oder „Freigegeben ist nur „Termine
+  hinzufügen“" (dann auf „Vollzugriff" umstellen). Lehnt macOS eine Anfrage
+  ab, folgt der Grund als „macOS meldet: …".
 - „Keine Termine im Zeitraum", obwohl Termine existieren: Schritt 1 fehlt oder
   die Synchronisierung läuft noch; in der App „Kalender" nachsehen.
 
@@ -575,7 +579,8 @@ Die Kalenderwache (`watch.py`) gleicht ab, sobald sich der Kalender ändert,
 ohne dass du etwas aufrufst. macOS meldet jede Änderung
 (`EKEventStoreChangedNotification`); die Wache wartet fünf Sekunden Ruhe ab und
 startet dann denselben Abgleich. Zusätzlich gleicht sie beim Start und alle 30
-Minuten ab, falls eine Meldung verloren ging. Ein Modell braucht sie nicht.
+Minuten ab, falls eine Meldung verloren ging, und sofort nach dem Aufwachen
+aus dem Ruhezustand. Ein Modell braucht sie nicht.
 
 ```bash
 .venv/bin/python -m local_agents.watch einrichten   # als Hintergrunddienst einrichten und starten
@@ -586,8 +591,10 @@ Minuten ab, falls eine Meldung verloren ging. Ein Modell braucht sie nicht.
 
 `einrichten` legt einen LaunchAgent an
 (`~/Library/LaunchAgents/local-agents.watch.plist`). Er startet mit der
-Anmeldung und wird nach einem Absturz neu gestartet. Das Protokoll steht in
-`~/Library/Logs/local-agents/watch.log`.
+Anmeldung und wird nach einem Absturz neu gestartet. launchd ruft dazu
+`python -m local_agents.watch dienst` auf; nur so aufgerufen beendet sich die
+Wache zum Neustart, wenn der Kalenderzugriff verloren geht (unten). Das
+Protokoll steht in `~/Library/Logs/local-agents/watch.log`.
 
 Hat sich etwas geändert, zeigt die Wache eine macOS-Mitteilung mit denselben
 Zeilen wie der Abgleich im Terminal. Einstellungen im Profil, sie gelten ohne
@@ -612,17 +619,112 @@ sync_minutes = 30    # 0 = nur von Hand
 Was dabei zu beachten ist:
 
 - **Nach einem Update des Codes** einmal neu `einrichten`: Der laufende Dienst
-  arbeitet sonst mit dem alten Stand weiter.
+  arbeitet sonst mit dem alten Stand weiter. Das gilt auch für die
+  Änderungen vom 28.11. (Netzfehler, Kalenderzugriff, Ruhezustand): einmal
+  `.venv/bin/python -m local_agents.watch einrichten`, dann gelten Code und
+  Dienstbeschreibung. Ohne das läuft nach dem nächsten Anmelden zwar der
+  neue Code, aber mit der alten Dienstbeschreibung ohne `dienst`: Dann
+  startet die Wache bei verlorenem Kalenderzugriff nicht selbst neu, sondern
+  schreibt nur ins Protokoll, dass ein Neustart hilft.
 - **Asana-Token im Hintergrund:** Der Dienst liest das Token aus dem
   Schlüsselbund. Ob macOS dabei einmal nachfragt, ist nicht erprobt; scheitert
   es, steht `Asana nicht abgeglichen: …` im Protokoll.
-- **Ohne Kalenderwache kein Asana-Abgleich:** Ist der Kalenderabgleich
-  abgeschaltet oder fehlt die Kalenderfreigabe, beendet sich die Wache, und
-  der Spiegel wird nur von Hand aktualisiert.
+- **Netzfehler beenden die Wache nicht:** Bricht die Verbindung zu Asana ab
+  (auch mitten in der Antwort), läuft die Zeit ab, scheitert TLS, kommt eine
+  kaputte Antwort oder meldet Asana eine Störung (HTTP 5xx, Drosselung 429),
+  steht eine Zeile `Asana nicht abgeglichen: …` im Protokoll, dieselbe
+  Störung nur einmal. Der nächste Versuch kommt nach 5, dann 10, dann 20
+  Minuten, nie später als nach `sync_minutes`; nach einem Erfolg gilt wieder
+  `sync_minutes`. Ein abgelehntes Token (HTTP 401, 403) wartet gleich den
+  vollen Abstand, denn hier musst du handeln. Bis zu dieser Änderung hat ein
+  abgebrochener Abruf die ganze Wache beendet, auch den Kalenderteil.
+- **Unerwartete Fehler** in einem Abgleich landen mit Traceback im Protokoll,
+  dieselbe Meldung danach nur noch als eine Zeile. Die Wache läuft weiter.
+  Von selbst beendet sie sich nur bei verlorenem Kalenderzugriff, und nur
+  als Dienst (unten).
+- **Asana auch ohne Kalender:** Ist der Kalenderabgleich abgeschaltet
+  (`sync = false`) oder fehlt die Kalenderfreigabe beim Start, läuft die
+  Wache trotzdem und hält den Asana-Spiegel aktuell. Den Kalender versucht
+  sie dann alle 30 Minuten (eine Zeile im Protokoll je Versuch) und
+  beobachtet ihn, sobald die Freigabe da ist.
 - **Kalenderfreigabe:** Der Dienst läuft nicht im Terminal, deshalb braucht
   Python eine eigene Freigabe. macOS fragt beim ersten Start danach; zu sehen
-  unter Systemeinstellungen → Datenschutz & Sicherheit → Kalender. Fehlt sie,
-  meldet die Wache das einmal und beendet sich.
+  unter Systemeinstellungen → Datenschutz & Sicherheit → Kalender. Kann die
+  Wache den Kalender nicht lesen, seit sie läuft (Freigabe fehlt, oder er
+  liefert keine Termine, obwohl welche bekannt sind, etwa weil das Konto
+  nach der Anmeldung noch nicht geladen ist), meldet sie das einmal je Start
+  per Mitteilung, beim Start oder beim ersten Abgleich danach. Mit `notify =
+  false` steht es nur im Protokoll. Ging der Kalender schon, heilt die
+  Wache das selbst (unten).
+- **Kalenderzugriff im Dauerbetrieb:** Vom 17. bis 27.11. hat die laufende
+  Wache 106-mal „Kein Zugriff auf den Kalender" gemeldet, obwohl die Freigabe
+  bestand; nach jedem Neustart ging es wieder. Die Ursache ist nicht
+  bewiesen. Gefunden und behoben ist ein Speicherleck: Ein Python-Prozess
+  ohne Cocoa-Oberfläche gibt Objective-C-Objekte, die „zur späteren
+  Freigabe" vorgemerkt sind, nie frei, auch nicht, während die Wache auf
+  Kalendermeldungen wartet (mit PyObjC 13 an Foundation-Objekten
+  nachgeprüft, nicht an EventKit). So blieben von jedem Abruf die Termine
+  samt Datums- und Suchobjekten bis zum Prozessende liegen, alle 30 Minuten
+  und nach jeder Kalenderänderung ein weiterer Satz. Ob sie auch den
+  `EKEventStore` festhielten, ist ungeprüft. Jetzt läuft jeder Zugriff in
+  einem eigenen Autorelease-Pool. Außerdem fragt der Abruf macOS nicht mehr
+  jedes Mal nach der Freigabe, sondern liest nur den Status; gefragt wird
+  nur, solange noch nicht entschieden ist. Die 106 Meldungen kamen genau aus
+  dieser Anfrage. Bleibt die Störung trotzdem, zeigt sie sich deshalb
+  anders: als Fehler beim Lesen oder als leerer Kalender („Der Kalender
+  liefert keine Termine"). Beides zählt die Wache wie eine fehlende
+  Freigabe (nächster Punkt).
+- **Verlorener Kalenderzugriff heilt sich selbst:** Weil die Ursache nicht
+  bewiesen ist, sichert sich die Wache zusätzlich ab, nach dem, was im
+  Protokoll jedes Mal geholfen hat, dem Neustart. Als Fehlschlag zählt jeder
+  Fehler beim Lesen (fehlende Freigabe oder ein anderer Fehler von EventKit)
+  und ein leerer Kalender, obwohl Termine bekannt sind:
+  1. Scheitert ein Abruf, richtet sie die Beobachtung mit einem neuen
+     `EKEventStore` ein, prüft die Freigabe dabei neu und liest ein zweites
+     Mal.
+  2. Scheitert auch das, versucht sie es nach 5 Minuten wieder, nicht erst
+     nach 30. Im Protokoll steht dann `Kalender gestört, Fehlschlag 1 in
+     Folge (Freigabe: Vollzugriff).` Der Freigabestatus zeigt, ob macOS den
+     Zugriff wirklich entzogen hat oder ob der Zugriff trotz Freigabe
+     gestört ist.
+  3. Lieferte der Kalender in diesem Prozess schon und scheitert er 3-mal über
+     mindestens 10 Minuten, beendet sich die Wache mit Exit-Code 75. launchd
+     startet sie neu, weil der Dienst nur nach einem Ende mit 0 aus bleibt
+     (`KeepAlive` mit `SuccessfulExit = false`).
+  4. Eine Mitteilung gibt es beim ersten Neustart in 6 Stunden: Sie sagt,
+     was zu tun ist, falls es wiederkommt (Freigabe für Python prüfen, neu
+     `einrichten`). Weitere Neustarts im selben Zeitraum stehen nur im
+     Protokoll.
+  5. Höchstens 3 solche Neustarts in 6 Stunden, gemerkt in
+     `wache-neustarts.json` neben `agents.db`. Danach läuft die Wache ohne
+     Kalender weiter (Asana ja) und versucht ihn alle 30 Minuten. Weil
+     Neustarts dann nicht mehr helfen und du handeln musst, kommt dazu eine
+     zweite Mitteilung: Freigabe prüfen, neu `einrichten`.
+
+  Mit `notify = false` stehen beide Mitteilungen nur im Protokoll. Im
+  Vordergrund (`python -m local_agents.watch` ohne `dienst`) startet niemand
+  die Wache neu. Dort beendet sie sich deshalb nicht, schreibt einmal
+  `Kalenderzugriff verloren: … Neu starten hilft: …`, gleicht Asana weiter
+  ab, versucht den Kalender alle 30 Minuten und verbraucht keine Neustarts
+  des Dienstes.
+
+  Eine Dauerschleife kann so nicht entstehen: Fehlt die Freigabe von Anfang
+  an, hilft ein Neustart nicht, und die Wache startet nicht neu (Punkt 3
+  verlangt einen Erfolg im selben Prozess). Ein Neustart setzt also
+  mindestens 10 Minuten Laufzeit voraus; dazu kommt die Grenze aus Punkt 5.
+  `ThrottleInterval` 60 in der Dienstbeschreibung heißt, dass launchd den
+  Dienst höchstens einmal pro Minute startet. Nach 10 Minuten Laufzeit
+  greift das nicht, der Neustart folgt sofort. Es schützt aber vor schnellen
+  Abstürzen, etwa bei einem Fehler gleich beim Start.
+- **Ruhezustand:** Die 30 Minuten zählen nur Wachzeit, denn die Laufzeituhr
+  (`time.monotonic`) steht auf macOS im Ruhezustand still. Die Wache erkennt
+  das Aufwachen deshalb selbst: Springt die Uhrzeit gegenüber der Laufzeituhr
+  um mehr als eine Minute vor, hat der Rechner geschlafen. Dann gleicht sie
+  den Kalender sofort ab und Asana 45 Sekunden später, damit das Netz steht;
+  im Protokoll steht `Aufgewacht nach 9 Std 40 Min.` Wer die Uhr von Hand um
+  mehr als eine Minute vorstellt, löst dasselbe aus, also einen Abgleich mehr.
+  Die Meldung von macOS zum Aufwachen (`NSWorkspaceDidWakeNotification`)
+  nutzt die Wache nicht, weil ungeprüft ist, ob ein LaunchAgent sie bekommt.
 - **Verzögerung:** Die Meldung kommt erst, wenn macOS die Änderung vom
   Exchange-Konto geholt hat, je nach Konto Sekunden bis Minuten.
 - **Mitteilungen:** Sie laufen über `osascript`; sind Mitteilungen dafür in
@@ -2494,6 +2596,18 @@ gelaufen (Abbruch durch Speichermangel).
   Kalenderfreigabe. Der eingerichtete Hintergrunddienst ist vom Nutzer von
   Hand erprobt (Termin anlegen, verschieben, löschen) und hat funktioniert.
   Verhalten nach Ruhezustand und Neuanmeldung ist nicht erprobt.
+- Robustheit der Kalenderwache (2026-11-28): Netzfehler beim Asana-Abgleich,
+  verlorener Kalenderzugriff mit Neustart, Asana ohne Kalender und Aufwachen
+  aus dem Ruhezustand sind mit nachgestellter Uhr, nachgestelltem Kalender
+  und nachgestelltem Asana getestet, nicht am echten Dienst. Dass ein
+  Python-Prozess ohne eigenen Autorelease-Pool autoreleaste
+  Objective-C-Objekte nie freigibt, ist mit PyObjC 13 an Foundation-Objekten
+  nachgeprüft, nicht an EventKit. Ob das den Kalenderzugriff blockiert hat,
+  zeigt erst der Dauerbetrieb nach `watch einrichten`. Im Protokoll auf
+  Zeilen „Kalender gestört" (mit Freigabestatus) und „Kalenderzugriff
+  verloren" achten, auch mit dem Grund „Der Kalender liefert keine Termine".
+  Bleiben sie über Wochen aus, haben Pool oder Statusprüfung die Störung
+  behoben; welches von beiden, bleibt offen.
 - Erste Messung mit `gpt-oss:20b`, erfundene Fälle, je drei Läufe (2026-11-16):
   - Scrum Master: 15 von 16 Fällen immer bestanden, 47 von 48 Läufen. Einmal
     blieb die Bitte („schreib bitte rein, dass") im Text der Bemerkung.
