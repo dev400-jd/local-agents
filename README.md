@@ -759,11 +759,13 @@ Was dabei zu beachten ist:
      was zu tun ist, falls es wiederkommt (Freigabe für Python prüfen, neu
      `einrichten`). Weitere Neustarts im selben Zeitraum stehen nur im
      Protokoll.
-  5. Höchstens 3 solche Neustarts in 6 Stunden, gemerkt in
-     `wache-neustarts.json` neben `agents.db`. Danach läuft die Wache ohne
-     Kalender weiter (Asana ja) und versucht ihn alle 30 Minuten. Weil
-     Neustarts dann nicht mehr helfen und du handeln musst, kommt dazu eine
-     zweite Mitteilung: Freigabe prüfen, neu `einrichten`.
+  5. Höchstens 3 solche Neustarts in 6 Stunden, gemerkt in der Tabelle
+     `triggers` der Agenten-Datenbank (Auslöser `neustart`). Die frühere
+     Datei `wache-neustarts.json` liest die Wache nicht mehr; sie kann weg.
+     Danach läuft die Wache ohne Kalender weiter (Asana ja) und versucht ihn
+     alle 30 Minuten. Weil Neustarts dann nicht mehr helfen und du handeln
+     musst, kommt dazu eine zweite Mitteilung: Freigabe prüfen, neu
+     `einrichten`.
 
   Mit `notify = false` stehen beide Mitteilungen nur im Protokoll. Im
   Vordergrund (`python -m local_agents.watch` ohne `dienst`) startet niemand
@@ -810,9 +812,10 @@ verdeckt, dass der Dienst seit Tagen scheitert.
 
 | Quelle | Wer trägt ein |
 |---|---|
-| `kalender` | jeder Kalenderabgleich (`sync.refresh`): Status-Agent, Orchestrierung, `tasks`, Planungs-Agent beim Absegnen als `terminal` |
-| `asana` | `python -m local_agents.asana_mirror` als `terminal` |
-| `index` | jeder Abgleich des Suchindex (`search`, Gesprächs-Agent, Asana steuern) als `terminal`, nur zur Information |
+| `kalender` | die Wache bei jedem Abgleich als `dienst`; jeder Kalenderabgleich vor dem Lesen (`sync.refresh`: Status-Agent, Orchestrierung, `tasks`, Planungs-Agent beim Absegnen) als `terminal` |
+| `asana` | die Wache bei jedem Abgleich des Spiegels als `dienst`; `python -m local_agents.asana_mirror` als `terminal` |
+| `index` | jeder Abgleich des Suchindex (`search`, Gesprächs-Agent, Asana steuern) als `terminal`, nur zur Information: Den Index pflegt der Dienst noch nicht |
+| `dienst` | Herzschlag der Wache, jede Minute, mit PID (und „im Vordergrund", wenn sie nicht unter launchd läuft) |
 
 Eingetragen wird jeder Versuch: ein Erfolg mit Zeitpunkt und einer
 Kurzangabe nur aus Zahlen (`1 Termin verschoben, 1 Aufgabe angepasst.`), ein
@@ -830,7 +833,8 @@ Asana 3 Std (offline) · Kalender 2 Min · Index 7 Tage · Plan wartet auf Freig
 ```
 
 Das Alter ist das des jüngsten guten Stands, gleich wer abgeglichen hat; der
-Zusatz in Klammern kommt vom jüngsten Versuch. `(veraltet)` heißt: älter als
+Zusatz in Klammern kommt vom jüngsten Versuch. „Dienst aus" steht vorn, wenn
+seit drei Minuten kein Herzschlag kam. `(veraltet)` heißt: älter als
 45 Minuten (Kalender) oder 2 Stunden (Asana). Am Ende steht der Stand des
 Plans („Plan wartet auf Freigabe", „Woche nicht geplant"). Wird die Zeile zu
 lang, fallen zuerst Quellen ohne Problem weg.

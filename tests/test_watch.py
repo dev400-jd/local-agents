@@ -11,7 +11,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from local_agents import calendar_events, watch
+from local_agents import calendar_events, freshness, triggers, watch
 from local_agents.asana_mirror import Mirror
 from local_agents.asana_source import AsanaAccessError
 from local_agents.calendar_events import CalendarAccessError, Event
@@ -415,6 +415,29 @@ class TestAsanaSync(unittest.TestCase):
         self.assertTrue(self.at(300))
         self.assertEqual(len(self.logged), 1)
 
+    def test_every_attempt_is_recorded_as_the_service(self) -> None:
+        store = Store(":memory:")
+        self.addCleanup(store.close)
+        self.asana.open_store = lambda: store
+        store.close = lambda: None  # dieselbe Verbindung fuer alle Eintraege
+
+        def row() -> freshness.State:
+            return freshness.find(freshness.read_all(store), freshness.ASANA, freshness.SERVICE)
+
+        self.at(0)
+        self.assertEqual((row().ok, row().detail), (True, "Voller Abgleich: 1 neu, 0 geändert, 0 unverändert, 0 entfernt."))
+        self.fail = ConnectionResetError(54, "Connection reset by peer")
+        self.at(1800)
+        self.assertEqual((row().error_kind, row().failures), ("offline", 1))
+        self.fail = AsanaAccessError("Asana lehnt das Token ab (abgelaufen oder falsch). (HTTP 401 bei /users/me)")
+        self.at(2100)
+        self.assertEqual((row().error_kind, row().failures), ("zugang", 2))
+        self.assertIsNotNone(row().last_ok)
+
+    def test_without_a_store_nothing_is_recorded(self) -> None:
+        self.assertIsNone(self.asana.open_store)  # Tests schreiben nie in die echte Datenbank
+        self.assertTrue(self.at(0))
+
 
 DENIED = "Kein Zugriff auf den Kalender. Die Freigabe ist verweigert."
 
@@ -534,20 +557,33 @@ class TestCalendar(unittest.TestCase):
 
 
 class TestRestartMemory(unittest.TestCase):
-    def test_round_trip_and_unreadable_file(self) -> None:
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        path = Path(folder.name) / "daten" / "wache-neustarts.json"
-        self.assertEqual(watch.read_restarts(path), [])
+    def test_round_trip_in_the_triggers_table_and_unreadable_database(self) -> None:
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        opener = lambda: Store(folder / "agents.db")  # noqa: E731
+        self.assertEqual(watch.read_restarts(opener), [])
         moment = datetime(2026, 11, 16, 8, 0, tzinfo=timezone.utc)
-        watch.write_restarts(path, [moment])
-        self.assertEqual(watch.read_restarts(path), [moment])
-        path.write_text("{kaputt")
-        self.assertEqual(watch.read_restarts(path), [])
+        watch.note_restart(opener, moment)
+        watch.note_restart(opener, moment + timedelta(hours=1))
+        self.assertEqual(watch.read_restarts(opener), [moment, moment + timedelta(hours=1)])
+        store = opener()
+        self.addCleanup(store.close)
+        self.assertEqual([entry.name for entry in triggers.fired(store, "neustart")], ["neustart", "neustart"])
 
-    def test_lives_next_to_the_database(self) -> None:
-        with mock.patch.dict("os.environ", {"LOCAL_AGENTS_DB": "/tmp/x/agents.db"}):
-            self.assertEqual(watch.restarts_path(), Path("/tmp/x/wache-neustarts.json"))
+        def broken() -> Store:
+            raise sqlite3.OperationalError("unable to open database file")
+
+        self.assertEqual(watch.read_restarts(broken), [])
+        watch.note_restart(broken, moment)  # ohne Gedaechtnis, aber ohne Absturz
+
+
+class KeptOpen:
+    """Eine offene Datenbank, die ``close`` nicht schliesst."""
+
+    def __init__(self, store: Store) -> None:
+        self.db = store.db
+
+    def close(self) -> None:
+        pass
 
 
 class TestService(unittest.TestCase):
@@ -569,10 +605,16 @@ class TestService(unittest.TestCase):
         self.notes: list[tuple[str, str]] = []
         self.logged: list[str] = []
         self.asana_calls = 0
-        self.restarts = self.folder / "wache-neustarts.json"
+        # Herzschlag, Frische und Neustarts ueber eine offene Verbindung: Ein Tag in Runden
+        # zu 30 Sekunden oeffnete sonst die Datenbank 1440-mal.
+        self.shared = Store(self.folder / "agents.db")
+        self.addCleanup(self.shared.close)
 
     def now(self) -> datetime:
         return datetime(2026, 11, 16, 8, 0, tzinfo=timezone.utc) + timedelta(seconds=self.time)
+
+    def kept_open(self) -> "KeptOpen":
+        return KeptOpen(self.shared)
 
     def transport(self, path: str, params: dict) -> dict:
         self.asana_calls += 1
@@ -618,9 +660,27 @@ class TestService(unittest.TestCase):
             now=self.now,
             wait=self.advance,
             load=lambda: profile,
-            restarts=self.restarts,
+            open_store=self.kept_open,
             as_service=as_service,
+            pid=4711,
         )
+
+    def open_store(self) -> Store:
+        return Store(self.folder / "agents.db")
+
+    def restarts(self) -> list[datetime]:
+        return watch.read_restarts(self.open_store)
+
+    def remember_restarts(self, *moments: datetime) -> None:
+        for moment in moments:
+            watch.note_restart(self.open_store, moment)
+
+    def rows(self) -> list[freshness.State]:
+        store = self.open_store()
+        try:
+            return freshness.read_all(store)
+        finally:
+            store.close()
 
     def advance(self, seconds: float) -> None:
         self.time += self.STEP
@@ -641,7 +701,7 @@ class TestService(unittest.TestCase):
         self.assertEqual(self.run_until(service, 4 * 3600), watch.EXIT_RESTART)
         self.assertEqual(self.time, 1800 + 600 + self.STEP)
         self.assertEqual(self.notes, [("Kalenderwache", watch.LOST_NOTICE)])
-        self.assertEqual(watch.read_restarts(self.restarts), [self.now()])
+        self.assertEqual(self.restarts(), [self.now()])
         self.assertTrue(any("Kalenderzugriff verloren: " + DENIED in line for line in self.logged))
         self.assertEqual(self.fake.watches, 1 + 3)  # je Fehlschlag ein neuer Store
 
@@ -683,17 +743,17 @@ class TestService(unittest.TestCase):
         self.assertEqual(service.calendar.failures, [])
 
     def test_further_restarts_in_the_window_are_silent(self) -> None:
-        watch.write_restarts(self.restarts, [self.now() - timedelta(hours=1)])
+        self.remember_restarts(self.now() - timedelta(hours=1))
         service = self.service()
         service.start()
         self.run_until(service, 60)
         self.fake.denied = True
         self.assertEqual(self.run_until(service, 4 * 3600), watch.EXIT_RESTART)
         self.assertEqual(self.notes, [])
-        self.assertEqual(len(watch.read_restarts(self.restarts)), 2)
+        self.assertEqual(len(self.restarts()), 2)
 
     def test_after_three_restarts_the_watch_runs_on_without_calendar(self) -> None:
-        watch.write_restarts(self.restarts, [self.now() - timedelta(hours=hours) for hours in (1, 2, 3)])
+        self.remember_restarts(*(self.now() - timedelta(hours=hours) for hours in (3, 2, 1)))
         service = self.service()
         service.start()
         self.run_until(service, 60)
@@ -719,7 +779,7 @@ class TestService(unittest.TestCase):
         lost = [line for line in self.logged if "Kalenderzugriff verloren" in line]
         self.assertEqual(len(lost), 1)
         self.assertIn("Neu starten hilft: im Terminal Strg+C und neu aufrufen", lost[0])
-        self.assertFalse(self.restarts.exists())  # verbraucht keine Neustarts des Dienstes
+        self.assertEqual(self.restarts(), [])  # verbraucht keine Neustarts des Dienstes
         self.assertEqual(self.notes, [])
         self.assertGreater(self.asana_calls, calls)
 
@@ -793,6 +853,41 @@ class TestService(unittest.TestCase):
         self.assertEqual((self.fake.reads, self.fake.opened), (0, []))
         self.assertGreater(self.asana_calls, 0)
         self.assertIn("sync = false", self.logged[0])
+
+    def test_heartbeat_every_minute_and_freshness_of_both_sources(self) -> None:
+        service = self.service()
+        service.start()
+        self.run_until(service, 30)
+        beat = freshness.find(self.rows(), freshness.HEARTBEAT, freshness.SERVICE)
+        self.assertEqual((beat.detail, beat.last_ok), ("PID 4711", self.now()))
+        self.run_until(service, 60)  # 30 Sekunden spaeter: noch kein neuer Herzschlag
+        self.assertEqual(freshness.find(self.rows(), freshness.HEARTBEAT, freshness.SERVICE).last_ok, beat.last_ok)
+        self.run_until(service, 90)  # eine Minute nach dem ersten
+        self.assertEqual(freshness.find(self.rows(), freshness.HEARTBEAT, freshness.SERVICE).last_ok, self.now())
+        calendar = freshness.find(self.rows(), freshness.CALENDAR, freshness.SERVICE)
+        asana = freshness.find(self.rows(), freshness.ASANA, freshness.SERVICE)
+        self.assertEqual((calendar.ok, calendar.detail), (True, "keine Änderungen"))
+        self.assertTrue(asana.ok)
+        self.assertIsNone(freshness.find(self.rows(), freshness.CALENDAR, freshness.TERMINAL))
+
+    def test_heartbeat_in_the_foreground_says_so(self) -> None:
+        service = self.service(as_service=False)
+        service.start()
+        self.run_until(service, 30)
+        beat = freshness.find(self.rows(), freshness.HEARTBEAT, freshness.SERVICE)
+        self.assertEqual(beat.detail, "PID 4711, im Vordergrund")
+
+    def test_missing_access_and_switched_off_calendar_are_recorded(self) -> None:
+        self.fake.denied = True
+        service = self.service()
+        service.start()
+        self.run_until(service, 30)
+        self.assertEqual(freshness.find(self.rows(), freshness.CALENDAR, freshness.SERVICE).error_kind, "zugang")
+        self.time = 0.0
+        service = self.service(dataclasses.replace(PROFILE, sync_enabled=False))
+        service.start()
+        self.run_until(service, 30)
+        self.assertEqual(freshness.find(self.rows(), freshness.CALENDAR, freshness.SERVICE).error_kind, "aus")
 
     def test_unexpected_error_in_the_calendar_does_not_stop_asana(self) -> None:
         service = self.service()

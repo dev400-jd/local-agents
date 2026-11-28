@@ -35,15 +35,18 @@ Fehlschlag zaehlt jeder Fehler beim Lesen und ein leerer Kalender, obwohl
 Termine bekannt sind. Lieferte der Kalender in diesem Prozess schon und
 scheitert er dreimal ueber zehn Minuten, beendet sich die Wache mit Exit 75
 und launchd startet sie neu (hoechstens dreimal in sechs Stunden, gemerkt in
-wache-neustarts.json neben der Datenbank). Das gilt nur fuer den Aufruf mit
+der Tabelle ``triggers`` der Agenten-Datenbank). Das gilt nur fuer den Aufruf mit
 ``dienst``, den die Dienstbeschreibung von ``einrichten`` enthaelt; im
 Vordergrund startet niemand neu, dort laeuft die Wache weiter und sagt, dass
 ein Neustart von Hand hilft. Fehlt die Freigabe von Anfang an oder ist der
 Abgleich abgeschaltet, laeuft die Wache fuer Asana weiter.
+
+Frische: Jeder Abgleich von Kalender und Asana steht mit Ergebnis in der
+Tabelle ``freshness`` (Schreiber ``dienst``), dazu jede Minute ein Herzschlag
+mit PID (Quelle ``dienst``). Das liest ``status`` (``freshness.py``).
 """
 
 import http.client
-import json
 import os
 import plistlib
 import sqlite3
@@ -55,7 +58,7 @@ from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from local_agents import asana_mirror, sync, voice
+from local_agents import asana_mirror, freshness, sync, triggers, voice
 from local_agents.asana_source import AsanaAccessError, asana_token, http_transport
 from local_agents.calendar_events import (
     CalendarAccessError,
@@ -68,7 +71,7 @@ from local_agents.calendar_events import (
     watch_changes,
 )
 from local_agents.profile import Profile, ProfileError, load_profile
-from local_agents.store import Store, db_path
+from local_agents.store import Store
 
 LABEL = "local-agents.watch"
 PLIST_PATH = Path.home() / "Library" / "LaunchAgents" / f"{LABEL}.plist"
@@ -256,27 +259,28 @@ class Calendar:
         )
 
 
-def restarts_path() -> Path:
-    """Neustarts wegen verlorenen Kalenderzugriffs, neben der Agenten-Datenbank."""
-    return db_path().with_name("wache-neustarts.json")
-
-
-def read_restarts(path: Path) -> list[datetime]:
-    """Zeitpunkte frueherer Neustarts; leer, wenn die Datei fehlt oder unlesbar ist."""
+def read_restarts(open_store: Callable[[], Store]) -> list[datetime]:
+    """Zeitpunkte frueherer Neustarts (Tabelle ``triggers``); leer, wenn die Datenbank nicht lesbar ist."""
     try:
-        stamps = json.loads(path.read_text())["neustarts"]
-        moments = [datetime.fromisoformat(stamp) for stamp in stamps]
-    except (OSError, ValueError, KeyError, TypeError):
+        store = open_store()
+        try:
+            return [entry.fired_at for entry in triggers.fired(store, triggers.RESTART)]
+        finally:
+            store.close()
+    except (sqlite3.Error, OSError):
         return []
-    return [moment for moment in moments if moment.tzinfo is not None]
 
 
-def write_restarts(path: Path, moments: list[datetime]) -> None:
+def note_restart(open_store: Callable[[], Store], moment: datetime) -> None:
+    """Vermerkt einen Neustart; ohne Datenbank gilt nur noch die Regel "lief schon, zehn Minuten Fehlschlaege"."""
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"neustarts": [moment.isoformat(timespec="seconds") for moment in moments]}))
-    except OSError:
-        pass  # ohne Gedaechtnis gilt nur noch die Regel "lief schon, zehn Minuten Fehlschlaege"
+        store = open_store()
+        try:
+            triggers.fire(store, triggers.RESTART, moment.isoformat(timespec="seconds"), moment)
+        finally:
+            store.close()
+    except (sqlite3.Error, OSError):
+        pass
 
 
 def slept(previous_offset: float, offset: float, jump: float = WAKE_JUMP_SECONDS) -> float:
@@ -329,7 +333,9 @@ class AsanaSync:
     Nur wenn es den Spiegel schon gibt: Wer ihn nie angelegt hat, bekommt auch
     im Hintergrund keinen. Geschrieben wird nach Asana nichts. Ein Netzfehler
     beendet den Abgleich mit einer Zeile im Protokoll; der naechste Versuch
-    kommt dann frueher (``retry_minutes``).
+    kommt dann frueher (``retry_minutes``). Jeder Versuch steht in der Frische
+    (Quelle ``asana``, Schreiber ``dienst``), wenn ``open_store`` gesetzt ist;
+    das erledigt der ``Service``.
     """
 
     def __init__(
@@ -341,10 +347,12 @@ class AsanaSync:
         now: Callable[[], datetime] = lambda: datetime.now().astimezone(),
         exists: Callable[[], bool] = lambda: asana_mirror.mirror_path().is_file(),
         open_mirror: Callable[[], asana_mirror.Mirror] = asana_mirror.Mirror,
+        open_store: Callable[[], Store] | None = None,
     ) -> None:
         self.profile = profile
         self.log = log
         self.connect, self.clock, self.now, self.exists, self.open_mirror = connect, clock, now, exists, open_mirror
+        self.open_store = open_store  # Frische eintragen; None = nicht eintragen
         self.synced_at: float | None = None
         self.hold_until: float | None = None  # nach dem Aufwachen: Schonfrist fuer das Netz
         self.last_error = ""
@@ -368,6 +376,7 @@ class AsanaSync:
         if not self.exists():
             return False
         stamp = f"{self.now():%d.%m. %H:%M}"
+        started = time.monotonic()
         try:
             mirror = self.open_mirror()
             try:
@@ -375,26 +384,33 @@ class AsanaSync:
             finally:
                 mirror.close()
         except AsanaAccessError as exc:
-            self._failed(stamp, str(exc), exc.transient)
+            self._failed(stamp, str(exc), exc.transient, exc)
             return True
         except (OSError, http.client.HTTPException) as exc:
             # Der Transport wandelt Netzfehler schon um; das hier ist das Netz darunter.
-            self._failed(stamp, f"Asana nicht erreichbar: {str(exc) or type(exc).__name__}", transient=True)
+            self._failed(stamp, f"Asana nicht erreichbar: {str(exc) or type(exc).__name__}", True, exc)
             return True
         except sqlite3.Error as exc:
-            self._failed(stamp, str(exc), transient=False)
+            self._failed(stamp, str(exc), False, exc)
             return True
         self.last_error, self.failures = "", 0
+        line = asana_mirror.result_line(result)
+        if self.open_store is not None:
+            took = int((time.monotonic() - started) * 1000)
+            freshness.record_ok(self.open_store, freshness.ASANA, freshness.SERVICE, self.now(), line, took)
         if result.new or result.changed or result.removed:
-            self.log(f"{stamp} Asana: {asana_mirror.result_line(result)}")
+            self.log(f"{stamp} Asana: {line}")
         return True
 
-    def _failed(self, stamp: str, text: str, transient: bool) -> None:
+    def _failed(self, stamp: str, text: str, transient: bool, exc: Exception) -> None:
         # Dieselbe Stoerung (kein Netz, Token abgelaufen) nicht bei jedem Versuch wiederholen.
         if text != self.last_error:
             self.log(f"{stamp} Asana nicht abgeglichen: {text}")
         self.last_error = text
         self.failures = self.failures + 1 if transient else 0
+        if self.open_store is not None:
+            kind, _ = freshness.classify_error(exc)
+            freshness.record_error(self.open_store, freshness.ASANA, freshness.SERVICE, text, kind, self.now())
 
 
 class Guard:
@@ -498,6 +514,7 @@ class Reporter:
                     self.now(),
                     fetch=fetch,
                     out=lambda text: lines.extend(text.splitlines()),
+                    producer=freshness.SERVICE,
                 )
             finally:
                 store.close()
@@ -541,6 +558,9 @@ class Service:
     Kalenderfreigabe oder ist der Abgleich abgeschaltet, laeuft Asana weiter.
     Nur ein dauerhaft verlorener Kalenderzugriff beendet die Wache, mit
     ``EXIT_RESTART``, damit launchd sie neu startet.
+
+    ``open_store`` oeffnet die Agenten-Datenbank fuer Herzschlag, Frische von
+    Asana und das Gedaechtnis der Neustarts; ohne Angabe die des ``Reporter``.
     """
 
     def __init__(
@@ -556,17 +576,23 @@ class Service:
         now: Callable[[], datetime] = lambda: datetime.now().astimezone(),
         wait: Callable[[float], None] = wait,
         load: Callable[[], Profile] = load_profile,
-        restarts: Path | None = None,
+        open_store: Callable[[], Store] | None = None,
         as_service: bool = True,
+        pid: int | None = None,
     ) -> None:
         self.profile, self.calendar, self.reporter, self.asana = profile, calendar, reporter, asana
         self.log, self.notify, self.now, self.wait, self.load = log, notify, now, wait, load
-        self.restarts = restarts or restarts_path()
+        self.open_store = open_store or reporter.open_store
         self.as_service = as_service  # unter launchd, das nach Exit 75 neu startet
+        self.pid = os.getpid() if pid is None else pid
         self.watcher = Watcher(self.run_calendar, clock)
+        self.wall = wall
         self.wake = Wake(wall, clock)
+        self.beat_at: float | None = None  # Wanduhr beim letzten Herzschlag
         calendar.on_change = self.watcher.changed
         reporter.fetch = calendar.fetch
+        if asana.open_store is None:
+            asana.open_store = self.open_store
         self.guard = Guard(log, now)
         self.capped = False  # kein Neustart (mehr): ohne Kalender weiter, Versuch alle 30 Minuten
         self.told = False  # "Kalender nicht lesbar" schon mitgeteilt (einmal je Prozess)
@@ -620,8 +646,17 @@ class Service:
         if state in (EMPTY, UNREADABLE) and not self.calendar.worked:
             self.tell(self.calendar.problem)
 
+    def beat(self) -> None:
+        """Herzschlag in der Frische, hoechstens einmal je Minute (nach der Wanduhr)."""
+        moment = self.wall()
+        if self.beat_at is not None and 0 <= moment - self.beat_at < freshness.HEARTBEAT_EVERY.total_seconds():
+            return
+        self.beat_at = moment
+        where = "" if self.as_service else ", im Vordergrund"
+        freshness.record_ok(self.open_store, freshness.HEARTBEAT, freshness.SERVICE, self.now(), f"PID {self.pid}{where}")
+
     def step(self) -> int | None:
-        """Eine Runde: warten, Aufwachen erkennen, Kalender, Asana. Ein Exit-Code heisst: Wache beenden."""
+        """Eine Runde: warten, Aufwachen erkennen, Herzschlag, Kalender, Asana. Ein Exit-Code heisst: Wache beenden."""
         self.wait(1.0)
         gap = self.wake.check()
         if gap:
@@ -629,6 +664,7 @@ class Service:
             self.log(f"{self.now():%d.%m. %H:%M} Aufgewacht nach {duration_text(gap)}.")
             self.watcher.again()
             self.asana.wake(WAKE_GRACE_SECONDS)
+        self.guard("Herzschlag", self.beat)
         self.guard("Kalenderabgleich", self.watcher.tick)
         if self.calendar.lost():
             code = self.calendar_lost()
@@ -658,7 +694,7 @@ class Service:
                 )
             self.capped = True
             return None
-        recent = [moment for moment in read_restarts(self.restarts) if now - moment < RESTART_WINDOW]
+        recent = [moment for moment in read_restarts(self.open_store) if now - moment < RESTART_WINDOW]
         if len(recent) >= RESTART_LIMIT:
             if not self.capped:
                 self.log(
@@ -670,7 +706,7 @@ class Service:
                     self.notify(CAPPED_NOTICE, "Kalenderwache")
             self.capped = True
             return None
-        write_restarts(self.restarts, [*recent, now])
+        note_restart(self.open_store, now)
         self.log(
             f"{stamp} Kalenderzugriff verloren: {self.calendar.problem} "
             "Die Wache beendet sich, launchd startet sie neu."

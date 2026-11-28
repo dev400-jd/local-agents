@@ -144,7 +144,7 @@ def _write(target: Target, statement: str, args: tuple) -> None:
         finally:
             if callable(target):
                 store.close()
-    except (sqlite3.Error, OSError):
+    except Exception:  # auch eine Datenbank, die sich nicht oeffnen laesst
         pass
 
 
