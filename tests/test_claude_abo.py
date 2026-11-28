@@ -166,20 +166,37 @@ class TestCall(unittest.TestCase):
 
     def test_environment_without_keys_other_providers_or_the_calling_session(self) -> None:
         environment = {
-            "PATH": "/usr/bin", "HOME": "/Users/erika", "ANTHROPIC_API_KEY": "sk-ant-GEHEIM",
+            "PATH": "/usr/bin", "HOME": "/Users/erika", "ANTHROPIC_API_KEY": "sk-ant-GEHEIM", "PYDANTIC_AI_NO_BANNER": "1",
             "ANTHROPIC_AUTH_TOKEN": "x", "ANTHROPIC_BASE_URL": "http://proxy.example", "CLAUDE_CODE_USE_BEDROCK": "1",
             "CLAUDE_CODE_USE_VERTEX": "1", "CLAUDE_CODE_USE_FOUNDRY": "1", "CLAUDECODE": "1",
             "CLAUDE_CODE_SESSION_ID": "abc", "CLAUDE_CODE_MESSAGING_TOKEN": "geheim",
+            "CLAUDE_JOB_DIR": "/tmp/job", "CLAUDE_EFFORT": "high", "CLAUDE_CODE_EXECPATH": "/x/claude",
+            "CLAUDE_CODE_HOST_SHORT_TEMP_DIRS": "1", "CLAUDE_BG_SESSION": "1",
+            "OPENAI_API_KEY": "sk-GEHEIM", "ASANA_ACCESS_TOKEN": "1/GEHEIM", "TELEGRAM_BOT_TOKEN": "1:GEHEIM",
+            "CLAUDE_CODE_OAUTH_TOKEN": "abo", "CLAUDE_CONFIG_DIR": "/Users/erika/.claude", "HTTPS_PROXY": "http://p:3128",
         }
         cli = FakeCli(result({"text": "Hallo"}))
         with mock.patch.dict(os.environ, environment, clear=True):
             run(Agent(), "Frage", cli)
         env = cli.calls[0]["env"]
         self.assertEqual((env["PATH"], env["HOME"]), ("/usr/bin", "/Users/erika"))
-        for name in (*claude_abo.FOREIGN_AUTH_ENV, *claude_abo.PARENT_SESSION_ENV):
+        for name in (*claude_abo.FOREIGN_AUTH_ENV, *claude_abo.PARENT_SESSION_ENV, *claude_abo.PROJECT_SECRET_ENV,
+                     "CLAUDE_BG_SESSION"):
             self.assertNotIn(name, env)
+        self.assertNotIn("GEHEIM", " ".join(env.values()))
+        # Was die CLI selbst braucht, bleibt: das Abo-Token, ihr Ordner, der Proxy.
+        for name in ("CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR", "HTTPS_PROXY"):
+            self.assertEqual(env[name], environment[name])
         self.assertEqual(env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"], "1")
         self.assertEqual(env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"], "1")
+
+    def test_project_secrets_are_the_ones_the_project_reads(self) -> None:
+        from local_agents import asana_source, llm, telegram_bot
+
+        keys = {account.key_env for account in llm.ACCOUNTS.values() if account.key_env}
+        self.assertEqual(
+            set(claude_abo.PROJECT_SECRET_ENV), keys | {asana_source.TOKEN_ENV, telegram_bot.TOKEN_ENV}
+        )
 
     def test_effort_from_thinking_or_the_reasoning_effort(self) -> None:
         cli = FakeCli(result({"text": "a"}), result({"text": "b"}), result({"text": "c"}))

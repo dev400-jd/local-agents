@@ -22,7 +22,9 @@ Je Anfrage ein Aufruf ``claude -p`` (``ClaudeCliModel.request``):
   Hooks, Plugins, Skills und Befehle; die Sitzung wird nicht gespeichert.
 - Die Umgebung ist die eigene ohne API-Schluessel, ohne Umleitung auf andere
   Anbieter und ohne Verbindung zu einer laufenden Claude-Code-Sitzung: So zaehlt
-  die Anmeldung mit dem Abo.
+  die Anmeldung mit dem Abo, und die CLI schreibt nicht in den Ordner einer
+  aufrufenden Sitzung. Die Tokens dieses Projekts (OpenAI, Asana, Telegram)
+  bekommt sie auch nicht; sie braucht sie nicht.
 
 Gestreamte Anfragen gibt es auf diesem Weg nicht; die Agenten des Projekts
 brauchen sie nicht.
@@ -91,17 +93,29 @@ FOREIGN_AUTH_ENV = (
     "CLAUDE_CODE_USE_FOUNDRY",
 )
 # Setzt eine laufende Claude-Code-Sitzung fuer ihre Unterprozesse (etwa wenn dieses Projekt darin
-# laeuft); der Aufruf hier soll eine eigene Sitzung sein, ohne Zugang zur aufrufenden.
+# laeuft); der Aufruf hier soll eine eigene Sitzung sein, ohne Zugang zur aufrufenden. Mit
+# CLAUDE_JOB_DIR etwa schriebe die CLI bei manchen Fehlern in den Ordner der aufrufenden Sitzung.
 PARENT_SESSION_ENV = (
     "CLAUDECODE",
     "CLAUDE_CODE_ENTRYPOINT",
     "CLAUDE_CODE_SESSION_ID",
     "CLAUDE_CODE_CHILD_SESSION",
     "CLAUDE_CODE_SESSION_ATTENDED",
+    "CLAUDE_CODE_SESSION_KIND",
+    "CLAUDE_CODE_SESSION_LOG",
     "CLAUDE_CODE_MESSAGING_SOCKET",
     "CLAUDE_CODE_MESSAGING_TOKEN",
+    "CLAUDE_CODE_AGENT",
+    "CLAUDE_CODE_EXECPATH",
+    "CLAUDE_CODE_HOST_SHORT_TEMP_DIRS",
+    "CLAUDE_JOB_DIR",
+    "CLAUDE_EFFORT",
     "CLAUDE_PID",
 )
+PARENT_SESSION_PREFIXES = ("CLAUDE_BG_",)  # Hintergrund-Sitzungen
+# Tokens dieses Projekts, die auch in der Umgebung stehen duerfen (keychain.secret liest sie zuerst);
+# die CLI braucht keinen davon. Ein Test haelt die Liste mit llm, asana_source und telegram_bot gleich.
+PROJECT_SECRET_ENV = ("OPENAI_API_KEY", "ASANA_ACCESS_TOKEN", "TELEGRAM_BOT_TOKEN")
 # Kein automatisches Gedaechtnis (Claude Code liest und schreibt es sonst je Arbeitsordner) und kein
 # Verkehr, den die Antwort nicht braucht (Telemetrie, Fehlerberichte, Suche nach Updates).
 QUIET_ENV = {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
@@ -145,10 +159,18 @@ class ClaudeCliError(ModelAPIError):
 
 
 def clean_env(environ: Mapping[str, str] | None = None) -> dict[str, str]:
-    """Die eigene Umgebung ohne Schluessel, fremde Anbieter und Verbindung zu einer laufenden Sitzung."""
+    """Die eigene Umgebung ohne Schluessel, fremde Anbieter und Verbindung zu einer laufenden Sitzung.
+
+    Was die CLI selbst braucht (PATH, HOME, Proxy und Zertifikate, CLAUDE_CONFIG_DIR,
+    CLAUDE_CODE_OAUTH_TOKEN fuer das Abo), bleibt.
+    """
     source = os.environ if environ is None else environ
-    dropped = set(FOREIGN_AUTH_ENV) | set(PARENT_SESSION_ENV)
-    return {key: value for key, value in source.items() if key not in dropped} | QUIET_ENV
+    dropped = set(FOREIGN_AUTH_ENV) | set(PARENT_SESSION_ENV) | set(PROJECT_SECRET_ENV)
+    return {
+        key: value
+        for key, value in source.items()
+        if key not in dropped and not key.startswith(PARENT_SESSION_PREFIXES)
+    } | QUIET_ENV
 
 
 def login_problem(run: Run | None = None, environ: Mapping[str, str] | None = None) -> str:

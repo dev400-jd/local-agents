@@ -2514,7 +2514,14 @@ Anmeldedaten nicht an; es ruft je Anfrage deine `claude`-CLI auf
   Die Sitzung wird nicht gespeichert (`--no-session-persistence`).
 - Die Umgebung ist deine ohne `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
   `ANTHROPIC_BASE_URL` und `CLAUDE_CODE_USE_BEDROCK/VERTEX/FOUNDRY`: So gilt
-  die Anmeldung mit dem Abo, nicht ein Schlüssel.
+  die Anmeldung mit dem Abo, nicht ein Schlüssel. Ebenso ohne die Tokens
+  dieses Projekts (`OPENAI_API_KEY`, `ASANA_ACCESS_TOKEN`,
+  `TELEGRAM_BOT_TOKEN`), die die CLI nicht braucht, und ohne die Variablen
+  einer laufenden Claude-Code-Sitzung (`CLAUDECODE`, `CLAUDE_JOB_DIR`,
+  `CLAUDE_CODE_SESSION_ID`, `CLAUDE_BG_*` und weitere): Läuft das Projekt in
+  einer solchen Sitzung, ist der Aufruf trotzdem eine eigene und schreibt
+  nicht in deren Ordner. Proxy, Zertifikate, `CLAUDE_CONFIG_DIR` und
+  `CLAUDE_CODE_OAUTH_TOKEN` bleiben.
 - Den Reasoning-Aufwand gibt der Code als `--effort` weiter (`low` wie bei
   `gpt-oss:20b`). `max_tokens` kennt die CLI nicht.
 - Jede Anfrage startet einen eigenen Prozess. Gemessen (2026-11-28,
