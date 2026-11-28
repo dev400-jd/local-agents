@@ -2124,6 +2124,11 @@ Anbieter fest. Die Agenten lesen es dann aus dem Modellprofil von Pydantic AI
 (bei `openai:gpt-5-mini` 400 000 Tokens), ein genanntes Dokument geht dann wie
 bei einem lokalen 16K-Modell mit bis zu 24 000 Zeichen hinaus.
 
+Ein Eintrag wie `ollama:mistral:7b` gilt als das Ollama-Modell `mistral:7b`.
+Hinter `einrichten` steht immer ein Ollama-Name, mit oder ohne `ollama:`; die
+Zeile fürs Profil nennt der Befehl dann, wo nötig, mit Vorsilbe, etwa
+`ollama:mistral:7b-ctx16k`.
+
 Je Anfrage lässt sich das Fenster nicht setzen: Die OpenAI-kompatible
 Schnittstelle, über die die Agenten mit Ollama sprechen, übergeht die Angabe
 (geprüft mit Ollama 0.40), und ein Modell, das über die andere Schnittstelle

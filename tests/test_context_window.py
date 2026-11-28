@@ -86,6 +86,34 @@ class TestContextWindow(unittest.TestCase):
         with mock.patch.object(llm.defaults, "OLLAMA_BASE_URL", "http://gpu-server.example:11434/v1"):
             self.assertEqual(cw.states(profile, self.fail), [])  # einen fremden Ollama nicht fragen
 
+    def test_entries_with_the_ollama_prefix_are_resolved(self) -> None:
+        profile = Profile(models={"default": "ollama:mistral:7b", "fragen": "mistral:7b", "status": "ollama:klein:1b",
+                                  "stories": "klein:1b"})
+        ollama = FakeOllama({"mistral:7b": "temperature 1", "klein:1b": "num_ctx 16384"})
+        with mock.patch.object(llm.defaults, "OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1"):
+            self.assertEqual(
+                cw.state_lines(cw.states(profile, ollama)),
+                [
+                    "! mistral:7b (Standard): Kontext nicht festgelegt, Ollama wählt selbst (weniger als 16384 gemessen)",
+                    "✓ klein:1b (status, stories): Kontext fest auf 16384 Tokens",
+                ],
+            )
+            self.assertEqual(cw.remote_names(profile), ["mistral:7b"])  # ohne ollama: nicht eindeutig
+            # Hinter einrichten steht ein Ollama-Name, mit oder ohne Vorsilbe.
+            self.assertEqual(cw.original_for("mistral:7b", profile), "mistral:7b")
+            self.assertEqual(cw.original_for("ollama:mistral:7b", profile), "mistral:7b")
+            self.assertEqual(cw.original_for("", profile), "mistral:7b")
+            self.assertIsNone(cw.original_for("gpt-oss:120b-cloud", profile))
+            self.assertEqual(
+                cw.profile_hint("mistral:7b", "mistral:7b-ctx16k", profile),
+                [
+                    "Damit die Agenten sie benutzen, im Profil unter [models] eintragen:",
+                    '  default = "ollama:mistral:7b-ctx16k"',
+                ],
+            )
+            self.assertEqual(cw.profile_hint("klein:1b", "klein:1b-ctx16k", profile)[1:],
+                             ['  status = "klein:1b-ctx16k"', '  stories = "klein:1b-ctx16k"'])
+
 
 if __name__ == "__main__":
     unittest.main()

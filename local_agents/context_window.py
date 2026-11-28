@@ -18,7 +18,9 @@ keinen weiteren Plattenplatz. Benutzt wird sie, sobald sie im Profil unter
 ``[models]`` steht.
 
 Modelle ausserhalb des Rechners (Anbieter, Ollama Cloud, fremder Ollama; siehe
-llm.py) laesst das Programm aus: Ihr Fenster legt der Anbieter fest.
+llm.py) laesst das Programm aus: Ihr Fenster legt der Anbieter fest. Eintraege
+wie ``ollama:mistral:7b`` loest es zum Ollama-Namen ``mistral:7b`` auf; ein
+Name hinter ``einrichten`` ist immer ein Ollama-Name.
 """
 
 import json
@@ -118,14 +120,33 @@ def users_of(profile: Profile) -> dict[str, list[str]]:
     return users
 
 
+def local_name(entry: str) -> str | None:
+    """Der Ollama-Name eines Eintrags aus [models] (ohne Vorsilbe ``ollama:``); None,
+    wenn er nicht lokal laeuft oder nicht eindeutig ist (llm.choose)."""
+    try:
+        choice = llm.choose(entry)
+    except llm.LlmError:
+        return None
+    return None if choice.remote else choice.name
+
+
+def spec_for(name: str) -> str:
+    """Wie ein Ollama-Name unter [models] stehen muss: mit ``ollama:``, wenn er sonst nicht als Ollama-Name gilt."""
+    return name if local_name(name) == name else f"ollama:{name}"
+
+
 def remote_names(profile: Profile) -> list[str]:
-    """Eintraege aus dem Profil, die nicht lokal laufen; fuer sie gibt es hier nichts zu pruefen."""
-    return [name for name in users_of(profile) if llm.is_remote(name)]
+    """Eintraege aus dem Profil, die nicht lokal laufen oder unklar sind; fuer sie gibt es hier nichts zu pruefen."""
+    return [entry for entry in users_of(profile) if local_name(entry) is None]
 
 
 def states(profile: Profile, call: Call = api) -> list[ModelState]:
     """Je lokalem Modell aus dem Profil: wer es nutzt und welches Kontextfenster es hat."""
-    users = {name: agents for name, agents in users_of(profile).items() if not llm.is_remote(name)}
+    users: dict[str, list[str]] = {}
+    for entry, agents in users_of(profile).items():
+        name = local_name(entry)
+        if name is not None:
+            users.setdefault(name, []).extend(agents)
     if not users:
         return []
     present, loaded = installed(call), loaded_contexts(call)
@@ -160,15 +181,26 @@ def state_lines(found: list[ModelState]) -> list[str]:
 
 
 def profile_hint(original: str, variant: str, profile: Profile) -> list[str]:
-    """Welche Zeilen im Profil auf die Variante zeigen muessen."""
-    keys = [agent for agent, name in sorted(profile.models.items()) if name == original and agent != "default"]
-    if (profile.models.get("default") or MODEL_NAME) == original:
+    """Welche Zeilen im Profil auf die Variante zeigen muessen; ``original`` ist der Ollama-Name."""
+    keys = [
+        agent for agent, entry in sorted(profile.models.items())
+        if agent != "default" and entry and local_name(entry) == original
+    ]
+    if local_name(profile.models.get("default") or MODEL_NAME) == original:
         keys.insert(0, "default")
     if not keys:
         return [f"Im Profil nutzt kein Agent {original}; trage die Variante dort ein, wo du sie willst."]
     return ["Damit die Agenten sie benutzen, im Profil unter [models] eintragen:"] + [
-        f'  {key} = "{variant}"' for key in keys
+        f'  {key} = "{spec_for(variant)}"' for key in keys
     ]
+
+
+def original_for(name: str, profile: Profile) -> str | None:
+    """Welches Ollama-Modell ``einrichten`` festlegt: das genannte (ein Ollama-Name, auch ohne
+    ``ollama:``) oder sonst das Standardmodell aus dem Profil; None, wenn es nicht lokal laeuft."""
+    if name:
+        return local_name("ollama:" + name.removeprefix("ollama:"))
+    return local_name(profile.models.get("default") or MODEL_NAME)
 
 
 def main(argv: list[str]) -> int:
@@ -184,14 +216,20 @@ def main(argv: list[str]) -> int:
             print("\n".join(state_lines(found)))
             skipped = remote_names(profile)
             if skipped:
-                print(f"Nicht lokal, nichts zu prüfen: {', '.join(skipped)}")
+                print(f"Nicht lokal oder nicht eindeutig, nichts zu prüfen: {', '.join(skipped)}")
             if not all(state.enough for state in found):
                 print("\nFestlegen: python -m local_agents.context_window einrichten [modell]")
             return 0
         if args[0] == "einrichten" and len(args) <= 2:
-            original = args[1] if len(args) == 2 else profile.models.get("default") or MODEL_NAME
-            if llm.is_remote(original):
-                print(f"{original} läuft nicht lokal; eine Variante mit festem Fenster gibt es nur lokal.", file=sys.stderr)
+            named = args[1] if len(args) == 2 else ""
+            original = original_for(named, profile)
+            if original is None:
+                entry = named or profile.models.get("default") or MODEL_NAME
+                print(
+                    f"{entry} läuft nicht lokal oder ist nicht eindeutig (siehe python -m local_agents.llm); "
+                    "eine Variante mit festem Fenster gibt es nur lokal.",
+                    file=sys.stderr,
+                )
                 return 1
             if original not in installed():
                 print(f"{original} ist in Ollama nicht installiert.", file=sys.stderr)
