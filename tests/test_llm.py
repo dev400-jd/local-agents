@@ -1028,7 +1028,8 @@ class TestSourceGuard(unittest.TestCase):
     """Nur die Modellschicht baut Modelle; Embeddings nur ueber den lokalen Weg."""
 
     ALLOWED = {
-        "ollama_model(": {"agent.py", "llm.py"},
+        # research.py misst bewusst lokale Ollama-Modelle (Digest aus /api/tags) und nur mit den Faellen aus dem Repo.
+        "ollama_model(": {"agent.py", "llm.py", "research.py"},
         "OllamaProvider(": {"agent.py", "llm.py"},
         "ollama_embedder(": {"search.py"},
     }

@@ -238,8 +238,12 @@ class TestGuarded(unittest.TestCase):
     def test_every_entry_point_is_guarded(self) -> None:
         """Jeder Aufruf ``python -m local_agents.<modul>`` endet bei einem bekannten Fehler mit Hinweis."""
         folder = Path(errors.__file__).parent
+        # Messwerkzeuge des Ollama-Vergleichs: eigene Fehlerbehandlung, der Worker meldet ueber stdout und Exit-Code.
+        own_handling = {"research.py", "research_report.py"}
         unguarded = []
         for path in sorted(folder.glob("*.py")):
+            if path.name in own_handling:
+                continue
             text = path.read_text(encoding="utf-8")
             _, found, block = text.partition('if __name__ == "__main__":')
             if found and "guarded(main, sys.argv)" not in block:
