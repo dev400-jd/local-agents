@@ -626,8 +626,13 @@ Was dabei zu beachten ist:
   beobachtet ihn, sobald die Freigabe da ist.
 - **Kalenderfreigabe:** Der Dienst läuft nicht im Terminal, deshalb braucht
   Python eine eigene Freigabe. macOS fragt beim ersten Start danach; zu sehen
-  unter Systemeinstellungen → Datenschutz & Sicherheit → Kalender. Fehlt sie,
-  meldet die Wache das einmal per Mitteilung.
+  unter Systemeinstellungen → Datenschutz & Sicherheit → Kalender. Kann die
+  Wache den Kalender nicht lesen, seit sie läuft (Freigabe fehlt, oder er
+  liefert keine Termine, obwohl welche bekannt sind, etwa weil das Konto
+  nach der Anmeldung noch nicht geladen ist), meldet sie das einmal je Start
+  per Mitteilung, beim Start oder beim ersten Abgleich danach. Mit `notify =
+  false` steht es nur im Protokoll. Ging der Kalender schon, heilt die
+  Wache das selbst (unten).
 - **Kalenderzugriff im Dauerbetrieb:** Vom 17. bis 27.11. hat die laufende
   Wache 106-mal „Kein Zugriff auf den Kalender" gemeldet, obwohl die Freigabe
   bestand; nach jedem Neustart ging es wieder. Die Ursache ist nicht

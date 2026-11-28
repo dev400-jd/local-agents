@@ -286,15 +286,14 @@ class TestReporter(unittest.TestCase):
             ],
         )
 
-    def test_empty_calendar_is_notified_once(self) -> None:
+    def test_empty_calendar_is_logged_and_left_to_the_service(self) -> None:
         self.events = []
         reporter = self.reporter()
+        self.assertEqual(reporter(), watch.EMPTY)
         reporter()
-        reporter()
-        self.assertEqual(len(self.notes), 1)
-        self.assertEqual(self.notes[0][0], "Kalenderwache")
-        self.assertIn("liefert keine Termine", self.notes[0][1])
+        self.assertEqual(self.notes, [])
         self.assertEqual(len(self.log), 2)
+        self.assertIn("liefert keine Termine", self.log[0])
 
     def test_lost_access_is_logged_and_left_to_the_service(self) -> None:
         def broken(start: date, end: date) -> list[Event]:
@@ -654,7 +653,7 @@ class TestService(unittest.TestCase):
         self.fake.events = []
         self.assertEqual(self.run_until(service, 4 * 3600), watch.EXIT_RESTART)
         self.assertEqual(self.time, 1800 + 600 + self.STEP)
-        self.assertEqual(self.notes[-1], ("Kalenderwache", watch.LOST_NOTICE))
+        self.assertEqual(self.notes, [("Kalenderwache", watch.LOST_NOTICE)])  # nur die eine
         self.assertTrue(any("Kalenderzugriff verloren: Der Kalender liefert keine Termine." in line for line in self.logged))
         disturbed = [line for line in self.logged if "Kalender gestört" in line]
         self.assertEqual(len(disturbed), 2)
@@ -722,6 +721,39 @@ class TestService(unittest.TestCase):
         self.fake.denied = False
         self.run_until(service, 3 * 3600)
         self.assertEqual(self.fake.opened, ["store1"])
+
+    def test_unreadable_calendar_is_notified_once_also_after_the_start(self) -> None:
+        # Beobachten geht, Lesen nicht: keine Mitteilung beim Start, eine beim ersten Abruf.
+        service = self.service()
+        service.start()
+        self.assertEqual(self.notes, [])
+        self.fake.failure = CalendarAccessError(DENIED)
+        self.assertIsNone(self.run_until(service, 24 * 3600))
+        self.assertEqual(self.notes, [("Kalenderwache", DENIED)])
+
+    def test_calendar_switched_on_later_without_access_is_notified_once(self) -> None:
+        service = self.service(dataclasses.replace(PROFILE, sync_enabled=False))
+        service.start()
+        self.fake.denied = True
+        service.load = lambda: PROFILE  # Abgleich im Profil eingeschaltet
+        self.assertIsNone(self.run_until(service, 24 * 3600))
+        self.assertEqual(self.notes, [("Kalenderwache", DENIED)])
+
+    def test_empty_calendar_from_the_start_is_notified_once(self) -> None:
+        self.fake.events = []  # etwa das Konto nach der Anmeldung noch nicht geladen
+        service = self.service()
+        service.start()
+        self.assertIsNone(self.run_until(service, 24 * 3600))
+        self.assertEqual(self.notes, [("Kalenderwache", watch.EMPTY_PROBLEM)])
+
+    def test_notify_off_keeps_calendar_problems_in_the_log(self) -> None:
+        self.fake.denied = True
+        quiet = dataclasses.replace(PROFILE, watch_notify=False)
+        service = self.service(quiet)
+        service.start()
+        self.assertIsNone(self.run_until(service, 3600))
+        self.assertEqual(self.notes, [])
+        self.assertTrue(self.logged[0].endswith(f"{DENIED} Neuer Versuch alle 30 Minuten."))
 
     def test_waking_up_syncs_calendar_at_once_and_asana_after_the_grace(self) -> None:
         service = self.service()

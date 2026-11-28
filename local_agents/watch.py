@@ -439,7 +439,7 @@ def spoken(lines: list[str]) -> str:
 
 
 class Reporter:
-    """Fuehrt den Abgleich aus und meldet das Ergebnis."""
+    """Fuehrt den Abgleich aus und meldet Aenderungen; einen gescheiterten Abgleich meldet der ``Service``."""
 
     def __init__(
         self,
@@ -458,7 +458,6 @@ class Reporter:
         self.speak = speak
         self.log = log
         self.now = now
-        self.failing = False
 
     def __call__(self) -> str | None:
         """Gleicht ab, protokolliert und meldet Aenderungen.
@@ -502,15 +501,7 @@ class Reporter:
         # Nach einem gelungenen Abruf liefert der Abgleich immer einen Plan;
         # ohne Plan hat er ein leeres Ergebnis verworfen (SyncSkipped).
         if state[-1] == UNREADABLE or plan is None:
-            # Einen verlorenen Zugriff heilt die Wache selbst (Service.calendar_lost)
-            # und meldet ihn nur dort. Sonst nur beim ersten Mal melden, nicht bei
-            # jedem weiteren Versuch.
-            if state[-1] == EMPTY:
-                if not self.failing and self.profile.watch_notify:
-                    self.notify(lines[0], "Kalenderwache")
-                self.failing = True
-            return state[-1]
-        self.failing = False
+            return state[-1]  # Mitteilung und Selbstheilung uebernimmt der Service
         if not lines:
             return READ
         if self.profile.watch_notify:
@@ -565,6 +556,7 @@ class Service:
         reporter.fetch = calendar.fetch
         self.guard = Guard(log, now)
         self.capped = False  # Neustarts aufgebraucht: ohne Kalender weiter
+        self.told = False  # "Kalender nicht lesbar" schon mitgeteilt (einmal je Prozess)
 
     def start(self) -> None:
         """Beobachtung einrichten. Ohne Freigabe oder Abgleich laeuft die Wache trotzdem, fuer Asana."""
@@ -573,8 +565,18 @@ class Service:
             self.log(f"{stamp} Der Kalenderabgleich ist im Profil abgeschaltet (sync = false unter [planning]).")
         elif not self.calendar.open():
             self.log(f"{stamp} {self.calendar.problem} Neuer Versuch alle 30 Minuten.")
-            self.notify(self.calendar.problem, "Kalenderwache")
+            self.tell(self.calendar.problem)
         self.log(f"{stamp} Kalenderwache läuft.")
+
+    def tell(self, problem: str) -> None:
+        """Kalender nicht lesbar, seit die Wache laeuft: einmal je Prozess mitteilen, wenn ``notify`` an ist.
+
+        Ging er in diesem Prozess schon, heilt die Wache das selbst und meldet
+        es erst beim Neustart (``calendar_lost``).
+        """
+        if not self.told and self.profile.watch_notify:
+            self.notify(problem, "Kalenderwache")
+        self.told = True
 
     def run_calendar(self) -> None:
         try:  # Aenderungen am Profil gelten ohne Neustart
@@ -595,13 +597,15 @@ class Service:
                 )
 
     def settle(self, state: str | None) -> None:
-        """Was der Abgleich vom Kalender bekam, als Erfolg oder Fehlschlag verbuchen."""
+        """Was der Abgleich vom Kalender bekam, als Erfolg oder Fehlschlag verbuchen und wenn noetig mitteilen."""
         if state == READ:
             self.calendar.succeeded()  # auch leer, wenn keine Termine bekannt waren
         elif state == EMPTY:
             # Leer, obwohl Termine bekannt sind: Im Dauerbetrieb kann ein gestoerter
             # Zugriff genau so aussehen, ohne dass EventKit einen Fehler meldet.
             self.calendar.failed(EMPTY_PROBLEM)
+        if state in (EMPTY, UNREADABLE) and not self.calendar.worked:
+            self.tell(self.calendar.problem)
 
     def step(self) -> int | None:
         """Eine Runde: warten, Aufwachen erkennen, Kalender, Asana. Ein Exit-Code heisst: Wache beenden."""
