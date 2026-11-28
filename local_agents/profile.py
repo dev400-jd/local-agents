@@ -76,6 +76,10 @@ class Profile:
     move_lead_days: int = 3
     # Vor dem Lesen der Aufgaben den Kalender abgleichen (sync.py).
     sync_enabled: bool = True
+    # Der Hintergrunddienst plant die Woche ohne Modell vor (triggers.py), ab
+    # Wochentag (0 = Montag), Stunde und Minute; nachgeholt bis Montag 10:00.
+    plan_auto: bool = True
+    plan_auto_at: tuple[int, int, int] = (4, 13, 0)
     # Anrede in Nachrichtenentwuerfen (message_agent.py): "du" oder "Sie".
     message_form: str = "du"
     # Kalenderwache (watch.py): Aenderungen als macOS-Mitteilung zeigen, vorlesen.
@@ -224,6 +228,25 @@ def _strings(value: object, where: str) -> tuple[str, ...]:
     return tuple(item.strip() for item in value)
 
 
+def _weekly(path: Path, value: object) -> tuple[int, int, int]:
+    """Wochentag und Uhrzeit aus "fr 13:00" als (Wochentag, Stunde, Minute), 0 = Montag.
+
+    Nicht Montag: Die Vorplanung gilt der Woche ab dem naechsten Montag, und
+    montags plant der Dienst eine ungeplante laufende Woche ohnehin.
+    """
+    day, _, clock = str(value).strip().partition(" ")
+    hour, _, minute = clock.strip().partition(":")
+    if not (day and hour.isdigit() and minute.isdigit() and int(hour) < 24 and int(minute) < 60 and len(minute) == 2):
+        raise ProfileError(f'{path}: auto_at in [planning] braucht Wochentag und Uhrzeit wie "fr 13:00".')
+    weekday = _weekday(path, day)
+    if weekday == 0:
+        raise ProfileError(
+            f"{path}: auto_at in [planning] darf nicht am Montag liegen: Montags plant der Dienst eine "
+            'ungeplante laufende Woche ohnehin. Dienstag bis Sonntag wählen, etwa "fr 13:00".'
+        )
+    return weekday, int(hour), int(minute)
+
+
 def _minutes(value: object) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ProfileError("sync_minutes unter [asana] braucht eine ganze Zahl ab 0 (0 = aus).")
@@ -312,6 +335,8 @@ def load_profile(path: Path | None = None) -> Profile:
         telegram_ask_at=tuple(f"{int(c.split(':')[0]):02d}:{c.split(':')[1]}" for c in ask_at),
         plan_skip=tuple(word.casefold() for word in planning.get("skip", [])),
         sync_enabled=bool(planning.get("sync", True)),
+        plan_auto=bool(planning.get("auto", True)),
+        plan_auto_at=_weekly(path, planning.get("auto_at", "fr 13:00")),
         asana_sync_minutes=_minutes(data.get("asana", {}).get("sync_minutes", 30)),
         asana_write_projects=_names(data.get("asana", {}).get("write_projects", [])),
         document_folders=_strings(data.get("documents", {}).get("folders", []), "folders unter [documents]"),

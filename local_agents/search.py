@@ -47,8 +47,9 @@ from pathlib import Path
 
 import numpy as np
 
-from local_agents import documents, stories
+from local_agents import documents, freshness, stories
 from local_agents.asana_mirror import Mirror, mirror_path
+from local_agents.db import connect
 from local_agents.meeting_types import BY_ID
 from local_agents.profile import Profile, ProfileError, load_profile
 from local_agents.planner_agent import MOVE
@@ -577,8 +578,7 @@ class Index:
         path = index_path() if path is None else path
         if str(path) != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(str(path))
-        self.db.row_factory = sqlite3.Row
+        self.db = connect(path)
         if self.db.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
             self.db.executescript(DROP)
             self.db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -933,8 +933,15 @@ def fts_query(question: str) -> str:
 
 
 def refresh(index: Index, profile: Profile, store: Store, notes: list[str] | None = None) -> Changes:
-    """Gleicht den Index mit den Quellen ab. ``notes`` sammelt, was beim Lesen der Dokumentordner auffiel."""
-    return index.update(collect(profile, store, index=index, notes=notes))
+    """Gleicht den Index mit den Quellen ab. ``notes`` sammelt, was beim Lesen der Dokumentordner auffiel.
+
+    Der Stand steht in der Frische (Quelle ``index``, Schreiber ``terminal``):
+    Den Index gleicht bisher nur ein Aufruf von Hand ab, nicht der Dienst.
+    """
+    with freshness.recording(store, freshness.INDEX, freshness.TERMINAL) as attempt:
+        changes = index.update(collect(profile, store, index=index, notes=notes))
+        attempt.detail = f"{changes.added} neu, {changes.changed} geändert, {changes.removed} entfernt"
+    return changes
 
 
 def prepare_meaning(index: Index, profile: Profile, notes: list[str] | None = None) -> Embedder | None:

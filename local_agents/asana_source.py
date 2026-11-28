@@ -44,11 +44,14 @@ class AsanaAccessError(RuntimeError):
 
     ``transient``: voruebergehend (Netz, Zeitueberschreitung, Stoerung bei
     Asana); ein spaeterer Versuch kann gelingen. Ein abgelehntes Token nicht.
+    ``status``: HTTP-Status der Antwort von Asana; None ohne Antwort, etwa
+    ohne Token.
     """
 
-    def __init__(self, message: str = "", transient: bool = False) -> None:
+    def __init__(self, message: str = "", transient: bool = False, status: int | None = None) -> None:
         super().__init__(message)
         self.transient = transient
+        self.status = status
 
 
 @dataclass(frozen=True)
@@ -102,7 +105,9 @@ def http_transport(
                 if exc.code == 429 and attempt < 2:
                     sleep(min(int(exc.headers.get("Retry-After", "5")), 60))
                     continue
-                raise AsanaAccessError(_explain(exc.code, path), transient=exc.code == 429 or exc.code >= 500) from exc
+                raise AsanaAccessError(
+                    _explain(exc.code, path), transient=exc.code == 429 or exc.code >= 500, status=exc.code
+                ) from exc
             except urllib.error.URLError as exc:
                 raise AsanaAccessError(f"Asana nicht erreichbar: {exc.reason}", transient=True) from exc
             except (OSError, http.client.HTTPException) as exc:

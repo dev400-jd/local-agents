@@ -3,6 +3,7 @@
 import dataclasses
 import gc
 import importlib.util
+import plistlib
 import sqlite3
 import subprocess
 import tempfile
@@ -11,12 +12,12 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from local_agents import calendar_events, watch
+from local_agents import calendar_events, freshness, triggers, watch
 from local_agents.asana_mirror import Mirror
 from local_agents.asana_source import AsanaAccessError
 from local_agents.calendar_events import CalendarAccessError, Event
 from local_agents.planner_agent import plan_events
-from local_agents.profile import Context, Profile
+from local_agents.profile import Context, Profile, ProfileError
 from local_agents.store import Store
 
 PROFILE = Profile(
@@ -255,21 +256,14 @@ class TestReporter(unittest.TestCase):
         store.close()
         self.assertEqual(self.reporter()(), watch.READ)
 
-    def test_moved_meeting_is_notified_and_logged(self) -> None:
+    def test_moved_meeting_is_notified_with_numbers_and_logged_with_the_title(self) -> None:
         self.events = [meeting(19, "14:00", "Review", uid="r")]
         self.reporter()()
-        self.assertEqual(
-            self.notes,
-            [
-                (
-                    "Kalender abgeglichen",
-                    "1 Termin verschoben, 1 Aufgabe angepasst.\n"
-                    "verschoben: Review von Di 17.11. 10:00 auf Do 19.11. 14:00",
-                )
-            ],
-        )
+        # Die Mitteilung nennt nur Zahlen (Entscheidung 4), der Titel steht nur im Protokoll.
+        self.assertEqual(self.notes, [("Kalender abgeglichen", "1 Termin verschoben, 1 Aufgabe angepasst.")])
         self.assertEqual(self.said, [])
         self.assertTrue(self.log[0].startswith("16.11. 08:00 Kalender abgeglichen: 1 Termin verschoben"))
+        self.assertIn("verschoben: Review von Di 17.11. 10:00 auf Do 19.11. 14:00", self.log[1])
         store = Store(self.path)
         self.addCleanup(store.close)
         self.assertEqual(store.tasks()[0].title, "Vorbereitung: Review (Do 19.11. 14:00)")
@@ -278,13 +272,8 @@ class TestReporter(unittest.TestCase):
         self.events = [meeting(19, "14:00", "Review", uid="r")]
         self.reporter(dataclasses.replace(PROFILE, watch_speak=True, watch_notify=False))()
         self.assertEqual(self.notes, [])
-        self.assertEqual(
-            self.said,
-            [
-                "Dein Kalender hat sich geändert: 1 Termin verschoben, 1 Aufgabe angepasst. "
-                "Verschoben: Review von Di 17.11. 10:00 auf Do 19.11. 14:00."
-            ],
-        )
+        self.assertEqual(self.said, ["Dein Kalender hat sich geändert: 1 Termin verschoben, 1 Aufgabe angepasst."])
+        self.assertNotIn("Review", " ".join(self.said))
 
     def test_empty_calendar_is_logged_and_left_to_the_service(self) -> None:
         self.events = []
@@ -415,6 +404,29 @@ class TestAsanaSync(unittest.TestCase):
         self.assertTrue(self.at(300))
         self.assertEqual(len(self.logged), 1)
 
+    def test_every_attempt_is_recorded_as_the_service(self) -> None:
+        store = Store(":memory:")
+        self.addCleanup(store.close)
+        self.asana.open_store = lambda: store
+        store.close = lambda: None  # dieselbe Verbindung fuer alle Eintraege
+
+        def row() -> freshness.State:
+            return freshness.find(freshness.read_all(store), freshness.ASANA, freshness.SERVICE)
+
+        self.at(0)
+        self.assertEqual((row().ok, row().detail), (True, "Voller Abgleich: 1 neu, 0 geändert, 0 unverändert, 0 entfernt."))
+        self.fail = ConnectionResetError(54, "Connection reset by peer")
+        self.at(1800)
+        self.assertEqual((row().error_kind, row().failures), ("offline", 1))
+        self.fail = AsanaAccessError("Asana lehnt das Token ab (abgelaufen oder falsch). (HTTP 401 bei /users/me)")
+        self.at(2100)
+        self.assertEqual((row().error_kind, row().failures), ("zugang", 2))
+        self.assertIsNotNone(row().last_ok)
+
+    def test_without_a_store_nothing_is_recorded(self) -> None:
+        self.assertIsNone(self.asana.open_store)  # Tests schreiben nie in die echte Datenbank
+        self.assertTrue(self.at(0))
+
 
 DENIED = "Kein Zugriff auf den Kalender. Die Freigabe ist verweigert."
 
@@ -534,20 +546,36 @@ class TestCalendar(unittest.TestCase):
 
 
 class TestRestartMemory(unittest.TestCase):
-    def test_round_trip_and_unreadable_file(self) -> None:
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        path = Path(folder.name) / "daten" / "wache-neustarts.json"
-        self.assertEqual(watch.read_restarts(path), [])
+    def test_round_trip_in_the_triggers_table_and_unreadable_database(self) -> None:
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        opener = lambda: Store(folder / "agents.db")  # noqa: E731
+        self.assertEqual(watch.read_restarts(opener), [])
         moment = datetime(2026, 11, 16, 8, 0, tzinfo=timezone.utc)
-        watch.write_restarts(path, [moment])
-        self.assertEqual(watch.read_restarts(path), [moment])
-        path.write_text("{kaputt")
-        self.assertEqual(watch.read_restarts(path), [])
+        watch.note_restart(opener, moment)
+        watch.note_restart(opener, moment + timedelta(hours=1))
+        self.assertEqual(watch.read_restarts(opener), [moment, moment + timedelta(hours=1)])
+        store = opener()
+        self.addCleanup(store.close)
+        self.assertEqual([entry.name for entry in triggers.fired(store, "neustart")], ["neustart", "neustart"])
 
-    def test_lives_next_to_the_database(self) -> None:
-        with mock.patch.dict("os.environ", {"LOCAL_AGENTS_DB": "/tmp/x/agents.db"}):
-            self.assertEqual(watch.restarts_path(), Path("/tmp/x/wache-neustarts.json"))
+        def broken() -> Store:
+            raise sqlite3.OperationalError("unable to open database file")
+
+        self.assertEqual(watch.read_restarts(broken), [])
+        watch.note_restart(broken, moment)  # ohne Gedaechtnis, aber ohne Absturz
+
+
+class KeptOpen:
+    """Eine offene Datenbank, die ``close`` nicht schliesst."""
+
+    def __init__(self, store: Store) -> None:
+        self.store = store
+
+    def __getattr__(self, name: str):
+        return getattr(self.store, name)
+
+    def close(self) -> None:
+        pass
 
 
 class TestService(unittest.TestCase):
@@ -569,10 +597,16 @@ class TestService(unittest.TestCase):
         self.notes: list[tuple[str, str]] = []
         self.logged: list[str] = []
         self.asana_calls = 0
-        self.restarts = self.folder / "wache-neustarts.json"
+        # Herzschlag, Frische und Neustarts ueber eine offene Verbindung: Ein Tag in Runden
+        # zu 30 Sekunden oeffnete sonst die Datenbank 1440-mal.
+        self.shared = Store(self.folder / "agents.db")
+        self.addCleanup(self.shared.close)
 
     def now(self) -> datetime:
         return datetime(2026, 11, 16, 8, 0, tzinfo=timezone.utc) + timedelta(seconds=self.time)
+
+    def kept_open(self) -> "KeptOpen":
+        return KeptOpen(self.shared)
 
     def transport(self, path: str, params: dict) -> dict:
         self.asana_calls += 1
@@ -580,14 +614,16 @@ class TestService(unittest.TestCase):
             return {"data": {"gid": "111", "workspaces": [{"gid": "ws"}]}}
         return {"data": []}
 
-    def service(self, profile: Profile = PROFILE, as_service: bool = True) -> watch.Service:
+    def service(
+        self, profile: Profile = PROFILE, as_service: bool = True, status: int = calendar_events.FULL_ACCESS
+    ) -> watch.Service:
         clock = lambda: self.time  # noqa: E731
         calendar = watch.Calendar(
             watch=self.fake.watch,
             unwatch=self.fake.closed.append,
             read=self.fake.read,
             clock=clock,
-            status=lambda: calendar_events.FULL_ACCESS,  # nie das echte EventKit
+            status=lambda: status,  # nie das echte EventKit
         )
         reporter = watch.Reporter(
             profile,
@@ -618,9 +654,27 @@ class TestService(unittest.TestCase):
             now=self.now,
             wait=self.advance,
             load=lambda: profile,
-            restarts=self.restarts,
+            open_store=self.kept_open,
             as_service=as_service,
+            pid=4711,
         )
+
+    def open_store(self) -> Store:
+        return Store(self.folder / "agents.db")
+
+    def restarts(self) -> list[datetime]:
+        return watch.read_restarts(self.open_store)
+
+    def remember_restarts(self, *moments: datetime) -> None:
+        for moment in moments:
+            watch.note_restart(self.open_store, moment)
+
+    def rows(self) -> list[freshness.State]:
+        store = self.open_store()
+        try:
+            return freshness.read_all(store)
+        finally:
+            store.close()
 
     def advance(self, seconds: float) -> None:
         self.time += self.STEP
@@ -641,7 +695,7 @@ class TestService(unittest.TestCase):
         self.assertEqual(self.run_until(service, 4 * 3600), watch.EXIT_RESTART)
         self.assertEqual(self.time, 1800 + 600 + self.STEP)
         self.assertEqual(self.notes, [("Kalenderwache", watch.LOST_NOTICE)])
-        self.assertEqual(watch.read_restarts(self.restarts), [self.now()])
+        self.assertEqual(self.restarts(), [self.now()])
         self.assertTrue(any("Kalenderzugriff verloren: " + DENIED in line for line in self.logged))
         self.assertEqual(self.fake.watches, 1 + 3)  # je Fehlschlag ein neuer Store
 
@@ -683,17 +737,17 @@ class TestService(unittest.TestCase):
         self.assertEqual(service.calendar.failures, [])
 
     def test_further_restarts_in_the_window_are_silent(self) -> None:
-        watch.write_restarts(self.restarts, [self.now() - timedelta(hours=1)])
+        self.remember_restarts(self.now() - timedelta(hours=1))
         service = self.service()
         service.start()
         self.run_until(service, 60)
         self.fake.denied = True
         self.assertEqual(self.run_until(service, 4 * 3600), watch.EXIT_RESTART)
         self.assertEqual(self.notes, [])
-        self.assertEqual(len(watch.read_restarts(self.restarts)), 2)
+        self.assertEqual(len(self.restarts()), 2)
 
     def test_after_three_restarts_the_watch_runs_on_without_calendar(self) -> None:
-        watch.write_restarts(self.restarts, [self.now() - timedelta(hours=hours) for hours in (1, 2, 3)])
+        self.remember_restarts(*(self.now() - timedelta(hours=hours) for hours in (3, 2, 1)))
         service = self.service()
         service.start()
         self.run_until(service, 60)
@@ -719,7 +773,7 @@ class TestService(unittest.TestCase):
         lost = [line for line in self.logged if "Kalenderzugriff verloren" in line]
         self.assertEqual(len(lost), 1)
         self.assertIn("Neu starten hilft: im Terminal Strg+C und neu aufrufen", lost[0])
-        self.assertFalse(self.restarts.exists())  # verbraucht keine Neustarts des Dienstes
+        self.assertEqual(self.restarts(), [])  # verbraucht keine Neustarts des Dienstes
         self.assertEqual(self.notes, [])
         self.assertGreater(self.asana_calls, calls)
 
@@ -793,6 +847,89 @@ class TestService(unittest.TestCase):
         self.assertEqual((self.fake.reads, self.fake.opened), (0, []))
         self.assertGreater(self.asana_calls, 0)
         self.assertIn("sync = false", self.logged[0])
+
+    def test_heartbeat_every_minute_and_freshness_of_both_sources(self) -> None:
+        service = self.service()
+        service.start()
+        self.run_until(service, 30)
+        beat = freshness.find(self.rows(), freshness.HEARTBEAT, freshness.SERVICE)
+        self.assertEqual((beat.detail, beat.last_ok), ("PID 4711", self.now()))
+        self.run_until(service, 60)  # 30 Sekunden spaeter: noch kein neuer Herzschlag
+        self.assertEqual(freshness.find(self.rows(), freshness.HEARTBEAT, freshness.SERVICE).last_ok, beat.last_ok)
+        self.run_until(service, 90)  # eine Minute nach dem ersten
+        self.assertEqual(freshness.find(self.rows(), freshness.HEARTBEAT, freshness.SERVICE).last_ok, self.now())
+        calendar = freshness.find(self.rows(), freshness.CALENDAR, freshness.SERVICE)
+        asana = freshness.find(self.rows(), freshness.ASANA, freshness.SERVICE)
+        self.assertEqual((calendar.ok, calendar.detail), (True, "keine Änderungen"))
+        self.assertTrue(asana.ok)
+        self.assertIsNone(freshness.find(self.rows(), freshness.CALENDAR, freshness.TERMINAL))
+
+    def test_heartbeat_goes_on_during_a_long_asana_sync(self) -> None:
+        # Jede Anfrage an Asana dauert 100 Sekunden; ohne Herzschlag dazwischen hielte watch status den Dienst fuer tot.
+        transport = self.transport
+
+        def slow(path: str, params: dict) -> dict:
+            self.time += 100
+            return transport(path, params)
+
+        self.transport = slow
+        service = self.service()
+        service.start()
+        service.step()
+        calls = self.asana_calls
+        self.assertGreaterEqual(calls, 3)
+        beat = freshness.find(self.rows(), freshness.HEARTBEAT, freshness.SERVICE)
+        # Der letzte Herzschlag kam vor der letzten Anfrage, nicht beim Start der Runde.
+        self.assertEqual(beat.last_ok, self.now() - timedelta(seconds=100))
+
+    def test_heartbeat_in_the_foreground_says_so(self) -> None:
+        service = self.service(as_service=False)
+        service.start()
+        self.run_until(service, 30)
+        beat = freshness.find(self.rows(), freshness.HEARTBEAT, freshness.SERVICE)
+        self.assertEqual(beat.detail, "PID 4711, im Vordergrund")
+
+    def test_missing_access_and_switched_off_calendar_are_recorded(self) -> None:
+        self.fake.denied = True
+        service = self.service()
+        service.start()
+        self.run_until(service, 30)
+        self.assertEqual(freshness.find(self.rows(), freshness.CALENDAR, freshness.SERVICE).error_kind, "zugang")
+        self.time = 0.0
+        service = self.service(dataclasses.replace(PROFILE, sync_enabled=False))
+        service.start()
+        self.run_until(service, 30)
+        self.assertEqual(freshness.find(self.rows(), freshness.CALENDAR, freshness.SERVICE).error_kind, "aus")
+
+    def test_missing_access_shows_even_when_nothing_is_planned(self) -> None:
+        # Frisch eingerichtet, nichts geplant: Der Abgleich fragt den Kalender nicht, die Freigabe schon.
+        with self.shared.db:
+            self.shared.db.execute("DELETE FROM tasks")
+            self.shared.db.execute("DELETE FROM events")
+            self.shared.db.execute("DELETE FROM planned_days")
+        service = self.service(dataclasses.replace(PROFILE, plan_auto=False), status=calendar_events.DENIED)
+        service.start()
+        self.run_until(service, 30)
+        calendar = freshness.find(self.rows(), freshness.CALENDAR, freshness.SERVICE)
+        self.assertEqual((calendar.error_kind, self.fake.reads), ("zugang", 0))
+        service = self.service(dataclasses.replace(PROFILE, plan_auto=False))
+        service.start()
+        self.run_until(service, 60)
+        calendar = freshness.find(self.rows(), freshness.CALENDAR, freshness.SERVICE)
+        self.assertEqual((calendar.ok, calendar.detail, self.fake.reads), (True, "nicht gelesen, noch nichts geplant", 0))
+
+    def test_pre_plans_next_week_on_friday_in_the_main_loop(self) -> None:
+        self.fake.events = [meeting(17, "10:00", "Review", uid="r"), meeting(24, "10:00", "Planung Kunde", uid="p")]
+        service = self.service()
+        service.planner.now = lambda: datetime(2026, 11, 20, 13, 5) + timedelta(seconds=self.time)
+        service.start()
+        self.assertIsNone(self.run_until(service, 3600))
+        plans = [(title, text) for title, text in self.notes if title == "Wochenplan"]
+        self.assertEqual(len(plans), 1)
+        self.assertTrue(plans[0][1].startswith("Wochenplan liegt bereit: 1 Aufgabe für 23.11.–29.11. · absegnen"))
+        self.assertNotIn("Planung Kunde", plans[0][1])
+        self.assertEqual(freshness.find(self.rows(), freshness.PLAN, freshness.SERVICE).detail, "1 Aufgabe für 23.11.–29.11.")
+        self.assertIn(date(2026, 11, 24), self.shared.planned_days(date(2026, 11, 23)))
 
     def test_unexpected_error_in_the_calendar_does_not_stop_asana(self) -> None:
         service = self.service()
@@ -902,6 +1039,141 @@ class TestLaunchAgent(unittest.TestCase):
 
     def test_no_environment_block_without_overrides(self) -> None:
         self.assertNotIn("EnvironmentVariables", watch.agent_plist("python", Path("/pfad"), {}))
+
+
+class TestStatus(unittest.TestCase):
+    """``watch status`` mit nachgebautem launchctl, eigener Dienstbeschreibung und Datenbank."""
+
+    NOW = datetime(2026, 11, 25, 10, 0, tzinfo=timezone.utc)
+
+    def setUp(self) -> None:
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.plist = self.folder / "local-agents.watch.plist"
+        self.log = self.folder / "watch.log"
+        self.expected = watch.agent_plist("/pfad/.venv/bin/python", Path("/pfad"), {})
+        self.plist.write_bytes(plistlib.dumps(self.expected))
+        self.log.write_text("\n".join(f"Zeile {number}" for number in range(1, 10)))
+        self.loaded, self.running = True, True
+        self.printed: list[str] = []
+        self.calls: list[tuple[str, ...]] = []
+
+    def open_store(self) -> Store:
+        return Store(self.folder / "agents.db")
+
+    def launchctl(self, *args: str) -> subprocess.CompletedProcess:
+        self.calls.append(args)
+        if not self.loaded:
+            return subprocess.CompletedProcess(args, 113, "", "Could not find service")
+        state = "running" if self.running else "not running"
+        output = (
+            f"gui/501/local-agents.watch = {{\n\tstate = {state}\n\tpid = 4711\n\tlast exit code = 0\n"
+            "\tendpoints = {\n\t\tstate = active\n\t}\n}"
+        )
+        return subprocess.CompletedProcess(args, 0, output, "")
+
+    def record(self, *entries) -> None:
+        store = self.open_store()
+        try:
+            for entry in entries:
+                entry(store)
+        finally:
+            store.close()
+
+    def healthy(self) -> None:
+        self.record(
+            lambda store: freshness.record_ok(store, freshness.HEARTBEAT, freshness.SERVICE, self.NOW - timedelta(seconds=20), "PID 4711"),
+            lambda store: freshness.record_ok(store, freshness.CALENDAR, freshness.SERVICE, self.NOW - timedelta(minutes=8), "keine Änderungen"),
+            lambda store: freshness.record_ok(store, freshness.ASANA, freshness.SERVICE, self.NOW - timedelta(minutes=14)),
+        )
+
+    def status(self, profile: Profile = PROFILE) -> int:
+        return watch.status(
+            launchctl=self.launchctl,
+            target=lambda: "gui/501",
+            plist_path=self.plist,
+            expected=lambda: self.expected,
+            log_path=self.log,
+            open_store=self.open_store,
+            load=lambda: profile,
+            now=lambda: self.NOW,
+            out=self.printed.append,
+        )
+
+    def text(self) -> str:
+        return "\n".join(self.printed)
+
+    def test_all_well_is_exit_zero(self) -> None:
+        self.healthy()
+        self.assertEqual(self.status(), 0)
+        lines = self.text().splitlines()
+        self.assertEqual(lines[0], "Hintergrunddienst: läuft unter launchd, PID 4711.")
+        self.assertIn("Dienstbeschreibung: aktuell.", lines)
+        self.assertIn("Neustarts wegen Kalenderzugriff in den letzten 6 Std: keine (höchstens 3).", lines)
+        self.assertIn("Lebenszeichen: vor <1 Min, PID 4711.", lines)
+        self.assertIn("Kalender (Dienst): ok, Stand vor 8 Min – keine Änderungen", lines)
+        self.assertNotIn("Zu tun", self.text())
+        self.assertTrue(self.text().endswith("Zeile 5\n  Zeile 6\n  Zeile 7\n  Zeile 8\n  Zeile 9"))
+        self.assertEqual(self.calls, [("print", "gui/501/local-agents.watch")])
+
+    def test_changed_service_description_asks_to_set_it_up_again(self) -> None:
+        self.healthy()
+        self.plist.write_bytes(plistlib.dumps({**self.expected, "ProgramArguments": ["python", "-m", "local_agents.watch"]}))
+        self.assertEqual(self.status(), 1)
+        self.assertIn("Dienstbeschreibung: weicht vom aktuellen Stand ab (ProgramArguments).", self.printed[0])
+        self.assertIn("Zu tun: Dienst neu einrichten: python -m local_agents.watch einrichten", self.printed[0])
+
+    def test_not_set_up_or_no_heartbeat_is_exit_two(self) -> None:
+        self.plist.unlink()
+        self.loaded = False
+        self.assertEqual(self.status(), 2)
+        self.assertIn("Hintergrunddienst: nicht eingerichtet.", self.printed[-1])
+        self.assertIn("Zu tun: Dienst einrichten: python -m local_agents.watch einrichten", self.printed[-1])
+        self.plist.write_bytes(plistlib.dumps(self.expected))
+        self.loaded = True
+        self.record(lambda store: freshness.record_ok(store, freshness.HEARTBEAT, freshness.SERVICE, self.NOW - timedelta(minutes=10), "PID 4711"))
+        self.assertEqual(self.status(), 2)
+        self.assertIn("Lebenszeichen: keins seit 10 Min (zuletzt PID 4711).", self.printed[-1])
+        self.assertIn("Kein Lebenszeichen, obwohl launchd den Dienst kennt", self.printed[-1])
+
+    def test_calendar_is_judged_by_the_service_only(self) -> None:
+        self.healthy()
+        self.record(
+            lambda store: freshness.record_ok(store, freshness.INDEX, freshness.TERMINAL, self.NOW - timedelta(days=9)),
+            lambda store: freshness.record_error(store, freshness.CALENDAR, freshness.TERMINAL, CalendarAccessError("Kein Zugriff."), now=self.NOW),
+        )
+        self.assertEqual(self.status(), 0)  # Index und Terminal nur zur Information
+        self.record(lambda store: freshness.record_error(store, freshness.CALENDAR, freshness.SERVICE, CalendarAccessError("Kein Zugriff."), now=self.NOW))
+        self.assertEqual(self.status(), 1)
+        self.assertIn("Zu tun: Kalender: Kalenderfreigabe für Python prüfen", self.printed[-1])
+
+    def test_restarts_of_the_last_hours_are_counted(self) -> None:
+        self.healthy()
+        for hours in (1, 2, 8):
+            watch.note_restart(self.open_store, self.NOW - timedelta(hours=hours))
+        self.assertEqual(self.status(), 0)
+        self.assertIn("Neustarts wegen Kalenderzugriff in den letzten 6 Std: 2 (höchstens 3).", self.printed[0])
+
+    def test_unreadable_profile_is_named(self) -> None:
+        self.healthy()
+
+        def broken() -> Profile:
+            raise ProfileError("profile.toml: kaputt")
+
+        watch.status(
+            launchctl=self.launchctl, target=lambda: "gui/501", plist_path=self.plist, expected=lambda: self.expected,
+            log_path=self.log, open_store=self.open_store, load=broken, now=lambda: self.NOW, out=self.printed.append,
+        )
+        self.assertIn(
+            "Profil nicht lesbar, Asana mit 30 Minuten und die Vorplanung als eingeschaltet bewertet: profile.toml: kaputt",
+            self.printed[0],
+        )
+
+    def test_switched_off_pre_planning_is_not_judged(self) -> None:
+        self.healthy()
+        self.record(lambda store: freshness.record_error(store, freshness.PLAN, freshness.SERVICE, CalendarAccessError("Kein Zugriff."), now=self.NOW))
+        self.assertEqual(self.status(), 1)
+        self.assertIn("Zu tun: Vorplanung: Kalenderfreigabe für Python prüfen", self.printed[-1])
+        self.assertEqual(self.status(dataclasses.replace(PROFILE, plan_auto=False)), 0)
 
 
 if __name__ == "__main__":

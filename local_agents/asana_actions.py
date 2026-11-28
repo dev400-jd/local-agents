@@ -66,6 +66,7 @@ from local_agents.asana_describe import Drafter, NoDescription
 from local_agents.asana_source import API_URL, AsanaAccessError, Transport, _explain, asana_token, http_transport
 from local_agents.asana_tasks import _day, _one_day
 from local_agents.asana_tasks import _words as _all_words
+from local_agents.db import connect
 from local_agents.errors import guarded
 from local_agents.profile import Profile, ProfileError, load_profile
 from local_agents.store import db_path
@@ -803,8 +804,7 @@ class Journal:
     """Was der Agent in Asana geaendert hat, in der Agenten-Datenbank. ``path`` darf ":memory:" sein."""
 
     def __init__(self, path: str | None = None) -> None:
-        self.db = sqlite3.connect(str(path or db_path()))
-        self.db.row_factory = sqlite3.Row
+        self.db = connect(path or db_path())
         self.db.execute(
             "CREATE TABLE IF NOT EXISTS asana_journal ("
             "id INTEGER PRIMARY KEY, at TEXT NOT NULL, project TEXT NOT NULL, project_gid TEXT NOT NULL, "

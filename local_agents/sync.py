@@ -15,6 +15,12 @@ Was er tut, fuer Termine ab heute:
   verworfen, denn Vorbereitung oder Nachricht kaemen zu spaet.
 - neue Termine an schon geplanten Tagen: Sie bekommen Aufgaben wie beim Planen.
   Ungeplante Wochen bleiben dem Planungs-Agenten ueberlassen.
+
+Jeder Abgleich ueber ``refresh`` oder von Hand traegt seinen Stand in die
+Tabelle ``freshness`` ein (``freshness.py``), auch ohne Aenderung: als
+``dienst``, wenn der Hintergrunddienst ihn ausloest, sonst als ``terminal``.
+Ist noch nichts geplant, fragt der Abgleich den Kalender gar nicht; das steht
+dann so da („nicht gelesen“), und der Dienst prueft wenigstens die Freigabe.
 """
 
 import sys
@@ -22,6 +28,7 @@ from dataclasses import replace
 from collections.abc import Callable
 from datetime import date, datetime, timedelta
 
+from local_agents import freshness
 from local_agents.calendar_events import CalendarAccessError, Event, fetch_events
 from local_agents.holidays import WEEKDAYS
 from local_agents.planner_agent import Plan, plan_events
@@ -32,6 +39,10 @@ AGENT_NAME = "abgleich"
 # So weit hinter dem letzten bekannten Termin sucht der Abgleich nach
 # Terminen, die dorthin verschoben wurden.
 LOOKAHEAD = timedelta(days=28)
+
+
+OFF_TEXT = "Kalenderabgleich im Profil abgeschaltet (sync = false unter [planning])."
+NOT_READ = "nicht gelesen, noch nichts geplant"
 
 
 class SyncSkipped(RuntimeError):
@@ -93,21 +104,53 @@ def sync_lines(plan: Plan | None) -> list[str]:
     return lines
 
 
+def recorded_sync(
+    store: Store,
+    profile: Profile,
+    now: datetime,
+    fetch: Callable[[date, date], list[Event]] = fetch_events,
+    producer: str = freshness.TERMINAL,
+    check: Callable[[], None] | None = None,
+) -> Plan | None:
+    """``sync`` mit Eintrag in die Frische (Quelle ``kalender``, Schreiber ``producer``).
+
+    Ok auch ohne Aenderung, ``zugang`` ohne Kalenderfreigabe, ``fehler`` bei
+    leerem Kalender; die Ausnahme geht danach weiter. Musste der Abgleich den
+    Kalender nicht fragen (nichts geplant), heisst der Eintrag „nicht gelesen“,
+    und ``check`` prueft die Freigabe ohne zu lesen (``CalendarAccessError``,
+    wenn sie fehlt). So verdeckt ein leerer Plan keine fehlende Freigabe.
+    """
+    with freshness.recording(store, freshness.CALENDAR, producer, now=lambda: now) as attempt:
+        plan = sync(store, profile, now, fetch)
+        if plan is None and check is not None:
+            check()
+        lines = sync_lines(plan)
+        attempt.detail = lines[0].removeprefix("Kalender abgeglichen: ") if lines else (
+            "keine Änderungen" if plan is not None else NOT_READ
+        )
+    return plan
+
+
 def refresh(
     store: Store,
     profile: Profile,
     now: datetime,
     fetch: Callable[[date, date], list[Event]] = fetch_events,
     out: Callable[[str], None] = print,
+    producer: str = freshness.TERMINAL,
+    check: Callable[[], None] | None = None,
 ) -> Plan | None:
     """Abgleich vor dem Lesen: meldet Aenderungen und scheitert nie.
 
-    Ist der Kalender nicht lesbar, arbeiten die Agenten mit dem gespeicherten Stand.
+    Ist der Kalender nicht lesbar, arbeiten die Agenten mit dem gespeicherten
+    Stand. Das Ergebnis steht immer in der Frische (``recorded_sync``), mit
+    ``sync = false`` als ``aus``.
     """
     if not profile.sync_enabled:
+        freshness.record_error(store, freshness.CALENDAR, producer, OFF_TEXT, freshness.OFF, now)
         return None
     try:
-        plan = sync(store, profile, now, fetch)
+        plan = recorded_sync(store, profile, now, fetch, producer, check)
     except (CalendarAccessError, SyncSkipped) as exc:
         out(f"Kalender nicht abgeglichen, Aufgaben auf dem gespeicherten Stand: {exc}")
         return None
@@ -128,11 +171,14 @@ def main(argv: list[str]) -> int:
     except ProfileError as exc:
         print(exc, file=sys.stderr)
         return 1
+    store = Store()
     try:
-        plan = sync(Store(), profile, datetime.now())
+        plan = recorded_sync(store, profile, datetime.now(), fetch_events)
     except (CalendarAccessError, SyncSkipped) as exc:
         print(exc, file=sys.stderr)
         return 1
+    finally:
+        store.close()
     if plan is None:
         print("Noch nichts geplant, also nichts abzugleichen.")
     else:

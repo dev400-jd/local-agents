@@ -105,6 +105,24 @@ class TestStore(unittest.TestCase):
             self.addCleanup(store.close)
             self.assertEqual(store.events(date(2026, 11, 16), date(2026, 11, 16))[0].organizer, "")
 
+    def test_old_database_gets_the_new_tables_in_wal(self) -> None:
+        import sqlite3
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "alt.db"
+            old = sqlite3.connect(path)
+            old.execute("CREATE TABLE runs (id INTEGER PRIMARY KEY, agent TEXT NOT NULL, started_at TEXT NOT NULL)")
+            old.commit()
+            old.close()
+            store = Store(path)
+            try:
+                tables = {row[0] for row in store.db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+                mode = store.db.execute("PRAGMA journal_mode").fetchone()[0]
+            finally:
+                store.close()
+        self.assertLessEqual({"freshness", "triggers", "tasks"}, tables)
+        self.assertEqual(mode, "wal")
+
     def test_runs_are_logged(self) -> None:
         run_id = self.store.start_run("planner")
         self.store.finish_run(run_id, "ok", "2 neu")

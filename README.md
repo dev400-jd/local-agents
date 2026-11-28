@@ -24,9 +24,12 @@ Was die Messung der Agenten ergeben hat, steht in
 | Asana-Quelle | `local_agents/asana_source.py` | liest Erwähnungen über die Asana-API |
 | Planungs-Agent | `local_agents/planner_agent.py` | leitet aus Terminen Aufgaben mit Fertig-bis-Datum ab |
 | Agenten-Datenbank | `local_agents/store.py` | SQLite-Datei mit Terminen, Aufgaben und Läufen |
+| SQLite-Verbindung | `local_agents/db.py` | öffnet alle Datenbanken im WAL-Modus, damit Dienst und Terminal gleichzeitig zugreifen |
+| Frische | `local_agents/freshness.py` | wann Kalender, Asana, Index und Vorplanung zuletzt abgeglichen wurden, von wem, mit welchem Ergebnis |
 | Aufgaben-Befehl | `local_agents/tasks.py` | Aufgaben ansehen und abhaken |
 | Kalenderabgleich | `local_agents/sync.py` | bringt die Datenbank vor jedem Lesen auf den Stand des Kalenders |
-| Kalenderwache | `local_agents/watch.py` | Hintergrunddienst: gleicht ab, sobald sich der Kalender ändert |
+| Hintergrunddienst (Kalenderwache) | `local_agents/watch.py` | hält Kalender und Asana-Spiegel ohne Modell aktuell, plant die Woche vor, meldet seinen Stand (`watch status`) |
+| Auslöser | `local_agents/triggers.py` | Vorplanung der Woche im Dienst, je Kalenderwoche einmal; Neustarts der Wache |
 | Messung | `local_agents/evals.py` | lässt Agenten gegen feste Fälle mit bekannter richtiger Antwort laufen |
 | Messung je Agent | `local_agents/eval_suites.py` | Eingaben, Ausführung und Prüfer je Agent |
 | Fälle festhalten | `local_agents/eval_capture.py` | legt echte Fälle aus dem Alltag für die Messung ab |
@@ -631,21 +634,42 @@ nicht geladen), bleibt die Datenbank unverändert und eine Zeile weist darauf
 hin. Von Hand: `.venv/bin/python -m local_agents.sync`. Abschalten: `sync =
 false` unter `[planning]` im Profil; dann gleicht nur der Planungs-Agent ab.
 
-### Kalenderwache: Abgleich im Hintergrund
+Jeder Abgleich vor dem Lesen und jeder von Hand trägt seinen Stand in die
+Tabelle `freshness` ein, auch wenn sich nichts geändert hat: ok, `zugang`
+(keine Kalenderfreigabe), `fehler` (leerer Kalender) oder `aus` (`sync =
+false`). Schreiber ist `terminal`, beim Hintergrunddienst `dienst`
+([Frische je Quelle](#frische-je-quelle)).
 
-Die Kalenderwache (`watch.py`) gleicht ab, sobald sich der Kalender ändert,
-ohne dass du etwas aufrufst. macOS meldet jede Änderung
-(`EKEventStoreChangedNotification`); die Wache wartet fünf Sekunden Ruhe ab und
-startet dann denselben Abgleich. Zusätzlich gleicht sie beim Start und alle 30
-Minuten ab, falls eine Meldung verloren ging, und sofort nach dem Aufwachen
-aus dem Ruhezustand. Ein Modell braucht sie nicht.
+### Hintergrunddienst (Kalenderwache)
+
+Der Hintergrunddienst (`watch.py`, früher nur „Kalenderwache") hält deine
+Daten aktuell, ohne dass du etwas aufrufst, und ganz ohne Sprachmodell. Er
+schickt nichts an ein Modell, schreibt nichts nach Asana, verschickt keine
+Nachrichten und ändert keinen Kalender; er bereitet nur lokal vor.
+
+| Quelle | Takt | Was er tut |
+|---|---|---|
+| Kalender | sobald macOS eine Änderung meldet (nach fünf Sekunden Ruhe), beim Start, alle 30 Minuten und sofort nach dem Aufwachen | Kalenderabgleich wie im Terminal ([oben](#kalenderabgleich)) |
+| Asana-Spiegel | alle `sync_minutes` (Standard 30), nach einem Netzfehler früher, nach dem Aufwachen 45 Sekunden später | [Asana-Spiegel](#asana-spiegel) abgleichen, nur lesend |
+| Vorplanung | freitags ab 13:00, nachgeholt bis Montag 10:00; montags bis donnerstags, wenn die laufende Woche ungeplant ist | plant die Woche ohne Modell vor ([unten](#vorplanung-der-woche)) |
+| Herzschlag | jede Minute, auch zwischen den Anfragen eines langen Asana-Abgleichs | Lebenszeichen mit PID in der [Frische](#frische-je-quelle) |
+
+Jeder Versuch steht mit Ergebnis in der Tabelle `freshness`
+([Frische je Quelle](#frische-je-quelle)); `watch status` liest sie
+([Stand prüfen](#stand-prüfen-watch-status)).
 
 ```bash
 .venv/bin/python -m local_agents.watch einrichten   # als Hintergrunddienst einrichten und starten
-.venv/bin/python -m local_agents.watch status       # läuft er? letzte Zeilen des Protokolls
+.venv/bin/python -m local_agents.watch status       # Stand je Quelle, launchd, Protokoll; Exit 0, 1 oder 2
 .venv/bin/python -m local_agents.watch entfernen    # stoppen und entfernen
 .venv/bin/python -m local_agents.watch              # im Vordergrund, zum Ausprobieren
 ```
+
+**Einmal einrichten, auch nach diesem Update:** `.venv/bin/python -m
+local_agents.watch einrichten`. Der laufende Dienst lädt neuen Code erst nach
+einem Neustart; ohne `einrichten` fehlen ihm Herzschlag, Frische und
+Vorplanung, und `watch status` meldet Exit 2 („kein Lebenszeichen") oder
+„Dienst neu einrichten".
 
 `einrichten` legt einen LaunchAgent an
 (`~/Library/LaunchAgents/local-agents.watch.plist`). Er startet mit der
@@ -654,20 +678,22 @@ Anmeldung und wird nach einem Absturz neu gestartet. launchd ruft dazu
 Wache zum Neustart, wenn der Kalenderzugriff verloren geht (unten). Das
 Protokoll steht in `~/Library/Logs/local-agents/watch.log`.
 
-Hat sich etwas geändert, zeigt die Wache eine macOS-Mitteilung mit denselben
-Zeilen wie der Abgleich im Terminal. Einstellungen im Profil, sie gelten ohne
-Neustart:
+Hat sich etwas geändert, zeigt die Wache eine macOS-Mitteilung nur mit
+Zahlen, etwa `1 Termin verschoben, 1 Aufgabe angepasst.`, nie mit
+Termintiteln: Mitteilungen stehen auch auf dem Sperrbildschirm. Welcher
+Termin wohin verschoben wurde, steht nur im Protokoll auf diesem Rechner.
+Einstellungen im Profil, sie gelten ohne Neustart:
 
 ```toml
 [watch]
 notify = true    # macOS-Mitteilung
-speak = false    # zusätzlich vorlesen (Stimme aus [voice])
+speak = false    # zusätzlich vorlesen (Stimme aus [voice]), ebenfalls nur die Zahlen
 ```
 
-Nebenbei hält die Wache den [Asana-Spiegel](#asana-spiegel) aktuell: beim
-Start und danach alle 30 Minuten, sobald es den Spiegel gibt. Das steht nur im
-Protokoll (`Asana: Abgleich: 2 neu, 1 geändert.`), eine Mitteilung gibt es
-dafür nicht. Einstellen im Profil, gilt ohne Neustart:
+Den [Asana-Spiegel](#asana-spiegel) hält die Wache beim Start und danach
+alle 30 Minuten aktuell, sobald es den Spiegel gibt. Das steht nur im
+Protokoll (`Asana: Abgleich: 2 neu, 1 geändert.`) und in der Frische, eine
+Mitteilung gibt es dafür nicht. Einstellen im Profil, gilt ohne Neustart:
 
 ```toml
 [asana]
@@ -683,7 +709,8 @@ Was dabei zu beachten ist:
   Dienstbeschreibung. Ohne das läuft nach dem nächsten Anmelden zwar der
   neue Code, aber mit der alten Dienstbeschreibung ohne `dienst`: Dann
   startet die Wache bei verlorenem Kalenderzugriff nicht selbst neu, sondern
-  schreibt nur ins Protokoll, dass ein Neustart hilft.
+  schreibt nur ins Protokoll, dass ein Neustart hilft. Ob die installierte
+  Dienstbeschreibung noch stimmt, sagt `watch status`.
 - **Asana-Token im Hintergrund:** Der Dienst liest das Token aus dem
   Schlüsselbund. Ob macOS dabei einmal nachfragt, ist nicht erprobt; scheitert
   es, steht `Asana nicht abgeglichen: …` im Protokoll.
@@ -753,11 +780,13 @@ Was dabei zu beachten ist:
      was zu tun ist, falls es wiederkommt (Freigabe für Python prüfen, neu
      `einrichten`). Weitere Neustarts im selben Zeitraum stehen nur im
      Protokoll.
-  5. Höchstens 3 solche Neustarts in 6 Stunden, gemerkt in
-     `wache-neustarts.json` neben `agents.db`. Danach läuft die Wache ohne
-     Kalender weiter (Asana ja) und versucht ihn alle 30 Minuten. Weil
-     Neustarts dann nicht mehr helfen und du handeln musst, kommt dazu eine
-     zweite Mitteilung: Freigabe prüfen, neu `einrichten`.
+  5. Höchstens 3 solche Neustarts in 6 Stunden, gemerkt in der Tabelle
+     `triggers` der Agenten-Datenbank (Auslöser `neustart`). Die frühere
+     Datei `wache-neustarts.json` liest die Wache nicht mehr; sie kann weg.
+     Danach läuft die Wache ohne Kalender weiter (Asana ja) und versucht ihn
+     alle 30 Minuten. Weil Neustarts dann nicht mehr helfen und du handeln
+     musst, kommt dazu eine zweite Mitteilung: Freigabe prüfen, neu
+     `einrichten`.
 
   Mit `notify = false` stehen beide Mitteilungen nur im Protokoll. Im
   Vordergrund (`python -m local_agents.watch` ohne `dienst`) startet niemand
@@ -788,10 +817,142 @@ Was dabei zu beachten ist:
 - **Mitteilungen:** Sie laufen über `osascript`; sind Mitteilungen dafür in
   den Systemeinstellungen abgeschaltet, bleibt nur das Protokoll.
 - **Gleichzeitige Zugriffe:** Schreibt gerade ein anderer Agent in die
-  Datenbank, überspringt die Wache den Abgleich und holt ihn beim nächsten
-  Anlass nach.
+  Datenbank, wartet die Wache bis zu zehn Sekunden (WAL-Modus, siehe
+  [Die Datenbank](#die-datenbank)). Reicht das nicht, überspringt sie den
+  Abgleich und holt ihn beim nächsten Anlass nach.
 - **Nach einem Umzug des Repos** oder einer neuen `.venv` einmal neu
   `einrichten`, weil der Dienst den Pfad zu Python enthält.
+
+#### Vorplanung der Woche
+
+Damit die nächste Woche nicht ungeplant beginnt (dann legt der
+Kalenderabgleich keine Aufgaben an), plant der Dienst sie selbst vor, ohne
+Modell und nur in der lokalen Datenbank:
+
+- **Wann:** ab Freitag 13:00 für die Woche ab dem nächsten Montag. Hat der
+  Rechner da geschlafen, holt der Dienst es nach, bis Montag 10:00 (dann für
+  die laufende Woche, ohne Termine, die schon begonnen haben). Montags bis
+  donnerstags plant er außerdem den Rest der laufenden Woche, wenn sie
+  ungeplant ist (wie `planner_agent` ohne Frage). Am Montag fällt beides
+  zusammen: dieselbe Woche, ein Vermerk.
+- **Was:** dasselbe wie `python -m local_agents.planner_agent` ohne Frage
+  (`plan_range`), für den ausdrücklich berechneten Zeitraum. Die Tage gelten
+  danach als geplant, auch vor dem Absegnen; der Plan wartet auf Freigabe
+  („Plan wartet auf Freigabe" in der Fußzeile, im Status-Agenten und in
+  „Mein Tag").
+- **Einmal je Woche:** Vermerkt in der Tabelle `triggers` (`woche_planen`,
+  Kalenderwoche wie `2026-W49`). Sind alle Tage schon geplant, etwa von Hand,
+  plant er nicht.
+- **Mitteilung nur mit Zahlen**, nie mit Termintiteln, und nur mit `notify =
+  true` unter `[watch]`:
+
+  ```text
+  Wochenplan liegt bereit: 12 Aufgaben für 30.11.–06.12. · absegnen in Mein Tag (python -m local_agents) oder mit python -m local_agents.planner_agent absegnen
+  ```
+
+- **Absegnen bleibt bei dir:** in „Mein Tag" oder mit `.venv/bin/python -m
+  local_agents.planner_agent absegnen`. Das plant nicht neu.
+- **Kalender nicht lesbar:** kein Plan, `zugang` in der Frische (Quelle
+  `plan`), neuer Versuch nach 15 Minuten. Liefert der Kalender für die Woche
+  gar nichts und hat er im Dienst noch nie geliefert (Konto noch nicht
+  geladen), wartet der Dienst ebenso, statt eine leere Woche als geplant zu
+  merken. Ist danach nichts mehr vorzuplanen, etwa weil du die Woche von
+  Hand geplant hast, räumt der Dienst den Fehlschlag auf („Woche 30.11.–06.12.
+  schon geplant"); `watch status` verlangt dann nichts mehr. Mit `auto =
+  false` steht `aus` in der Frische.
+
+Einstellen im Profil, gilt ohne Neustart:
+
+```toml
+[planning]
+auto = true          # false: Vorplanung aus
+auto_at = "fr 13:00" # Wochentag (Dienstag bis Sonntag) und Uhrzeit
+```
+
+Ob geplant wird, hängt nur an Uhrzeit und geplanten Tagen; was in Terminen
+steht, löst nichts aus.
+
+#### Frische je Quelle
+
+Wie aktuell Kalender, Asana-Spiegel und Suchindex sind, steht in der Tabelle
+`freshness` der [Datenbank](#die-datenbank), eine Zeile je Quelle und
+Schreiber. Schreiber ist `dienst` (der Hintergrunddienst) oder `terminal`
+(ein Aufruf von Hand). Getrennt, damit ein Abgleich im Terminal nicht
+verdeckt, dass der Dienst seit Tagen scheitert.
+
+| Quelle | Wer trägt ein |
+|---|---|
+| `kalender` | die Wache bei jedem Abgleich als `dienst`; jeder Kalenderabgleich vor dem Lesen (`sync.refresh`: Status-Agent, Orchestrierung, `tasks`, Planungs-Agent beim Absegnen) und `python -m local_agents.sync` als `terminal` |
+| `asana` | die Wache bei jedem Abgleich des Spiegels als `dienst`; `python -m local_agents.asana_mirror` als `terminal` |
+| `index` | jeder Abgleich des Suchindex (`search`, Gesprächs-Agent, Asana steuern) als `terminal`, nur zur Information: Den Index pflegt der Dienst noch nicht |
+| `plan` | die Vorplanung im Dienst als `dienst` |
+| `dienst` | Herzschlag der Wache, jede Minute, mit PID (und „im Vordergrund", wenn sie nicht unter launchd läuft) |
+
+Eingetragen wird jeder Versuch: ein Erfolg mit Zeitpunkt und einer Kurzangabe
+nur aus Zahlen (`1 Termin verschoben, 1 Aufgabe angepasst.`), ein Fehlschlag
+mit Art und Text. Ist noch nichts geplant, fragt der Abgleich den Kalender
+gar nicht; dann steht `nicht gelesen, noch nichts geplant` da, und der Dienst
+prüft wenigstens die Kalenderfreigabe (ohne sie: `zugang`). Die Arten:
+`offline` (Netz oder Gegenstelle nicht erreichbar, ein späterer Versuch kann
+gelingen), `zugang` (Freigabe oder Token fehlt, Asana lehnt das Token ab oder
+verweigert den Zugriff, HTTP 401 und 403: du musst handeln), `wartet`
+(Datenbank gerade belegt), `fehler` (alles andere, auch eine andere Antwort
+von Asana wie HTTP 404; Handeln ist erst nötig, wenn die Quelle dadurch
+veraltet) und `aus` (abgeschaltet). Ein Fehler beim Eintragen hält keinen
+Abgleich auf.
+
+Für eine Fußzeile fasst `freshness.status_line(store, now)` das in höchstens
+80 Zeichen zusammen, Probleme zuerst:
+
+```text
+Asana 3 Std (offline) · Kalender 2 Min · Index 7 Tage · Plan wartet auf Freigabe
+```
+
+Das Alter ist das des jüngsten guten Stands, gleich wer abgeglichen hat; der
+Zusatz in Klammern kommt vom jüngsten Versuch. Ein Abgleich im Terminal
+verdeckt aber keinen gestörten Dienst: Fehlt dem laufenden Dienst der Zugang,
+ist sein Abgleich gestört oder ist er seit über 6 Stunden offline, steht das
+trotzdem als Problem da, etwa `Kalender 1 Min (Dienst: zugang)`. „Dienst aus"
+steht vorn, wenn seit drei Minuten kein Herzschlag kam. `(veraltet)` heißt:
+älter als 45 Minuten (Kalender) oder 2 Stunden (Asana). Am Ende steht der
+Stand des Plans („Plan wartet auf Freigabe", „Woche nicht geplant"). Wird die
+Zeile zu lang, fallen zuerst Quellen ohne Problem weg.
+
+#### Stand prüfen: `watch status`
+
+```text
+$ .venv/bin/python -m local_agents.watch status
+Hintergrunddienst: läuft unter launchd, PID 4711.
+Dienstbeschreibung: aktuell.
+Neustarts wegen Kalenderzugriff in den letzten 6 Std: keine (höchstens 3).
+Lebenszeichen: vor <1 Min, PID 4711.
+Kalender (Dienst): ok, Stand vor 8 Min – keine Änderungen
+Asana (Dienst): kein Zugang, zuletzt ok vor 14 Min – Asana lehnt das Token ab (abgelaufen oder falsch). (HTTP 401 bei /users/me)
+Index (Terminal): ok, Stand vor 9 Tagen – 3 neu, 0 geändert, 0 entfernt (nur zur Information)
+Zu tun: Asana: Asana-Token prüfen und neu ablegen (README, Abschnitt „Asana-Token einrichten“).
+Protokoll (~/Library/Logs/local-agents/watch.log):
+  …
+```
+
+Je Quelle und Schreiber steht der Zustand, wann sie zuletzt ok war und was
+schiefging; darunter „Zu tun" nur bei Handlungsbedarf. Dazu, was launchd
+sagt, ob die installierte Dienstbeschreibung noch zu `agent_plist` passt
+(sonst „Dienst neu einrichten: python -m local_agents.watch einrichten"), und
+die Neustarts wegen verlorenen Kalenderzugriffs.
+
+Bewertet werden Kalender, Asana und Vorplanung nur nach den Zeilen des
+Dienstes. Ein Abgleich im Terminal verdeckt also keinen gestörten Dienst.
+Index und Terminal-Zeilen stehen nur zur Information da.
+
+| Exit | Bedeutung |
+|---|---|
+| 0 | alles ok; auch kurz offline (unter 6 Stunden) zählt dazu |
+| 1 | Handlungsbedarf: Kalenderfreigabe oder Asana-Token fehlt, eine Quelle des Dienstes ist veraltet (Kalender über 45 Minuten, Asana über das Doppelte von `sync_minutes`, mindestens 2 Stunden) oder gestört, länger als 6 Stunden offline, Dienstbeschreibung veraltet |
+| 2 | nicht eingerichtet, nicht geladen oder seit über 3 Minuten kein Lebenszeichen (Herzschlag) |
+
+Asana mit `sync_minutes = 0` und die Vorplanung mit `auto = false` werden
+nicht bewertet. Direkt nach dem Aufwachen kann für eine Minute Exit 2 stehen,
+bis der Dienst wieder schlägt.
 
 ### Die Datenbank
 
@@ -807,6 +968,8 @@ Repos, weil Termintitel und Kundennamen darin stehen. Anderer Pfad:
 | `briefs` | Einordnung des Termins hinter einer Aufgabe: Terminart, Begründung, Ergebnisse für den Nutzer, Rolle |
 | `story_notes` | Bemerkungen zu User Stories: Story, Feature, Text, Daily-Datum, Status, Kanal, Wortlaut |
 | `preferences` | Vorgaben des Nutzers für einzelne Agenten, aus seinen Korrekturen (bisher: Nachrichten-Agent) |
+| `freshness` | Stand je Quelle (`kalender`, `asana`, `index`, `plan`, Herzschlag `dienst`) und Schreiber (`dienst` oder `terminal`): letzter Versuch, letzter Erfolg, Fehlerart (`offline`, `zugang`, `fehler`, `wartet`, `aus`), Fehlschläge in Folge, Kurzangabe nur mit Zahlen, Dauer. Siehe [Frische je Quelle](#frische-je-quelle) |
+| `triggers` | Auslöser des Hintergrunddienstes, die schon gefeuert haben, je Name und Schlüssel einmal: `woche_planen` je Kalenderwoche (`2026-W49`), `neustart` je Zeitpunkt |
 | `runs` | Protokoll: welcher Agent wann lief, mit Status und Kurzfassung. Einträge: `planner` (Planungslauf, je Zeitraum; die Kurzfassung beginnt mit dem Zeitraum, etwa `2026-11-30 bis 2026-12-06: 5 neu, …`), `rueckmeldung` (Antwort mit Änderungen ausgewertet), `freigabe` (Plan abgesegnet; die Kurzfassung beginnt mit den abgesegneten Zeiträumen), `termin` (Termin eingeordnet), `scrum_master` (Nachfrage-Runde), `abgleich` (Kalenderabgleich, nur wenn sich etwas geändert hat), `nachricht` (Entwurf geschrieben) |
 
 Status einer Aufgabe: `offen`, `in_arbeit`, `erledigt`, `verworfen` (Termin
@@ -817,9 +980,17 @@ eine Aufgabe, daran erkennt der Planungs-Agent, was schon da ist.
 
 Andere Agenten greifen über `local_agents/store.py` zu (`Store().tasks(...)`,
 `set_status`, `start_run`). Direkt hineinsehen geht mit
-`sqlite3 ~/.local/share/local-agents/agents.db "select * from tasks"`. Zum
-Zurücksetzen die Datei löschen. Die Agenten laufen nacheinander; gleichzeitige
-Schreiber sind nicht vorgesehen.
+`sqlite3 ~/.local/share/local-agents/agents.db "select * from tasks"`.
+
+Alle Dateien des Projekts (`agents.db`, `asana.db`, `search.db`) öffnet
+`local_agents/db.py` im WAL-Modus von SQLite. Hintergrunddienst und ein Agent
+im Terminal greifen so gleichzeitig zu: Wer liest, sperrt keinen Schreiber,
+und ein zweiter Schreiber wartet bis zu zehn Sekunden, statt mit „database is
+locked" abzubrechen. Im Betrieb liegen deshalb neben jeder Datei
+`<datei>-wal` und `<datei>-shm`. Zum Zurücksetzen erst den Dienst stoppen
+(`.venv/bin/python -m local_agents.watch entfernen`), dann die Datei samt
+`-wal` und `-shm` löschen. Bleiben die beiden liegen, kann SQLite sie auf die
+neue Datei anwenden.
 
 ## Status-Agent
 
@@ -1272,7 +1443,7 @@ Geschrieben wird nach Asana nichts. Das Modul kennt nur lesende Abfragen.
 Grenzen:
 
 - **So aktuell wie der letzte Abgleich.** Die
-  [Kalenderwache](#kalenderwache-abgleich-im-hintergrund) gleicht alle 30
+  [Kalenderwache](#hintergrunddienst-kalenderwache) gleicht alle 30
   Minuten ab, wenn sie läuft; sonst nur auf Aufruf. `status` zeigt das Alter.
 - **Neue Kommentare kommen mit dem kurzen Abgleich womöglich nicht an.** Ob
   ein Kommentar das Änderungsdatum einer Aufgabe verschiebt, lässt Asana
@@ -2787,6 +2958,12 @@ gelaufen (Abbruch durch Speichermangel).
   verloren" achten, auch mit dem Grund „Der Kalender liefert keine Termine".
   Bleiben sie über Wochen aus, haben Pool oder Statusprüfung die Störung
   behoben; welches von beiden, bleibt offen.
+- Frische je Quelle, `watch status` und Vorplanung im Dienst (2026-11-28):
+  mit nachgestellter Uhr, nachgestelltem Kalender, nachgestelltem
+  `launchctl` und Datenbanken im Temp-Ordner getestet, nicht am echten
+  Dienst. Herzschlag, Frische und Vorplanung gelten erst nach einem
+  `watch einrichten`; ob die erste Vorplanung am Freitag um 13:00 kommt und
+  die Mitteilung erscheint, zeigt erst der Dauerbetrieb.
 - Erste Messung mit `gpt-oss:20b`, erfundene Fälle, je drei Läufe (2026-11-16):
   - Scrum Master: 15 von 16 Fällen immer bestanden, 47 von 48 Läufen. Einmal
     blieb die Bitte („schreib bitte rein, dass") im Text der Bemerkung.

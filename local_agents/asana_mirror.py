@@ -20,12 +20,12 @@ aus dem Asana deines Arbeitgebers im Klartext und gehoert nicht ins Repo.
 
 Geschrieben wird nach Asana nichts: Dieses Modul kennt nur lesende Abfragen.
 Suche und Gespraechs-Agent lesen den Spiegel, nicht Asana; sie sind so aktuell
-wie der letzte Abgleich.
+wie der letzte Abgleich. Ein Abgleich von Hand steht in der Frische der
+Agenten-Datenbank als Quelle ``asana``, Schreiber ``terminal`` (``freshness.py``).
 """
 
 import json
 import os
-import sqlite3
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -40,7 +40,9 @@ from local_agents.asana_source import (  # noqa: F401  (Transport wird von watch
     http_transport,
     plain_text,
 )
-from local_agents.store import db_path
+from local_agents import freshness
+from local_agents.db import connect
+from local_agents.store import Store, db_path
 
 COMPLETED_DAYS = 90  # so lange bleiben erledigte Aufgaben im Spiegel
 FOLLOWED_DAYS = 90
@@ -141,8 +143,7 @@ class Mirror:
         path = mirror_path() if path is None else path
         if str(path) != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(str(path))
-        self.db.row_factory = sqlite3.Row
+        self.db = connect(path)
         self.db.execute("PRAGMA foreign_keys = ON")
         self.db.executescript(SCHEMA)
 
@@ -457,7 +458,9 @@ def main(argv: list[str]) -> int:
             print(status_line(mirror, now))
             return 0
         try:
-            result = sync(mirror, http_transport(asana_token()), now, full=args == ["voll"], out=print)
+            with freshness.recording(Store, freshness.ASANA, freshness.TERMINAL) as attempt:
+                result = sync(mirror, http_transport(asana_token()), now, full=args == ["voll"], out=print)
+                attempt.detail = result_line(result)
         except AsanaAccessError as exc:
             print(exc, file=sys.stderr)
             return 1
