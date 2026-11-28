@@ -155,11 +155,11 @@ class TestCall(unittest.TestCase):
         cli = FakeCli(result({"text": "Hallo"}))
         run(Agent(), "Frage", cli)
         (call,) = cli.calls
-        self.assertEqual(call["files"], ["system.txt"])  # nur die Datei mit dem Systemprompt
+        self.assertEqual(call["files"], [])  # der Arbeitsordner ist leer
         self.assertEqual(call["mode"], 0o600)
-        system_file = call["argv"][call["argv"].index("--system-prompt-file") + 1]
-        self.assertTrue(system_file.startswith(call["cwd"]))
-        self.assertFalse(Path(call["cwd"]).exists())
+        system_file = Path(call["argv"][call["argv"].index("--system-prompt-file") + 1])
+        self.assertEqual(system_file.parent, Path(call["cwd"]).parent)  # daneben, nicht darin
+        self.assertFalse(Path(call["cwd"]).parent.exists())
 
     def test_environment_without_keys_other_providers_or_the_calling_session(self) -> None:
         environment = {

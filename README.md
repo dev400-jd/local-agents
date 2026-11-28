@@ -2142,7 +2142,7 @@ Anmeldedaten nicht an; es ruft je Anfrage deine `claude`-CLI auf
 
 - `claude -p --output-format json --json-schema … --model …` in einem leeren,
   danach gelöschten Ordner. Der Auftrag des Agenten steht in einer Datei
-  (`--system-prompt-file`), der Verlauf (deine Eingabe, frühere Antworten,
+  daneben (`--system-prompt-file`, nur für dich lesbar), der Verlauf (deine Eingabe, frühere Antworten,
   Werkzeugaufrufe und -ergebnisse) geht als JSON-Zeilen über stdin hinaus,
   nichts davon in der Prozessliste. Die Werkzeuge des Agenten und sein
   Antwortschema werden zum `--json-schema`; die Werkzeuge selbst laufen

@@ -478,12 +478,17 @@ class Call:
 
 
 def execute(call: Call, run: Run | None = None, timeout: float = TIMEOUT) -> subprocess.CompletedProcess:
-    """Fuehrt den Aufruf in einem leeren, danach geloeschten Ordner aus (blockiert bis zum Ende)."""
+    """Fuehrt den Aufruf in einem leeren Ordner aus (blockiert bis zum Ende); danach ist alles geloescht.
+
+    Die Datei mit dem Systemprompt liegt daneben, nicht im Arbeitsordner.
+    """
     run = run or subprocess.run
     with tempfile.TemporaryDirectory(prefix="local-agents-claude-") as folder:
         system_file = Path(folder) / "system.txt"
         system_file.touch(mode=0o600)
         system_file.write_text(call.system, encoding="utf-8")
+        empty = Path(folder) / "leer"
+        empty.mkdir()
         argv = command(call.model_name, call.schema, system_file, call.effort)
         try:
             return run(
@@ -491,7 +496,7 @@ def execute(call: Call, run: Run | None = None, timeout: float = TIMEOUT) -> sub
                 input=call.prompt,
                 capture_output=True,
                 text=True,
-                cwd=folder,
+                cwd=str(empty),
                 env=clean_env(),
                 timeout=timeout,
                 check=False,
