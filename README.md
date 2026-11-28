@@ -171,7 +171,7 @@ Danach:
 | `/plan` | Ist der Zeitraum, um den es gerade geht, ungeplant, plant ihn der Code (wie `planner_agent` ohne Frage); sonst zeigt er den Plan, der auf Freigabe wartet. Dann Kurzfassung und Rückfrage: Enter oder „passt“ segnet ab | nur bei einer Änderung |
 | `/aufgaben [alle]` | offene Aufgaben, mit `alle` auch erledigte | nie |
 | `/erledigt N` | Aufgabe #N abhaken | nie |
-| `/notizen [Text]` | offene Bemerkungen; mit Text eine neue, wie beim [Scrum Master](#scrum-master-agent) | nur mit Text |
+| `/notizen [Text]` | offene Bemerkungen; mit Text eine neue, wie beim [Scrum Master](#scrum-master-agent). Der Text wird immer vermerkt, auch mit „entfernen“ darin; `/notizen entfernen N` nimmt nur Bemerkung #N zurück | nur mit Text |
 | `/asana <Satz>` | eine Aktion in Asana wie [Asana steuern](#asana-steuern); auch `/asana rueckgaengig` und `/asana protokoll` | Satz übersetzen |
 | `/modell` | welches Modell je Agent gilt, lokal oder außerhalb, und was hinausging | nie |
 | `/hilfe`, `/ende` | Übersicht; Sitzung beenden (auch Strg+D) | nie |
@@ -1903,7 +1903,7 @@ dieser Befehl fragt das Modell; andere Agenten lesen den Index.
 
 ## Scrum-Master-Agent
 
-Im Einstieg: `/notizen` zeigt die offenen Bemerkungen, `/notizen <Text>` vermerkt eine.
+Im Einstieg: `/notizen` zeigt die offenen Bemerkungen, `/notizen <Text>` vermerkt eine (nur vermerken, kein Zurücknehmen), `/notizen entfernen N` nimmt Bemerkung #N zurück.
 
 Er sammelt, was der Daily-Agent später braucht: Er fragt dich, ob es zu einer
 User Story etwas Neues gibt, und vermerkt deine Bemerkung an der Story. Einem

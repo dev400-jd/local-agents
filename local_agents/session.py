@@ -66,7 +66,7 @@ from local_agents.errors import guarded
 from local_agents.planning import week_to_plan
 from local_agents.profile import Profile, load_profile
 from local_agents.status_agent import OBSOLETE, StatusItem, item_line, next_tasks
-from local_agents.store import DONE, IN_PROGRESS, NOTE_OPEN, OPEN, REJECTED, Store
+from local_agents.store import DONE, IN_PROGRESS, NOTE_OPEN, NOTE_REMOVED, OPEN, REJECTED, Store
 
 AGENT_NAME = "einstieg"
 PROMPT = "\n> "
@@ -215,6 +215,8 @@ CHOICE_PROMPT = "Erledigt (e), später (s oder Enter) oder ablehnen (a): "
 PLAN_CARD = Card("\nDeine Antwort (Enter = passt so, sonst Änderung eintippen): ", (Option("passt", ("",)),), free_text=True)
 # Auswahl von Anhaengen: nur "alle" oder Nummern ("1,3", "2 und 4").
 SELECTION = re.compile(r"alle|\d+(?:\s*(?:,|und|\s)\s*\d+)*")
+# Bemerkungen zuruecknehmen: nur mit Nummern ("/notizen entfernen 3", "entfernen #2, #5").
+NOTE_REMOVAL = re.compile(r"entfernen\s+(#?\d+(?:\s*(?:,|und|\s)\s*#?\d+)*)", re.IGNORECASE)
 
 
 def asana_confirm(channel: Channel) -> Callable[[str], str]:
@@ -579,9 +581,23 @@ class Session:
             self.channel.say(f"Aufgabe #{number} gibt es nicht.")
 
     def notes(self, argument: str = "") -> None:
-        """Ohne Text die offenen Bemerkungen; mit Text eine neue, wie beim Scrum Master."""
+        """Ohne Text die offenen Bemerkungen; mit Text eine neue, wie beim Scrum Master.
+
+        Mit Text wird nur vermerkt, auch wenn er "entfernen" oder "streichen"
+        enthaelt; zuruecknehmen geht nur mit ausdruecklichen Nummern
+        (``/notizen entfernen 3``), nie mit einer geratenen Bemerkung.
+        """
         if not argument:
             self.channel.say(scrum_master.format_notes(self.store.story_notes((NOTE_OPEN,))))
+            return
+        removal = NOTE_REMOVAL.fullmatch(argument)
+        if removal:
+            numbers = [int(number) for number in re.findall(r"\d+", removal.group(1))]
+            removed = [number for number in numbers if self.store.set_note_status(number, NOTE_REMOVED)]
+            missing = [number for number in numbers if number not in removed]
+            lines = ["Entfernt: " + ", ".join(f"#{number}" for number in removed)] if removed else []
+            lines += [f"Bemerkung #{number} gibt es nicht." for number in missing]
+            self.channel.say("\n".join(lines))
             return
         stories = self.stories(self.profile)
         if not stories:
@@ -592,12 +608,14 @@ class Session:
         )
         run_id = self.store.start_run(scrum_master.AGENT_NAME)
         try:
-            reply = master.respond(argument, SOURCE)
+            saved = master.record(argument, SOURCE)
         except BaseException:
             self.store.finish_run(run_id, "fehler")
             raise
-        self.store.finish_run(run_id, "ok", f"Bemerkung über {SOURCE}")
-        self.channel.say(reply or "Nichts vermerkt.")
+        self.store.finish_run(run_id, "ok", f"{len(saved)} Bemerkungen über {SOURCE}")
+        self.channel.say("\n".join(["Vermerkt:", *(scrum_master.note_line(note) for note in saved)]))
+        if saved:
+            self.channel.say("Zurücknehmen: /notizen entfernen " + ", ".join(str(note.id) for note in saved))
 
     def asana(self, argument: str = "") -> None:
         """Eine Aktion in Asana je Satz; ausgefuehrt nur nach einem getippten j."""
@@ -650,7 +668,7 @@ COMMANDS = (
     Command("plan", "", "Wochenplan anlegen oder den wartenden zeigen, dann absegnen", Session.plan, uses_model=True),
     Command("aufgaben", "[alle]", "offene Aufgaben (mit alle: auch erledigte)", Session.show_tasks),
     Command("erledigt", "N", "Aufgabe #N abhaken", Session.finish),
-    Command("notizen", "[Text]", "offene Bemerkungen; mit Text eine neue vermerken", Session.notes, uses_model=True),
+    Command("notizen", "[Text]", "offene Bemerkungen; mit Text eine neue vermerken (entfernen N: zurücknehmen)", Session.notes, uses_model=True),
     Command("asana", "<Satz>", "eine Aktion in Asana, nur nach j (auch: rueckgaengig, protokoll)", Session.asana, uses_model=True),
     Command("modell", "", "welches Modell je Agent gilt, lokal oder außerhalb", Session.models),
     Command("hilfe", "", "diese Übersicht", Session.help),

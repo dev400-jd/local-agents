@@ -437,6 +437,28 @@ class TestCommands(SessionCase):
         self.assertIn("Vermerkt:", self.text())
         self.assertEqual(self.store.runs_of(("scrum_master",))[0]["status"], "ok")
 
+    def test_a_note_about_removing_is_recorded_not_a_removal(self) -> None:
+        story = Story("QG-4", "Eingabe", "Formular")
+        older = self.store.add_story_note("QG-3: Login", "", "Abnahme mit Kunde klären", None, "Abnahme", "konsole")
+        self.models["scrum_master"] = replying({"remarks": [{"story": "QG-4", "text": "altes Eingabefeld entfernen"}]})
+        script = Script("/notizen QG-4: altes Eingabefeld entfernen", "/ende")
+        self.session(script, stories=lambda profile: [("intern", story)]).run()
+        notes = {note.id: note for note in self.store.story_notes()}
+        self.assertEqual(notes[older.id].status, "offen")  # die fremde Bemerkung bleibt
+        new = next(note for note in notes.values() if note.id != older.id)
+        self.assertEqual((new.story, new.text, new.status), ("QG-4: Eingabe", "altes Eingabefeld entfernen", "offen"))
+        self.assertIn(f"Zurücknehmen: /notizen entfernen {new.id}", self.text())
+
+    def test_removing_needs_a_number(self) -> None:
+        first = self.store.add_story_note("QG-3: Login", "", "Abnahme klären", None, "Abnahme", "konsole")
+        second = self.store.add_story_note("QG-3: Login", "", "Daten fehlen", None, "Daten", "konsole")
+        self.run_session(f"/notizen entfernen #{second.id}, 99", "/ende")
+        status = {note.id: note.status for note in self.store.story_notes()}
+        self.assertEqual(status, {first.id: "offen", second.id: "entfernt"})
+        self.assertIn(f"Entfernt: #{second.id}", self.text())
+        self.assertIn("Bemerkung #99 gibt es nicht.", self.text())
+        self.assertEqual(self.calls, [])
+
     def test_free_text_is_a_read_only_question_with_history(self) -> None:
         built: list[object] = []
 
