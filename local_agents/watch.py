@@ -5,6 +5,7 @@ Aufruf:
   python -m local_agents.watch einrichten   als Hintergrunddienst einrichten und starten
   python -m local_agents.watch entfernen    Hintergrunddienst stoppen und entfernen
   python -m local_agents.watch status       laeuft der Dienst? letzte Zeilen des Protokolls
+  python -m local_agents.watch dienst       so startet launchd die Wache (siehe Kalenderzugriff)
 
 macOS meldet jede Aenderung am Kalender (EKEventStoreChangedNotification). Die
 Wache wartet danach einige Sekunden, bis Ruhe ist, und ruft den Abgleich aus
@@ -34,8 +35,11 @@ Fehlschlag zaehlt jeder Fehler beim Lesen und ein leerer Kalender, obwohl
 Termine bekannt sind. Lieferte der Kalender in diesem Prozess schon und
 scheitert er dreimal ueber zehn Minuten, beendet sich die Wache mit Exit 75
 und launchd startet sie neu (hoechstens dreimal in sechs Stunden, gemerkt in
-wache-neustarts.json neben der Datenbank). Fehlt die Freigabe von Anfang an
-oder ist der Abgleich abgeschaltet, laeuft die Wache fuer Asana weiter.
+wache-neustarts.json neben der Datenbank). Das gilt nur fuer den Aufruf mit
+``dienst``, den die Dienstbeschreibung von ``einrichten`` enthaelt; im
+Vordergrund startet niemand neu, dort laeuft die Wache weiter und sagt, dass
+ein Neustart von Hand hilft. Fehlt die Freigabe von Anfang an oder ist der
+Abgleich abgeschaltet, laeuft die Wache fuer Asana weiter.
 """
 
 import http.client
@@ -103,6 +107,13 @@ LOST_NOTICE = (
     "Freigabe für Python prüfen (Systemeinstellungen → Datenschutz & Sicherheit → Kalender) "
     "und „python -m local_agents.watch einrichten“ ausführen."
 )
+CAPPED_NOTICE = (
+    f"Kalender bleibt im Hintergrund ohne Zugriff, auch nach {RESTART_LIMIT} Neustarts. Asana läuft weiter. "
+    "Freigabe für Python prüfen (Systemeinstellungen → Datenschutz & Sicherheit → Kalender) "
+    "und „python -m local_agents.watch einrichten“ ausführen."
+)
+# Mit diesem Argument startet launchd die Wache; nur dann beendet sie sich zum Neustart.
+SERVICE_ARG = "dienst"
 # Durchgereichte Umgebungsvariablen (abweichende Pfade fuer Profil, Datenbank, Stimmen).
 ENVIRONMENT = ("LOCAL_AGENTS_PROFILE", "LOCAL_AGENTS_DB", "LOCAL_AGENTS_VOICES", "LOCAL_AGENTS_ASANA_DB")
 
@@ -546,16 +557,18 @@ class Service:
         wait: Callable[[float], None] = wait,
         load: Callable[[], Profile] = load_profile,
         restarts: Path | None = None,
+        as_service: bool = True,
     ) -> None:
         self.profile, self.calendar, self.reporter, self.asana = profile, calendar, reporter, asana
         self.log, self.notify, self.now, self.wait, self.load = log, notify, now, wait, load
         self.restarts = restarts or restarts_path()
+        self.as_service = as_service  # unter launchd, das nach Exit 75 neu startet
         self.watcher = Watcher(self.run_calendar, clock)
         self.wake = Wake(wall, clock)
         calendar.on_change = self.watcher.changed
         reporter.fetch = calendar.fetch
         self.guard = Guard(log, now)
-        self.capped = False  # Neustarts aufgebraucht: ohne Kalender weiter
+        self.capped = False  # kein Neustart (mehr): ohne Kalender weiter, Versuch alle 30 Minuten
         self.told = False  # "Kalender nicht lesbar" schon mitgeteilt (einmal je Prozess)
 
     def start(self) -> None:
@@ -629,12 +642,23 @@ class Service:
 
         Ein Neustart des Prozesses hat den Zugriff bisher jedes Mal
         zurueckgebracht. Hoechstens ``RESTART_LIMIT`` Neustarts in
-        ``RESTART_WINDOW``; mitgeteilt wird nur der erste im Zeitfenster.
+        ``RESTART_WINDOW``; mitgeteilt werden der erste im Zeitfenster und das
+        Erreichen der Grenze. Ohne launchd (``as_service`` aus) startet
+        niemand neu: Dann laeuft die Wache weiter und sagt, was hilft.
         """
         now = self.now()
         stamp = f"{now:%d.%m. %H:%M}"
-        recent = [moment for moment in read_restarts(self.restarts) if now - moment < RESTART_WINDOW]
         self.calendar.failures.clear()  # erneut pruefen erst nach weiteren Fehlschlaegen
+        if not self.as_service:
+            if not self.capped:
+                self.log(
+                    f"{stamp} Kalenderzugriff verloren: {self.calendar.problem} Neu starten hilft: im Terminal "
+                    "Strg+C und neu aufrufen, als Hintergrunddienst einmal „python -m local_agents.watch "
+                    "einrichten“. Bis dahin gleicht die Wache Asana weiter ab und versucht den Kalender alle 30 Minuten."
+                )
+            self.capped = True
+            return None
+        recent = [moment for moment in read_restarts(self.restarts) if now - moment < RESTART_WINDOW]
         if len(recent) >= RESTART_LIMIT:
             if not self.capped:
                 self.log(
@@ -642,6 +666,8 @@ class Service:
                     f"{int(RESTART_WINDOW.total_seconds() // 3600)} Std. Die Wache gleicht Asana weiter ab "
                     "und versucht den Kalender alle 30 Minuten."
                 )
+                if self.profile.watch_notify:
+                    self.notify(CAPPED_NOTICE, "Kalenderwache")
             self.capped = True
             return None
         write_restarts(self.restarts, [*recent, now])
@@ -657,13 +683,16 @@ class Service:
         self.calendar.close()
 
 
-def serve(profile: Profile) -> int:
-    """Laeuft, bis der Prozess beendet wird; Exit-Code ``EXIT_RESTART`` heisst "neu starten"."""
+def serve(profile: Profile, as_service: bool = False) -> int:
+    """Laeuft, bis der Prozess beendet wird. Als Dienst unter launchd (``as_service``)
+    heisst Exit-Code ``EXIT_RESTART`` "neu starten"; im Vordergrund kommt er nie."""
 
     def log(text: str) -> None:
         print(text, flush=True)
 
-    service = Service(profile, Calendar(), Reporter(profile, log=log), AsanaSync(profile, log), log)
+    service = Service(
+        profile, Calendar(), Reporter(profile, log=log), AsanaSync(profile, log), log, as_service=as_service
+    )
     service.start()
     try:
         while True:
@@ -683,7 +712,7 @@ def agent_plist(python: str, folder: Path, environ: dict[str, str]) -> dict:
     """Beschreibung des Dienstes fuer launchd."""
     plist = {
         "Label": LABEL,
-        "ProgramArguments": [python, "-m", "local_agents.watch"],
+        "ProgramArguments": [python, "-m", "local_agents.watch", SERVICE_ARG],
         "WorkingDirectory": str(folder),
         "RunAtLoad": True,
         "KeepAlive": {"SuccessfulExit": False},  # nach Absturz neu starten, nach sauberem Ende nicht
@@ -780,7 +809,7 @@ def main(argv: list[str]) -> int:
     commands = {"einrichten": install, "entfernen": uninstall, "status": status}
     if len(args) == 1 and args[0] in commands:
         return commands[args[0]]()
-    if args:
+    if args not in ([], [SERVICE_ARG]):
         print(__doc__, file=sys.stderr)
         return 2
     try:
@@ -788,7 +817,7 @@ def main(argv: list[str]) -> int:
     except ProfileError as exc:
         print(exc, file=sys.stderr)
         return 1
-    return serve(profile)
+    return serve(profile, as_service=args == [SERVICE_ARG])
 
 
 if __name__ == "__main__":

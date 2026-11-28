@@ -574,8 +574,10 @@ aus dem Ruhezustand. Ein Modell braucht sie nicht.
 
 `einrichten` legt einen LaunchAgent an
 (`~/Library/LaunchAgents/local-agents.watch.plist`). Er startet mit der
-Anmeldung und wird nach einem Absturz neu gestartet. Das Protokoll steht in
-`~/Library/Logs/local-agents/watch.log`.
+Anmeldung und wird nach einem Absturz neu gestartet. launchd ruft dazu
+`python -m local_agents.watch dienst` auf; nur so aufgerufen beendet sich die
+Wache zum Neustart, wenn der Kalenderzugriff verloren geht (unten). Das
+Protokoll steht in `~/Library/Logs/local-agents/watch.log`.
 
 Hat sich etwas geändert, zeigt die Wache eine macOS-Mitteilung mit denselben
 Zeilen wie der Abgleich im Terminal. Einstellungen im Profil, sie gelten ohne
@@ -603,7 +605,10 @@ Was dabei zu beachten ist:
   arbeitet sonst mit dem alten Stand weiter. Das gilt auch für die
   Änderungen vom 28.11. (Netzfehler, Kalenderzugriff, Ruhezustand): einmal
   `.venv/bin/python -m local_agents.watch einrichten`, dann gelten Code und
-  Dienstbeschreibung.
+  Dienstbeschreibung. Ohne das läuft nach dem nächsten Anmelden zwar der
+  neue Code, aber mit der alten Dienstbeschreibung ohne `dienst`: Dann
+  startet die Wache bei verlorenem Kalenderzugriff nicht selbst neu, sondern
+  schreibt nur ins Protokoll, dass ein Neustart hilft.
 - **Asana-Token im Hintergrund:** Der Dienst liest das Token aus dem
   Schlüsselbund. Ob macOS dabei einmal nachfragt, ist nicht erprobt; scheitert
   es, steht `Asana nicht abgeglichen: …` im Protokoll.
@@ -618,7 +623,8 @@ Was dabei zu beachten ist:
   abgebrochener Abruf die ganze Wache beendet, auch den Kalenderteil.
 - **Unerwartete Fehler** in einem Abgleich landen mit Traceback im Protokoll,
   dieselbe Meldung danach nur noch als eine Zeile. Die Wache läuft weiter.
-  Von selbst beendet sie sich nur bei verlorenem Kalenderzugriff (unten).
+  Von selbst beendet sie sich nur bei verlorenem Kalenderzugriff, und nur
+  als Dienst (unten).
 - **Asana auch ohne Kalender:** Ist der Kalenderabgleich abgeschaltet
   (`sync = false`) oder fehlt die Kalenderfreigabe beim Start, läuft die
   Wache trotzdem und hält den Asana-Spiegel aktuell. Den Kalender versucht
@@ -667,20 +673,32 @@ Was dabei zu beachten ist:
   3. Lieferte der Kalender in diesem Prozess schon und scheitert er 3-mal über
      mindestens 10 Minuten, beendet sich die Wache mit Exit-Code 75. launchd
      startet sie neu, weil der Dienst nur nach einem Ende mit 0 aus bleibt
-     (`KeepAlive` mit `SuccessfulExit = false`), frühestens nach 60 Sekunden
-     (`ThrottleInterval`).
-  4. Eine Mitteilung gibt es nur beim ersten Neustart in 6 Stunden: Sie sagt,
+     (`KeepAlive` mit `SuccessfulExit = false`).
+  4. Eine Mitteilung gibt es beim ersten Neustart in 6 Stunden: Sie sagt,
      was zu tun ist, falls es wiederkommt (Freigabe für Python prüfen, neu
-     `einrichten`). Mit `notify = false` steht es nur im Protokoll.
+     `einrichten`). Weitere Neustarts im selben Zeitraum stehen nur im
+     Protokoll.
   5. Höchstens 3 solche Neustarts in 6 Stunden, gemerkt in
      `wache-neustarts.json` neben `agents.db`. Danach läuft die Wache ohne
-     Kalender weiter (Asana ja) und versucht ihn alle 30 Minuten.
+     Kalender weiter (Asana ja) und versucht ihn alle 30 Minuten. Weil
+     Neustarts dann nicht mehr helfen und du handeln musst, kommt dazu eine
+     zweite Mitteilung: Freigabe prüfen, neu `einrichten`.
+
+  Mit `notify = false` stehen beide Mitteilungen nur im Protokoll. Im
+  Vordergrund (`python -m local_agents.watch` ohne `dienst`) startet niemand
+  die Wache neu. Dort beendet sie sich deshalb nicht, schreibt einmal
+  `Kalenderzugriff verloren: … Neu starten hilft: …`, gleicht Asana weiter
+  ab, versucht den Kalender alle 30 Minuten und verbraucht keine Neustarts
+  des Dienstes.
 
   Eine Dauerschleife kann so nicht entstehen: Fehlt die Freigabe von Anfang
   an, hilft ein Neustart nicht, und die Wache startet nicht neu (Punkt 3
-  verlangt einen Erfolg im selben Prozess). Zwischen zwei Neustarts liegen
-  damit mindestens 10 Minuten, dazu die 60 Sekunden von launchd und die
-  Grenze aus Punkt 5.
+  verlangt einen Erfolg im selben Prozess). Ein Neustart setzt also
+  mindestens 10 Minuten Laufzeit voraus; dazu kommt die Grenze aus Punkt 5.
+  `ThrottleInterval` 60 in der Dienstbeschreibung heißt, dass launchd den
+  Dienst höchstens einmal pro Minute startet. Nach 10 Minuten Laufzeit
+  greift das nicht, der Neustart folgt sofort. Es schützt aber vor schnellen
+  Abstürzen, etwa bei einem Fehler gleich beim Start.
 - **Ruhezustand:** Die 30 Minuten zählen nur Wachzeit, denn die Laufzeituhr
   (`time.monotonic`) steht auf macOS im Ruhezustand still. Die Wache erkennt
   das Aufwachen deshalb selbst: Springt die Uhrzeit gegenüber der Laufzeituhr

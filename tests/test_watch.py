@@ -580,7 +580,7 @@ class TestService(unittest.TestCase):
             return {"data": {"gid": "111", "workspaces": [{"gid": "ws"}]}}
         return {"data": []}
 
-    def service(self, profile: Profile = PROFILE) -> watch.Service:
+    def service(self, profile: Profile = PROFILE, as_service: bool = True) -> watch.Service:
         clock = lambda: self.time  # noqa: E731
         calendar = watch.Calendar(
             watch=self.fake.watch,
@@ -619,6 +619,7 @@ class TestService(unittest.TestCase):
             wait=self.advance,
             load=lambda: profile,
             restarts=self.restarts,
+            as_service=as_service,
         )
 
     def advance(self, seconds: float) -> None:
@@ -702,10 +703,25 @@ class TestService(unittest.TestCase):
         given_up = [line for line in self.logged if "bleibt verloren" in line]
         self.assertEqual(len(given_up), 1)
         self.assertGreater(self.asana_calls, calls)
-        self.assertEqual(self.notes, [])
+        # Jetzt muss der Nutzer handeln: eine Mitteilung, auch wenn die Neustarts still waren.
+        self.assertEqual(self.notes, [("Kalenderwache", watch.CAPPED_NOTICE)])
         # Ist der aelteste Neustart aus dem Zeitfenster gefallen, darf die Wache wieder neu starten.
         self.assertEqual(self.run_until(service, 6 * 3600), watch.EXIT_RESTART)
         self.assertGreater(self.time, 3 * 3600)
+
+    def test_in_the_foreground_lost_access_does_not_end_the_watch(self) -> None:
+        service = self.service(as_service=False)
+        service.start()
+        self.run_until(service, 60)
+        self.fake.denied = True
+        calls = self.asana_calls
+        self.assertIsNone(self.run_until(service, 6 * 3600))
+        lost = [line for line in self.logged if "Kalenderzugriff verloren" in line]
+        self.assertEqual(len(lost), 1)
+        self.assertIn("Neu starten hilft: im Terminal Strg+C und neu aufrufen", lost[0])
+        self.assertFalse(self.restarts.exists())  # verbraucht keine Neustarts des Dienstes
+        self.assertEqual(self.notes, [])
+        self.assertGreater(self.asana_calls, calls)
 
     def test_missing_access_at_start_keeps_asana_running(self) -> None:
         self.fake.denied = True
@@ -863,7 +879,7 @@ class TestLaunchAgent(unittest.TestCase):
     def test_plist_runs_the_watcher_with_this_python(self) -> None:
         plist = watch.agent_plist("/pfad/.venv/bin/python", Path("/pfad"), {"LOCAL_AGENTS_DB": "/x.db", "HOME": "/h"})
         self.assertEqual(plist["Label"], "local-agents.watch")
-        self.assertEqual(plist["ProgramArguments"], ["/pfad/.venv/bin/python", "-m", "local_agents.watch"])
+        self.assertEqual(plist["ProgramArguments"], ["/pfad/.venv/bin/python", "-m", "local_agents.watch", "dienst"])
         self.assertEqual(plist["WorkingDirectory"], "/pfad")
         self.assertEqual(plist["EnvironmentVariables"], {"LOCAL_AGENTS_DB": "/x.db"})
         self.assertEqual(plist["KeepAlive"], {"SuccessfulExit": False})
@@ -872,6 +888,17 @@ class TestLaunchAgent(unittest.TestCase):
         plist = watch.agent_plist("python", Path("/pfad"), {})
         self.assertNotEqual(watch.EXIT_RESTART, 0)  # kein "sauberes Ende", also neu starten
         self.assertGreaterEqual(plist["ThrottleInterval"], 60)
+
+    def test_only_launchd_starts_the_watch_as_a_service(self) -> None:
+        with (
+            mock.patch.object(watch, "load_profile", return_value=PROFILE),
+            mock.patch.object(watch, "serve", return_value=0) as serve,
+        ):
+            self.assertEqual(watch.main(["watch"]), 0)
+            self.assertEqual(watch.main(["watch", "dienst"]), 0)
+            with mock.patch("sys.stderr"):
+                self.assertEqual(watch.main(["watch", "falsch"]), 2)
+        self.assertEqual(serve.call_args_list, [mock.call(PROFILE, as_service=False), mock.call(PROFILE, as_service=True)])
 
     def test_no_environment_block_without_overrides(self) -> None:
         self.assertNotIn("EnvironmentVariables", watch.agent_plist("python", Path("/pfad"), {}))
