@@ -7,7 +7,8 @@ Aufruf: python -m local_agents.planner_agent [--stumm] ["Frage"]
 Ohne Frage waehlt der Code den Zeitraum (``planning.week_to_plan``): freitags
 bis sonntags die naechste Woche, montags bis donnerstags den Rest der
 laufenden Woche, solange sie nicht geplant ist; sonst wie bisher die naechste
-Woche. Dann plant der Agent ohne Modell (``plan_range``). Mit Frage ("Plane
+Woche. Dann plant der Agent ohne Modell (``plan_range``), und die Ausgabe
+beginnt mit der Aufgabenliste, ohne Kommentar des Modells. Mit Frage ("Plane
 die Woche ab dem 23.11.2026") waehlt das Modell den Zeitraum und kommentiert
 das Ergebnis.
 
@@ -26,8 +27,8 @@ still: Die Uebersicht steht nur im Terminal, die Antwort wird getippt. Getippt
 wird auch, wenn die Spracheingabe nichts hoert oder nicht funktioniert.
 Ohne Terminal (etwa als geplanter Lauf) entfaellt die Rueckfrage.
 
-Ohne Frage plant der Agent die kommende Woche. Je Termin entsteht eine Aufgabe
-"Vorbereitung", fertig ``lead_days`` Tage vor dem Termin (Profil, Standard 1).
+Je Termin entsteht eine Aufgabe "Vorbereitung", fertig ``lead_days`` Tage vor
+dem Termin (Profil, Standard 1).
 Interne Termine, die laut ``planning.py`` weichen sollten (Kundentag, interner
 Block bei Stress), bekommen zusaetzlich eine Aufgabe "Nachricht an <Organisator>",
 faellig ``move_lead_days`` Tage vorher (Standard 3), fruehestens heute.

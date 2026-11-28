@@ -50,7 +50,7 @@ Die Bausteine greifen so ineinander; alles läuft auf dem Rechner, auch Modell,
 Stimme und Spracherkennung. Einzige Ausnahme ist der freiwillige
 [Telegram-Kanal](#telegram-freiwillig) des Scrum Masters:
 
-1. **Planen** (`planner_agent`): liest die Termine der kommenden Woche und
+1. **Planen** (`planner_agent`): liest die Termine der anstehenden Woche und
    legt Aufgaben in der Agenten-Datenbank an, je Termin eine Vorbereitung und
    für interne Termine, die dem Kundenprojekt weichen sollten, eine Nachricht
    an den Organisator mit einigen Tagen Vorlauf.
@@ -309,9 +309,10 @@ Ohne Frage wählt der Code den Zeitraum, und zum Planen läuft kein Modell:
 | sonst | wie bisher die nächste Woche |
 
 So holt ein Montag nach, was am Freitag liegen geblieben ist; Termine, die
-schon begonnen haben, bekommen dabei keine Aufgabe mehr. Mit einer Frage wählt
-das lokale Modell den Zeitraum und kommentiert das Ergebnis in zwei, drei
-Sätzen.
+schon begonnen haben, bekommen dabei keine Aufgabe mehr. Ohne Frage beginnt
+die Ausgabe gleich mit der Aufgabenliste; einen Kommentar des Modells gibt es
+dann nicht mehr. Mit einer Frage wählt das lokale Modell den Zeitraum und
+kommentiert das Ergebnis in zwei, drei Sätzen.
 
 Der Agent kann beliebig oft laufen. Ein weiterer Lauf legt nichts doppelt an,
 sondern gleicht ab:
