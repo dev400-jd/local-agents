@@ -416,11 +416,13 @@ class Session:
         asana: Callable[["Session"], object] = live_asana,
         conversation: Callable[["Session"], ask.Conversation] = live_conversation,
         stories: Callable[[Profile], list] = scrum_master.all_stories,
+        journal: Callable[[], Journal] = Journal,
     ) -> None:
         self.channel, self.now, self.store, self.profile = channel, now, store, profile
         self.model_for = model_for
         self.fetch, self.mirror, self.status_line = fetch, mirror, status_line
         self.copy, self.asana_tools, self.conversation, self.stories = copy, asana, conversation, stories
+        self.journal = journal  # das Protokoll von Asana steuern, fuer /asana protokoll ohne Token
         self.later: set[int] = set()  # "spaeter": nur in dieser Sitzung
         self.chat: ask.Conversation | None = None
         self.resources = ExitStack()
@@ -688,12 +690,13 @@ class Session:
         if not argument:
             self.channel.say("Was soll in Asana geschehen? Etwa: /asana Leg die Aufgabe Folien bauen bis Freitag an")
             return
+        if argument == "protokoll":  # liest nur das lokale Protokoll: ohne Token, ohne Asana
+            with closing(self.journal()) as journal:
+                self.channel.say("\n".join(asana_actions.journal_lines(journal.rows())))
+            return
         now = self.now().astimezone()
         confirm = asana_confirm(self.channel)
         with self.asana_tools(self) as tools:
-            if argument == "protokoll":
-                self.channel.say("\n".join(asana_actions.journal_lines(tools.journal.rows())))
-                return
             if argument == "rueckgaengig":
                 result = asana_actions.undo_last(
                     self.profile, tools.transport, tools.writer, tools.journal, now, confirm, self.relay

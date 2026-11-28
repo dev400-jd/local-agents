@@ -190,7 +190,7 @@ Danach:
 | `/aufgaben [alle]` | offene Aufgaben, mit `alle` auch erledigte; gleicht vorher den Kalender ab (höchstens alle 10 Minuten) | nie |
 | `/erledigt N` | Aufgabe #N abhaken | nie |
 | `/notizen [Text]` | offene Bemerkungen; mit Text eine neue, wie beim [Scrum Master](#scrum-master-agent). Der Text wird immer vermerkt, auch mit „entfernen“ darin; `/notizen entfernen N` nimmt nur Bemerkung #N zurück | nur mit Text |
-| `/asana <Satz>` | eine Aktion in Asana wie [Asana steuern](#asana-steuern); auch `/asana rueckgaengig` und `/asana protokoll` | Satz übersetzen |
+| `/asana <Satz>` | eine Aktion in Asana wie [Asana steuern](#asana-steuern); auch `/asana rueckgaengig` und `/asana protokoll` (liest nur das lokale Protokoll, ohne Token) | Satz übersetzen |
 | `/modell` | welches Modell je Agent gilt, lokal oder außerhalb, und was hinausging | nie |
 | `/hilfe`, `/ende` | Übersicht; Sitzung beenden (auch Strg+D) | nie |
 

@@ -21,6 +21,7 @@ from local_agents import agent as defaults  # noqa: E402
 from local_agents import ask, llm, message_agent, session  # noqa: E402
 from local_agents.asana_actions import ATTACH_HINT, ATTACH_QUESTION, EXECUTE_QUESTION, Journal  # noqa: E402
 from local_agents.asana_describe import NoDescription  # noqa: E402
+from local_agents.asana_source import AsanaAccessError  # noqa: E402
 from local_agents.calendar_events import CalendarAccessError, Event  # noqa: E402
 from local_agents.planner_agent import MOVE, PREPARATION, plan_range, span_text  # noqa: E402
 from local_agents.profile import Context, Profile  # noqa: E402
@@ -130,10 +131,10 @@ class SessionCase(unittest.TestCase):
         channel = session.TerminalChannel(script, self.printed.append, interactive, discard=lambda: None)
         extra.setdefault("conversation", lambda s: self.fail("kein Gespräch erwartet"))
         extra.setdefault("stories", lambda profile: [])
+        extra.setdefault("asana", lambda meeting: self.tools)
         return session.Session(
             channel, lambda: NOW, self.store, self.profile, self.model_for,
-            fetch=self.fetch, mirror=None, copy=lambda text: self.copied.append(text) or True,
-            asana=lambda meeting: self.tools, **extra,
+            fetch=self.fetch, mirror=None, copy=lambda text: self.copied.append(text) or True, **extra,
         )
 
     def run_session(self, *answers: str, interactive: bool = True, **extra) -> Script:
@@ -363,6 +364,19 @@ class TestAsana(SessionCase):
         self.assertEqual(self.asana.written, [])
         self.assertEqual(self.synced, [])
         self.assertIn("Abgebrochen, nichts geändert.", self.text())
+
+    def test_protocol_reads_only_the_local_journal_without_token(self) -> None:
+        self.session(Script("j")).execute("/asana Schließe Angebot prüfen ab")
+        self.printed.clear()
+
+        def no_token(meeting: session.Session):
+            raise AsanaAccessError("Kein Asana-Token gefunden. (Test)")
+
+        # Wie python -m local_agents.asana_actions protokoll: ohne Token und ohne Asana.
+        self.session(Script(), asana=no_token, journal=lambda: self.journal).execute("/asana protokoll")
+        self.assertIn("Angebot prüfen", self.text())
+        self.assertNotIn("Token", self.text())
+        self.assertEqual(len(self.asana.written), 1)
 
     def test_j_executes_and_the_mirror_follows(self) -> None:
         self.session(Script("j")).execute("/asana Schließe Angebot prüfen ab")
