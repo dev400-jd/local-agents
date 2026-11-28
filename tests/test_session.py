@@ -405,6 +405,19 @@ class TestCommands(SessionCase):
         self.assertEqual(self.text().count(session.QUESTION_HINT), 2)
         self.assertIn("Antwort 2", self.text())
 
+    def test_typed_ahead_keys_are_dropped_before_every_approval_and_choice(self) -> None:
+        events: list[str] = []
+
+        def ask(prompt: str) -> str:
+            events.append("frage")
+            return "j"
+
+        channel = session.TerminalChannel(ask, events.append, discard=lambda: events.append("verworfen"))
+        card = session.Card("Ausführen? (j/n) ", (session.YES,), lines=("Plan",))
+        self.assertEqual(channel.approve(card).choice, "ja")
+        self.assertEqual(channel.choose("j/n? ", (session.YES, session.NO)), session.YES)
+        self.assertEqual(events, ["Plan", "verworfen", "frage", "verworfen", "frage"])
+
     def test_terminal_output_has_no_control_characters(self) -> None:
         said: list[str] = []
         session.TerminalChannel(Script(), said.append).say("Hallo\x1b[2J Welt\nzweite Zeile\x07")
