@@ -2424,16 +2424,16 @@ Was ein Agent dem Modell zeigt, steht im Code (`AGENT_CLASSES` in
 
 | Agent (`[models]`) | Was das Modell sieht |
 |---|---|
-| `kalender` | bei jedem Lauf alle Kontexte des Profils mit Kundennamen, dazu die Termine des Zeitraums (Terminliste bis 6.000 Zeichen) |
-| `asana` | alle Kontexte des Profils, deine Erwähnungen in Asana mit Aufgabe, Projekten, Autor und Auszug (bis 6.000 Zeichen) |
+| `kalender` | deine Frage, bei jedem Lauf alle Kontexte des Profils mit Kundennamen, dazu die Termine des Zeitraums (Terminliste bis 6.000 Zeichen) |
+| `asana` | deine Frage, alle Kontexte des Profils, deine Erwähnungen in Asana mit Aufgabe, Projekten, Autor und Auszug (bis 6.000 Zeichen) |
 | `planner` | deine Frage und je Tag die Zahl der Termine, keine Titel |
 | `rueckmeldung` | alle offenen Aufgabentitel samt Termintitel und vollem Namen des Organisators, Kundenkontext und deine Antwort |
 | `status` | die eine Aufgabe, die dran ist: Titel, Kontext, Fälligkeit; bei einer Verschiebe-Aufgabe steht im Titel der volle Name des Organisators; dazu deine Frage, wenn du eine stellst |
 | `termin` | ein Termin mit Titel, Zeit, Dauer, Zahl der Eingeladenen, Kontext, Projektbeschreibung und deiner Rolle |
-| `nachricht` | Vorname des Empfängers, Termintitel, Datum, Grund und deine Vorgaben; Kundenname und Stresslevel nimmt der Code heraus |
+| `nachricht` | Vorname des Empfängers, dein Vorname als Absender, Termintitel, Datum, Grund und deine Vorgaben; Kundenname und Stresslevel nimmt der Code heraus |
 | `stories` | bis zu 150 Überschriften einer Story-Datei, je 90 Zeichen |
 | `scrum_master` | Namen und Feature-Titel aller Stories aller Kontexte und deine Bemerkung (auch über Telegram) |
-| `fragen` | Einträge bis 9.000 Zeichen je Frage, ein genanntes Dokument bis 24.000: Stories, Vault- und SharePoint-Dokumente, Asana-Aufgaben mit Kommentaren und Autoren; bei Listenfragen zu Asana die Namen aller Asana-Projekte im Spiegel |
+| `fragen` | Einträge bis 9.000 Zeichen je Frage, ein genanntes Dokument bis 24.000: Stories, Vault- und SharePoint-Dokumente, Asana-Aufgaben mit Kommentaren und Autoren, Einordnungen von Terminen und übernommene Nachrichten samt Titel (Termintitel, Organisator, Kundenname, Stresslevel); bei Listenfragen zu Asana die Namen aller Asana-Projekte im Spiegel |
 | `asana_aufgaben` | deine Frage und die Namen aller Asana-Projekte im Spiegel (können Kundennamen enthalten) |
 | `asana_aktion` | dein Satz und die Abschnittsnamen des einen freigegebenen Projekts, keine Asana-Inhalte |
 | `asana_beschreibung` | der Aufgabenname und ein Dokument bis 9.000 Zeichen, mit großem Kontextfenster bis 24.000 |
@@ -2445,7 +2445,7 @@ Ein Modell außerhalb mit großem Kontextfenster (laut Modellprofil, etwa
 Teilnehmerlisten aus dem Kalender, der Suchindex als Ganzes (Embeddings
 bleiben lokal), Ton und Stimme. Namen von Personen gehen dagegen hinaus, wo
 sie im Inhalt stehen: der Organisator eines Termins im Titel von
-Verschiebe-Aufgaben (`rueckmeldung`, `status`), Teilnehmer in Protokollen und
+Verschiebe-Aufgaben (`rueckmeldung`, `status`, `fragen`), Teilnehmer in Protokollen und
 Dokumenten (`fragen`, `asana_beschreibung`), Autoren und Zuständige in Asana
 (`asana`, `fragen`).
 

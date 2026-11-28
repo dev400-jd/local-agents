@@ -531,7 +531,8 @@ class TestClaudeSubscription(LlmCase):
         self.assertEqual(model.wrapped.model_name, "sonnet")
         self.assertEqual(self.notices, [
             "Hinweis: fragen läuft über Claude-Abo (sonnet); deine Eingaben, Stories, Dokumente, Asana-Inhalte, "
-            "Asana-Projektnamen, Namen Dritter, Arbeitsstand verlassen den Rechner. Übersicht: python -m local_agents.llm"
+            "Asana-Projektnamen, Termine, Kundennamen, Namen Dritter, Arbeitsstand verlassen den Rechner. "
+            "Übersicht: python -m local_agents.llm"
         ])
 
     def test_measuring_needs_the_login_but_no_consent(self) -> None:
@@ -719,6 +720,19 @@ class TestTables(unittest.TestCase):
         for agent, data in llm.AGENT_CLASSES.items():
             self.assertTrue(data.classes and data.detail and data.label, agent)
             self.assertLessEqual(set(data.classes), set(llm.CLASSES), agent)
+
+    def test_notice_names_what_the_code_sends(self) -> None:
+        # Wer die Frage als Prompt nimmt, nennt "deine Eingaben".
+        for agent in ("kalender", "asana", "planner", "status", "fragen", "asana_aufgaben", "asana_aktion", "datei"):
+            self.assertIn("eigener_text", llm.AGENT_CLASSES[agent].classes, agent)
+        # Einordnungen und uebernommene Nachrichten im Suchindex tragen Termintitel, Organisator,
+        # Kundenname und Stresslevel (search.store_passages); fragen schickt sie mit.
+        fragen = llm.AGENT_CLASSES["fragen"]
+        self.assertLessEqual({"termine", "kundenprofil", "personen"}, set(fragen.classes))
+        for words in ("Einordnungen von Terminen", "Kundenname", "Stresslevel"):
+            self.assertIn(words, fragen.detail)
+        # Der Nachrichten-Agent nennt dem Modell den Absender (message_agent.facts).
+        self.assertIn("dein Vorname als Absender", llm.AGENT_CLASSES["nachricht"].detail)
 
     def test_presets_only_name_known_agents(self) -> None:
         self.assertEqual(set(llm.PRESETS), {"Steuern", "Tag", "Wissen", "Alle"})

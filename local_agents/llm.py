@@ -387,15 +387,15 @@ class AgentData:
 AGENT_CLASSES: dict[str, AgentData] = {
     "kalender": AgentData(
         "Kalender-Agent",
-        ("person", "kundenprofil", "termine"),
-        "Bei jedem Lauf alle Kontexte des Profils, dazu die Termine des gefragten Zeitraums "
+        ("eigener_text", "person", "kundenprofil", "termine"),
+        "Deine Frage, bei jedem Lauf alle Kontexte des Profils, dazu die Termine des gefragten Zeitraums "
         "(Terminliste bis 6.000 Zeichen).",
     ),
     "asana": AgentData(
         "Asana-Agent",
-        ("person", "kundenprofil", "asana_inhalte", "asana_namen", "personen"),
-        "Bei jedem Lauf alle Kontexte des Profils, dazu deine Erwähnungen in Asana mit Aufgabe, Projekten, "
-        "Autor und Auszug (bis 6.000 Zeichen).",
+        ("eigener_text", "person", "kundenprofil", "asana_inhalte", "asana_namen", "personen"),
+        "Deine Frage, bei jedem Lauf alle Kontexte des Profils, dazu deine Erwähnungen in Asana mit Aufgabe, "
+        "Projekten, Autor und Auszug (bis 6.000 Zeichen).",
     ),
     "planner": AgentData(
         "Planungs-Agent", ("eigener_text", "planzahlen"), "Deine Frage und je Tag die Zahl der Termine."
@@ -420,8 +420,8 @@ AGENT_CLASSES: dict[str, AgentData] = {
     "nachricht": AgentData(
         "Nachrichten-Agent",
         ("eigener_text", "termine", "personen", "abgeleitet"),
-        "Vorname des Empfängers, Termintitel, Datum, Grund und deine Vorgaben; Kundenname und Stresslevel "
-        "nimmt der Code heraus.",
+        "Vorname des Empfängers, dein Vorname als Absender, Termintitel, Datum, Grund und deine Vorgaben; "
+        "Kundenname und Stresslevel nimmt der Code heraus.",
     ),
     "stories": AgentData(
         "Story-Erkennung", ("stories",), "Bis zu 150 Überschriften einer Story-Datei, je die ersten 90 Zeichen."
@@ -433,10 +433,15 @@ AGENT_CLASSES: dict[str, AgentData] = {
     ),
     "fragen": AgentData(
         "Gesprächs-Agent",
-        ("eigener_text", "stories", "dokumente", "asana_inhalte", "asana_namen", "personen", "abgeleitet"),
+        (
+            "eigener_text", "stories", "dokumente", "asana_inhalte", "asana_namen", "termine", "kundenprofil",
+            "personen", "abgeleitet",
+        ),
         "Je Frage Einträge bis 9.000 Zeichen; ein genanntes Dokument mit großem Kontextfenster bis 24.000 "
         "Zeichen. Dazu Gliederung und die letzten Wortwechsel. Bei Listenfragen zu Asana die Namen aller "
-        "Asana-Projekte im Spiegel.",
+        "Asana-Projekte im Spiegel. Aus dem Arbeitsstand auch Einordnungen von Terminen (Termintitel) und "
+        "übernommene Nachrichten mit dem Titel der Verschiebe-Aufgabe (Organisator, Termin, Kundenname, "
+        "Stresslevel).",
     ),
     "asana_aufgaben": AgentData(
         "Asana-Abfrage", ("eigener_text", "asana_namen"), "Deine Frage und die Namen aller Asana-Projekte im Spiegel."
@@ -475,8 +480,8 @@ TELEGRAM_TOO = (
 )
 # Fassung der Hinweise. Aendert sich ein Text oben, ist die Freigabe neu faellig:
 # Fassung erhoehen und den Fingerabdruck anpassen (ein Test nennt den neuen Wert).
-NOTICE_VERSION = 3
-NOTICE_FINGERPRINT = "54b13f8ad2fc0d9e"
+NOTICE_VERSION = 4
+NOTICE_FINGERPRINT = "938f040a99be1e04"
 # Die Rueckmeldung auf den Plan nimmt ohne eigenen Eintrag das Modell des Planers, braucht aber eine eigene
 # Freigabe. Steht nicht im Hinweis selbst, sondern davor, wenn nur planner gewaehlt ist.
 PLANNER, FEEDBACK = "planner", "rueckmeldung"
