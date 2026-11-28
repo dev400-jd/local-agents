@@ -429,10 +429,12 @@ def _state_text(state: State, now: datetime) -> str:
     return f"{kind}{times}, zuletzt ok {last} – {state.error}"
 
 
-def _todo(state: State, now: datetime, asana_minutes: int) -> str:
+def _todo(state: State, now: datetime, asana_minutes: int, plan_auto: bool = True) -> str:
     """Was zu tun ist, wenn diese Zeile des Dienstes Handeln verlangt; sonst leer."""
     label = LABELS[state.source]
     if state.error_kind == OFF or (state.source == ASANA and asana_minutes <= 0):
+        return ""
+    if state.source == PLAN and not plan_auto:
         return ""
     if state.error_kind == ACCESS:
         return f"{label}: {ACCESS_HINTS.get(state.source, state.error)}"
@@ -453,13 +455,16 @@ def _todo(state: State, now: datetime, asana_minutes: int) -> str:
     return ""
 
 
-def health_lines(states: list[State], now: datetime, asana_minutes: int = 30) -> tuple[list[str], int]:
+def health_lines(
+    states: list[State], now: datetime, asana_minutes: int = 30, plan_auto: bool = True
+) -> tuple[list[str], int]:
     """Zeilen fuer ``watch status`` und Exit-Code: 0 alles ok, 1 Handlungsbedarf, 2 kein Lebenszeichen.
 
     Kalender, Asana und Vorplanung werden nur nach den Zeilen des Dienstes
     bewertet. Index und Zeilen aus dem Terminal stehen nur zur Information da
     und aendern den Exit-Code nicht. ``asana_minutes`` ist ``sync_minutes``
-    aus dem Profil (0 = Asana nur von Hand, dann nicht bewertet).
+    aus dem Profil (0 = Asana nur von Hand, dann nicht bewertet), ``plan_auto``
+    ist ``auto`` unter ``[planning]`` (aus: Vorplanung nicht bewertet).
     """
     now = _aware(now)
     lines: list[str] = []
@@ -483,7 +488,7 @@ def health_lines(states: list[State], now: datetime, asana_minutes: int = 30) ->
         info = "" if judged else " (nur zur Information)"
         lines.append(f"{LABELS.get(state.source, state.source)} ({where}): {_state_text(state, now)}{info}")
         if judged:
-            hint = _todo(state, now, asana_minutes)
+            hint = _todo(state, now, asana_minutes, plan_auto)
             if hint:
                 todo.append(hint)
                 code = max(code, 1)

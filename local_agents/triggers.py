@@ -44,6 +44,7 @@ RETRY_SECONDS = 15 * 60.0
 NOTICE_TITLE = "Wochenplan"
 APPROVE_HINT = "absegnen in Mein Tag (python -m local_agents) oder mit python -m local_agents.planner_agent absegnen"
 EMPTY_WEEK = "Der Kalender liefert für die Woche keine Termine; vielleicht ist das Konto noch nicht geladen."
+OFF_TEXT = "Vorplanung im Profil abgeschaltet (auto = false unter [planning])."
 
 
 @dataclass(frozen=True)
@@ -114,17 +115,26 @@ def fully_planned(store: Store, start: date, end: date) -> bool:
     return all(start + timedelta(days=offset) in planned for offset in range((end - start).days + 1))
 
 
-def week_due(now: datetime, store: Store, at: tuple[int, int, int]) -> tuple[date, date] | None:
-    """Der Zeitraum, den der Dienst jetzt vorplanen soll; None, wenn nichts zu tun ist.
+def week_in_question(now: datetime, store: Store, at: tuple[int, int, int]) -> tuple[date, date] | None:
+    """Um welchen Zeitraum es bei der Vorplanung gerade geht, ob schon geplant oder nicht.
 
     Im Fenster (``window_week``) die Woche ab dem naechsten Montag, montags bis
-    donnerstags sonst der ungeplante Rest der laufenden Woche. Nichts, wenn
-    alle Tage schon geplant sind (etwa von Hand) oder die Woche schon einmal
-    vorgeplant wurde (Tabelle ``triggers``).
+    donnerstags sonst der ungeplante Rest der laufenden Woche; None ausserhalb.
     """
     span = window_week(now, at)
     if span is None and now.weekday() < PLAN_AHEAD_FROM:
         span = week_to_plan(now.date(), store)
+    return span
+
+
+def week_due(now: datetime, store: Store, at: tuple[int, int, int]) -> tuple[date, date] | None:
+    """Der Zeitraum, den der Dienst jetzt vorplanen soll; None, wenn nichts zu tun ist.
+
+    Der Zeitraum aus ``week_in_question``, ausser alle Tage sind schon geplant
+    (etwa von Hand) oder die Woche wurde schon einmal vorgeplant (Tabelle
+    ``triggers``).
+    """
+    span = week_in_question(now, store, at)
     if span is None or fully_planned(store, *span) or has_fired(store, WEEK, week_key(span[0])):
         return None
     return span
@@ -153,6 +163,12 @@ class WeekPlanner:
     eine leere Woche als noch nicht geladenes Konto, und der Dienst versucht
     es in 15 Minuten wieder, statt eine leere Woche als geplant zu merken.
     ``now`` ist lokale Zeit ohne Zeitzone, wie beim Kalenderabgleich.
+
+    Die Zeile ``plan`` der Frische zeigt immer den heutigen Stand: Ist nichts
+    mehr vorzuplanen (die Woche wurde inzwischen anders geplant, oder nichts
+    ist faellig), loescht der Dienst einen alten Fehlschlag; mit ``auto =
+    false`` traegt er ``aus`` ein. Sonst verlangte ``watch status`` bis zur
+    naechsten Vorplanung Handeln, das nichts aendert.
     """
 
     def __init__(
@@ -170,11 +186,16 @@ class WeekPlanner:
         self.now, self.wall, self.ready = now, wall, ready
         self.next_check: float | None = None  # Wanduhr: vorher nicht wieder pruefen
         self.last_error = ""
+        self.off_noted = False  # "aus" fuer diesen Profilstand schon eingetragen
 
     def tick(self) -> bool:
         """Plant vor, wenn es an der Zeit ist; True, wenn ein Versuch lief."""
         if not self.profile.plan_auto:
+            if not self.off_noted:
+                freshness.record_error(self.open_store, freshness.PLAN, freshness.SERVICE, OFF_TEXT, freshness.OFF, self.now())
+                self.off_noted = True
             return False
+        self.off_noted = False
         moment = self.wall()
         if self.next_check is not None and 0 < self.next_check - moment <= RETRY_SECONDS:
             return False  # eine zurueckgestellte Uhr wartet nicht laenger als RETRY_SECONDS
@@ -184,6 +205,7 @@ class WeekPlanner:
         try:
             span = week_due(now, store, self.profile.plan_auto_at)
             if span is None:
+                self._settled(store, now)
                 return False
             self.next_check = moment + RETRY_SECONDS  # scheitert es, erst in 15 Minuten wieder
             with freshness.recording(store, freshness.PLAN, freshness.SERVICE, now=lambda: now) as attempt:
@@ -209,6 +231,16 @@ class WeekPlanner:
         if self.profile.watch_notify:
             self.notify(notice(count, *span), NOTICE_TITLE)
         return True
+
+    def _settled(self, store: Store, now: datetime) -> None:
+        """Nichts vorzuplanen: einen alten Fehlschlag (oder ``aus``) in der Frische aufraeumen."""
+        state = freshness.find(freshness.read_all(store), freshness.PLAN, freshness.SERVICE)
+        if state is None or state.ok:
+            return
+        span = week_in_question(now, store, self.profile.plan_auto_at)
+        detail = f"Woche {span_label(*span)} schon geplant" if span else "nichts vorzuplanen"
+        freshness.record_ok(store, freshness.PLAN, freshness.SERVICE, now, detail)
+        self.last_error = ""
 
     def _failed(self, now: datetime, span: tuple[date, date], text: str) -> None:
         # Dieselbe Stoerung nicht alle 15 Minuten wiederholen.

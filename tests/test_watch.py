@@ -1126,7 +1126,17 @@ class TestStatus(unittest.TestCase):
             launchctl=self.launchctl, target=lambda: "gui/501", plist_path=self.plist, expected=lambda: self.expected,
             log_path=self.log, open_store=self.open_store, load=broken, now=lambda: self.NOW, out=self.printed.append,
         )
-        self.assertIn("Profil nicht lesbar, Asana mit 30 Minuten bewertet: profile.toml: kaputt", self.printed[0])
+        self.assertIn(
+            "Profil nicht lesbar, Asana mit 30 Minuten und die Vorplanung als eingeschaltet bewertet: profile.toml: kaputt",
+            self.printed[0],
+        )
+
+    def test_switched_off_pre_planning_is_not_judged(self) -> None:
+        self.healthy()
+        self.record(lambda store: freshness.record_error(store, freshness.PLAN, freshness.SERVICE, CalendarAccessError("Kein Zugriff."), now=self.NOW))
+        self.assertEqual(self.status(), 1)
+        self.assertIn("Zu tun: Vorplanung: Kalenderfreigabe für Python prüfen", self.printed[-1])
+        self.assertEqual(self.status(dataclasses.replace(PROFILE, plan_auto=False)), 0)
 
 
 if __name__ == "__main__":

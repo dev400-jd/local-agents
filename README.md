@@ -853,7 +853,10 @@ Modell und nur in der lokalen Datenbank:
   `plan`), neuer Versuch nach 15 Minuten. Liefert der Kalender für die Woche
   gar nichts und hat er im Dienst noch nie geliefert (Konto noch nicht
   geladen), wartet der Dienst ebenso, statt eine leere Woche als geplant zu
-  merken.
+  merken. Ist danach nichts mehr vorzuplanen, etwa weil du die Woche von
+  Hand geplant hast, räumt der Dienst den Fehlschlag auf („Woche 30.11.–06.12.
+  schon geplant"); `watch status` verlangt dann nichts mehr. Mit `auto =
+  false` steht `aus` in der Frische.
 
 Einstellen im Profil, gilt ohne Neustart:
 
@@ -939,7 +942,8 @@ Index und Terminal-Zeilen stehen nur zur Information da.
 | 1 | Handlungsbedarf: Kalenderfreigabe oder Asana-Token fehlt, eine Quelle des Dienstes ist veraltet (Kalender über 45 Minuten, Asana über das Doppelte von `sync_minutes`, mindestens 2 Stunden) oder gestört, länger als 6 Stunden offline, Dienstbeschreibung veraltet |
 | 2 | nicht eingerichtet, nicht geladen oder seit über 3 Minuten kein Lebenszeichen (Herzschlag) |
 
-Asana mit `sync_minutes = 0` wird nicht bewertet. Direkt nach dem Aufwachen
+Asana mit `sync_minutes = 0` und die Vorplanung mit `auto = false` werden
+nicht bewertet. Direkt nach dem Aufwachen
 kann für eine Minute Exit 2 stehen, bis der Dienst wieder schlägt.
 
 ### Die Datenbank

@@ -169,6 +169,50 @@ class TestWeekPlanner(PlannerCase):
     def test_switched_off_does_nothing(self) -> None:
         self.assertFalse(self.planner(dataclasses.replace(PROFILE, plan_auto=False)).tick())
         self.assertEqual((self.fetched, self.notes), ([], []))
+        self.assertEqual((self.plan_row().error_kind, self.plan_row().error), ("aus", triggers.OFF_TEXT))
+
+    def health(self) -> tuple[list[str], int]:
+        """``watch status`` fuer einen Dienst mit Herzschlag und gutem Kalender."""
+        moment = self.now.astimezone()
+
+        def judge(store: Store) -> tuple[list[str], int]:
+            freshness.record_ok(store, freshness.HEARTBEAT, freshness.SERVICE, moment, "PID 4711")
+            freshness.record_ok(store, freshness.CALENDAR, freshness.SERVICE, moment, "keine Änderungen")
+            return freshness.health_lines(freshness.read_all(store), moment, 0)
+
+        return self.stored(judge)
+
+    def test_an_old_failure_is_cleared_once_the_week_is_planned_otherwise(self) -> None:
+        self.failure = CalendarAccessError("Kein Zugriff auf den Kalender.")
+        planner = self.planner()
+        self.assertTrue(planner.tick())
+        lines, code = self.health()
+        self.assertEqual(code, 1)
+        self.assertIn("Zu tun: Vorplanung: Kalenderfreigabe", lines[-1])
+        self.stored(lambda store: store.mark_planned(*NEXT_WEEK))  # von Hand im Terminal
+        self.wall, self.now = 900.0, FRIDAY + timedelta(minutes=15)
+        self.assertFalse(planner.tick())
+        row = self.plan_row()
+        self.assertEqual((row.ok, row.detail), (True, "Woche 30.11.–06.12. schon geplant"))
+        self.assertEqual(self.health()[1], 0)
+        self.assertEqual(len(self.fetched), 1)  # nicht noch einmal gelesen
+        self.assertEqual(self.notes, [])
+
+    def test_switching_off_after_a_failure_clears_the_need_to_act(self) -> None:
+        self.failure = CalendarAccessError("Kein Zugriff auf den Kalender.")
+        planner = self.planner()
+        planner.tick()
+        planner.profile = dataclasses.replace(PROFILE, plan_auto=False)  # Profil neu geladen
+        self.wall = 900.0
+        self.assertFalse(planner.tick())
+        self.assertEqual(self.plan_row().error_kind, "aus")
+        self.assertEqual(self.health()[1], 0)
+        # Wieder eingeschaltet, aber nichts faellig (Mittwoch, Woche geplant): "aus" verschwindet.
+        self.stored(lambda store: store.mark_planned(date(2026, 11, 30), date(2026, 12, 6)))
+        planner.profile = PROFILE
+        self.now, self.wall = datetime(2026, 12, 2, 11, 0), 1800.0
+        self.assertFalse(planner.tick())
+        self.assertEqual((self.plan_row().ok, self.plan_row().detail), (True, "nichts vorzuplanen"))
 
     def test_notice_has_numbers_only(self) -> None:
         self.planner().tick()

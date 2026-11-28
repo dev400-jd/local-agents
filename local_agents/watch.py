@@ -938,10 +938,11 @@ def status(
     state = launchd_state(launchctl, target(), plist_path, expected())
     lines, todo, code = service_lines(state, read_restarts(open_store), moment)
     try:
-        minutes = load().asana_sync_minutes
+        profile = load()
+        minutes, plan_auto = profile.asana_sync_minutes, profile.plan_auto
     except ProfileError as exc:
-        lines.append(f"Profil nicht lesbar, Asana mit 30 Minuten bewertet: {exc}")
-        minutes = 30
+        lines.append(f"Profil nicht lesbar, Asana mit 30 Minuten und die Vorplanung als eingeschaltet bewertet: {exc}")
+        minutes, plan_auto = 30, True
     try:
         store = open_store()
         try:
@@ -951,7 +952,7 @@ def status(
     except (sqlite3.Error, OSError) as exc:
         lines.append(f"Agenten-Datenbank nicht lesbar: {exc}")
         states = []
-    health, health_code = freshness.health_lines(states, moment, minutes)
+    health, health_code = freshness.health_lines(states, moment, minutes, plan_auto)
     if health_code == 2 and state.loaded:
         todo.append(f"Kein Lebenszeichen, obwohl launchd den Dienst kennt: neu starten mit {INSTALL_HINT}, dann Protokoll prüfen.")
     lines += [line for line in health if not line.startswith("Zu tun: ")]
