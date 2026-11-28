@@ -75,6 +75,37 @@ class TestWatcher(unittest.TestCase):
         self.assertFalse(self.at(150))
         self.assertTrue(self.at(200))
 
+    def test_again_syncs_at_the_given_time_without_a_change(self) -> None:
+        self.at(0)
+        self.watcher.again(30)
+        self.assertFalse(self.at(29))
+        self.assertTrue(self.at(30))
+        self.assertFalse(self.at(31))  # nur einmal
+        self.watcher.again()
+        self.assertTrue(self.at(31))
+        self.assertEqual(self.runs, 3)
+
+
+class TestWake(unittest.TestCase):
+    def test_a_jump_of_the_wall_clock_means_sleep(self) -> None:
+        self.assertEqual(watch.slept(100.0, 130.0), 0.0)  # Schwankung, kein Schlaf
+        self.assertEqual(watch.slept(100.0, 100.0 + 9 * 3600), 9 * 3600)
+        self.assertEqual(watch.slept(100.0, 100.0 - 3600), 0.0)  # Uhr zurueckgestellt
+
+    def test_check_measures_since_the_last_call(self) -> None:
+        clocks = {"wall": 1000.0, "mono": 10.0}
+        wake = watch.Wake(lambda: clocks["wall"], lambda: clocks["mono"])
+        clocks["wall"] += 5
+        clocks["mono"] += 5
+        self.assertEqual(wake.check(), 0.0)
+        clocks["wall"] += 9 * 3600 + 40 * 60  # die Laufzeituhr steht im Ruhezustand
+        self.assertEqual(wake.check(), 9 * 3600 + 40 * 60)
+        self.assertEqual(wake.check(), 0.0)
+
+    def test_duration_text(self) -> None:
+        self.assertEqual(watch.duration_text(9 * 3600 + 40 * 60 + 12), "9 Std 40 Min")
+        self.assertEqual(watch.duration_text(25 * 60), "25 Min")
+
 
 class FakeKit:
     """Ersatz fuer EventKit: Freigabestatus und Antwort von macOS auf die Anfrage."""
@@ -358,6 +389,15 @@ class TestAsanaSync(unittest.TestCase):
         self.assertFalse(self.at(300))
         self.assertTrue(self.at(1800))
 
+    def test_waking_up_syncs_after_the_grace_period(self) -> None:
+        self.assertTrue(self.at(0))
+        self.time = 600
+        self.asana.wake(45)
+        self.assertFalse(self.at(644))
+        self.assertTrue(self.at(645))
+        self.assertFalse(self.at(645 + 1799))
+        self.assertTrue(self.at(645 + 1800))
+
     def test_raw_connection_reset_does_not_end_the_tick(self) -> None:
         self.fail = ConnectionResetError(54, "Connection reset by peer")
         self.assertTrue(self.at(0))
@@ -485,6 +525,7 @@ class TestService(unittest.TestCase):
         store.mark_planned(START, END)
         store.close()
         self.time = 0.0
+        self.slept = 0.0  # so weit ist die Wanduhr der Laufzeituhr voraus
         self.fake = FakeCalendar([meeting(17, "10:00", "Review", uid="r")])
         self.notes: list[tuple[str, str]] = []
         self.logged: list[str] = []
@@ -528,6 +569,7 @@ class TestService(unittest.TestCase):
             self.logged.append,
             notify=lambda text, title: self.notes.append((title, text)),
             clock=clock,
+            wall=lambda: self.time + self.slept,
             now=self.now,
             wait=self.advance,
             load=lambda: profile,
@@ -597,6 +639,21 @@ class TestService(unittest.TestCase):
         self.fake.denied = False
         self.run_until(service, 3 * 3600)
         self.assertEqual(self.fake.opened, ["store1"])
+
+    def test_waking_up_syncs_calendar_at_once_and_asana_after_the_grace(self) -> None:
+        service = self.service()
+        service.start()
+        self.run_until(service, 120)
+        reads, calls = self.fake.reads, self.asana_calls
+        self.slept += 9 * 3600 + 40 * 60
+        service.step()
+        self.assertTrue(self.logged[-1].endswith("Aufgewacht nach 9 Std 40 Min."))
+        self.assertEqual((self.fake.reads, self.asana_calls), (reads + 1, calls))
+        service.step()  # 30 Sekunden: Asana wartet noch auf das Netz
+        self.assertEqual(self.asana_calls, calls)
+        service.step()
+        self.assertGreater(self.asana_calls, calls)
+        self.assertEqual(self.fake.reads, reads + 1)
 
     def test_switched_off_calendar_keeps_asana_running(self) -> None:
         service = self.service(dataclasses.replace(PROFILE, sync_enabled=False))

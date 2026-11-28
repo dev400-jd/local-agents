@@ -9,8 +9,10 @@ Aufruf:
 macOS meldet jede Aenderung am Kalender (EKEventStoreChangedNotification). Die
 Wache wartet danach einige Sekunden, bis Ruhe ist, und ruft den Abgleich aus
 ``sync.py`` auf. Zusaetzlich gleicht sie beim Start und alle 30 Minuten ab,
-falls eine Meldung verloren ging (etwa im Ruhezustand). Ein Modell braucht sie
-nicht.
+falls eine Meldung verloren ging, und sofort nach dem Aufwachen aus dem
+Ruhezustand (Asana 45 Sekunden spaeter, damit das Netz steht). Das Aufwachen
+erkennt sie am Sprung der Wanduhr gegenueber ``time.monotonic``, das im
+Ruhezustand stillsteht. Ein Modell braucht sie nicht.
 
 Nebenbei haelt die Wache den Asana-Spiegel aktuell (asana_mirror.py): alle 30
 Minuten, wenn es den Spiegel schon gibt. Einstellen oder abschalten mit
@@ -76,6 +78,11 @@ RESTART_LIMIT = 3
 RESTART_WINDOW = timedelta(hours=6)
 # "Voruebergehend gescheitert" (EX_TEMPFAIL): launchd startet die Wache neu.
 EXIT_RESTART = 75
+# Springt die Wanduhr gegenueber der Laufzeituhr um mehr als so viele Sekunden
+# vor, hat der Rechner geschlafen.
+WAKE_JUMP_SECONDS = 60.0
+# Nach dem Aufwachen bekommt das Netz so lange Zeit, bevor Asana gefragt wird.
+WAKE_GRACE_SECONDS = 45.0
 LOST_NOTICE = (
     "Kalenderzugriff im Hintergrund verloren, die Wache startet neu. Kommt das wieder: "
     "Freigabe für Python prüfen (Systemeinstellungen → Datenschutz & Sicherheit → Kalender) "
@@ -227,6 +234,39 @@ def write_restarts(path: Path, moments: list[datetime]) -> None:
         pass  # ohne Gedaechtnis gilt nur noch die Regel "lief schon, zehn Minuten Fehlschlaege"
 
 
+def slept(previous_offset: float, offset: float, jump: float = WAKE_JUMP_SECONDS) -> float:
+    """Sekunden im Ruhezustand zwischen zwei Messungen; 0, wenn der Rechner wach blieb.
+
+    ``offset`` ist Wanduhr minus Laufzeituhr (``time.time() - time.monotonic()``).
+    Die Laufzeituhr steht auf macOS im Ruhezustand still (mach_absolute_time),
+    die Wanduhr laeuft weiter: Der Abstand waechst um die Schlafdauer. Eine
+    zurueckgestellte Uhr (negativer Sprung) zaehlt nicht.
+    """
+    gap = offset - previous_offset
+    return gap if gap > jump else 0.0
+
+
+class Wake:
+    """Erkennt das Aufwachen aus dem Ruhezustand am Sprung der Wanduhr, ohne Meldung von macOS."""
+
+    def __init__(self, wall: Callable[[], float] = time.time, clock: Callable[[], float] = time.monotonic) -> None:
+        self.wall, self.clock = wall, clock
+        self.offset = wall() - clock()
+
+    def check(self) -> float:
+        """Sekunden im Ruhezustand seit dem letzten Aufruf; 0 ohne Ruhezustand."""
+        offset = self.wall() - self.clock()
+        gap = slept(self.offset, offset)
+        self.offset = offset
+        return gap
+
+
+def duration_text(seconds: float) -> str:
+    """Dauer fuer das Protokoll: "25 Min" oder "9 Std 40 Min"."""
+    minutes = int(seconds // 60)
+    return f"{minutes} Min" if minutes < 60 else f"{minutes // 60} Std {minutes % 60} Min"
+
+
 def retry_minutes(failures: int, minutes: int) -> int:
     """Wartezeit bis zum naechsten Asana-Abgleich nach ``failures`` voruebergehenden Fehlschlaegen in Folge.
 
@@ -261,8 +301,14 @@ class AsanaSync:
         self.log = log
         self.connect, self.clock, self.now, self.exists, self.open_mirror = connect, clock, now, exists, open_mirror
         self.synced_at: float | None = None
+        self.hold_until: float | None = None  # nach dem Aufwachen: Schonfrist fuer das Netz
         self.last_error = ""
         self.failures = 0  # voruebergehende Fehlschlaege in Folge
+
+    def wake(self, grace: float = WAKE_GRACE_SECONDS) -> None:
+        """Nach dem Aufwachen: abgleichen, sobald das Netz ``grace`` Sekunden Zeit hatte."""
+        self.synced_at = None
+        self.hold_until = self.clock() + grace
 
     def tick(self) -> bool:
         """Gleicht ab, wenn es an der Zeit ist; True, wenn ein Abgleich versucht wurde."""
@@ -271,7 +317,9 @@ class AsanaSync:
         wait = retry_minutes(self.failures, minutes) * 60
         if minutes <= 0 or (self.synced_at is not None and moment - self.synced_at < wait):
             return False
-        self.synced_at = moment
+        if self.hold_until is not None and moment < self.hold_until:
+            return False
+        self.synced_at, self.hold_until = moment, None
         if not self.exists():
             return False
         stamp = f"{self.now():%d.%m. %H:%M}"
@@ -456,6 +504,7 @@ class Service:
         log: Callable[[str], None],
         notify: Callable[[str, str], None] = notify,
         clock: Callable[[], float] = time.monotonic,
+        wall: Callable[[], float] = time.time,
         now: Callable[[], datetime] = lambda: datetime.now().astimezone(),
         wait: Callable[[float], None] = wait,
         load: Callable[[], Profile] = load_profile,
@@ -465,6 +514,7 @@ class Service:
         self.log, self.notify, self.now, self.wait, self.load = log, notify, now, wait, load
         self.restarts = restarts or restarts_path()
         self.watcher = Watcher(self.run_calendar, clock)
+        self.wake = Wake(wall, clock)
         calendar.on_change = self.watcher.changed
         reporter.fetch = calendar.fetch
         self.guard = Guard(log, now)
@@ -491,8 +541,14 @@ class Service:
             self.watcher.again(CALENDAR_RETRY_SECONDS)
 
     def step(self) -> int | None:
-        """Eine Runde: warten, Kalender, Asana. Ein Exit-Code heisst: Wache beenden."""
+        """Eine Runde: warten, Aufwachen erkennen, Kalender, Asana. Ein Exit-Code heisst: Wache beenden."""
         self.wait(1.0)
+        gap = self.wake.check()
+        if gap:
+            # Die 30 Minuten zaehlen nur Wachzeit: nach dem Ruhezustand sofort abgleichen.
+            self.log(f"{self.now():%d.%m. %H:%M} Aufgewacht nach {duration_text(gap)}.")
+            self.watcher.again()
+            self.asana.wake(WAKE_GRACE_SECONDS)
         self.guard("Kalenderabgleich", self.watcher.tick)
         if self.calendar.lost():
             code = self.calendar_lost()

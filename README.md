@@ -562,7 +562,8 @@ Die Kalenderwache (`watch.py`) gleicht ab, sobald sich der Kalender ändert,
 ohne dass du etwas aufrufst. macOS meldet jede Änderung
 (`EKEventStoreChangedNotification`); die Wache wartet fünf Sekunden Ruhe ab und
 startet dann denselben Abgleich. Zusätzlich gleicht sie beim Start und alle 30
-Minuten ab, falls eine Meldung verloren ging. Ein Modell braucht sie nicht.
+Minuten ab, falls eine Meldung verloren ging, und sofort nach dem Aufwachen
+aus dem Ruhezustand. Ein Modell braucht sie nicht.
 
 ```bash
 .venv/bin/python -m local_agents.watch einrichten   # als Hintergrunddienst einrichten und starten
@@ -600,7 +601,7 @@ Was dabei zu beachten ist:
 
 - **Nach einem Update des Codes** einmal neu `einrichten`: Der laufende Dienst
   arbeitet sonst mit dem alten Stand weiter. Das gilt auch für die
-  Änderungen vom 28.11. (Netzfehler, Kalenderzugriff): einmal
+  Änderungen vom 28.11. (Netzfehler, Kalenderzugriff, Ruhezustand): einmal
   `.venv/bin/python -m local_agents.watch einrichten`, dann gelten Code und
   Dienstbeschreibung.
 - **Asana-Token im Hintergrund:** Der Dienst liest das Token aus dem
@@ -666,6 +667,15 @@ Was dabei zu beachten ist:
   verlangt einen Erfolg im selben Prozess). Zwischen zwei Neustarts liegen
   damit mindestens 10 Minuten, dazu die 60 Sekunden von launchd und die
   Grenze aus Punkt 5.
+- **Ruhezustand:** Die 30 Minuten zählen nur Wachzeit, denn die Laufzeituhr
+  (`time.monotonic`) steht auf macOS im Ruhezustand still. Die Wache erkennt
+  das Aufwachen deshalb selbst: Springt die Uhrzeit gegenüber der Laufzeituhr
+  um mehr als eine Minute vor, hat der Rechner geschlafen. Dann gleicht sie
+  den Kalender sofort ab und Asana 45 Sekunden später, damit das Netz steht;
+  im Protokoll steht `Aufgewacht nach 9 Std 40 Min.` Wer die Uhr von Hand um
+  mehr als eine Minute vorstellt, löst dasselbe aus, also einen Abgleich mehr.
+  Die Meldung von macOS zum Aufwachen (`NSWorkspaceDidWakeNotification`)
+  nutzt die Wache nicht, weil ungeprüft ist, ob ein LaunchAgent sie bekommt.
 - **Verzögerung:** Die Meldung kommt erst, wenn macOS die Änderung vom
   Exchange-Konto geholt hat, je nach Konto Sekunden bis Minuten.
 - **Mitteilungen:** Sie laufen über `osascript`; sind Mitteilungen dafür in
@@ -2322,6 +2332,14 @@ gelaufen (Abbruch durch Speichermangel).
   Kalenderfreigabe. Der eingerichtete Hintergrunddienst ist vom Nutzer von
   Hand erprobt (Termin anlegen, verschieben, löschen) und hat funktioniert.
   Verhalten nach Ruhezustand und Neuanmeldung ist nicht erprobt.
+- Robustheit der Kalenderwache (2026-11-28): Netzfehler beim Asana-Abgleich,
+  verlorener Kalenderzugriff mit Neustart, Asana ohne Kalender und Aufwachen
+  aus dem Ruhezustand sind mit nachgestellter Uhr, nachgestelltem Kalender
+  und nachgestelltem Asana getestet, nicht am echten Dienst. Dass ein
+  Python-Prozess ohne eigenen Autorelease-Pool Objective-C-Objekte nie
+  freigibt, ist mit PyObjC 13 nachgeprüft; ob das den Kalenderzugriff
+  blockiert hat, zeigt erst der Dauerbetrieb nach `watch einrichten`
+  (Protokoll: Zeilen „Kalenderzugriff verloren").
 - Erste Messung mit `gpt-oss:20b`, erfundene Fälle, je drei Läufe (2026-11-16):
   - Scrum Master: 15 von 16 Fällen immer bestanden, 47 von 48 Läufen. Einmal
     blieb die Bitte („schreib bitte rein, dass") im Text der Bemerkung.
