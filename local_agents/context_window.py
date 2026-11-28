@@ -18,6 +18,7 @@ keinen weiteren Plattenplatz. Benutzt wird sie, sobald sie im Profil unter
 ``[models]`` steht.
 """
 
+import http.client
 import json
 import sys
 import urllib.error
@@ -39,19 +40,30 @@ class OllamaError(RuntimeError):
     """Ollama ist nicht erreichbar oder lehnt die Anfrage ab."""
 
 
-def api(path: str, payload: dict | None = None, method: str = "") -> dict:
-    """Ruft die eigene Schnittstelle von Ollama auf (nicht die OpenAI-kompatible)."""
+def api(
+    path: str, payload: dict | None = None, method: str = "", urlopen: Callable[..., object] = urllib.request.urlopen
+) -> dict:
+    """Ruft die eigene Schnittstelle von Ollama auf (nicht die OpenAI-kompatible).
+
+    Jeder Fehler kommt als ``OllamaError`` heraus, auch ein Abbruch beim Lesen
+    der Antwort und eine kaputte Antwort.
+    """
     url = OLLAMA_BASE_URL.rstrip("/").removesuffix("/v1") + path
     data = None if payload is None else json.dumps(payload).encode()
     request = urllib.request.Request(url, data=data, method=method or None)
+    # Reihenfolge zaehlt: HTTPError ist ein URLError, URLError ein OSError.
     try:
-        with urllib.request.urlopen(request, timeout=120) as response:
-            body = response.read().decode()
+        with urlopen(request, timeout=120) as response:
+            raw = response.read()
     except urllib.error.HTTPError as exc:
         raise OllamaError(f"Ollama meldet {exc.code}: {exc.read().decode()[:200]}") from exc
-    except (urllib.error.URLError, TimeoutError) as exc:
+    except (OSError, http.client.HTTPException) as exc:
         raise OllamaError(f"Ollama ist nicht erreichbar: {exc}") from exc
-    return json.loads(body) if body.strip() else {}
+    try:
+        body = raw.decode()
+        return json.loads(body) if body.strip() else {}
+    except ValueError as exc:
+        raise OllamaError(f"Ollama lieferte keine lesbare Antwort ({path}).") from exc
 
 
 def variant_name(model: str) -> str:

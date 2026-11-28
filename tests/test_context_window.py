@@ -1,5 +1,6 @@
 """Tests fuer die Pruefung des Kontextfensters; Ollama wird nicht angesprochen."""
 
+import io
 import unittest
 
 from local_agents import context_window as cw
@@ -26,6 +27,37 @@ class FakeOllama:
             self.models[payload["model"]] = f"temperature 1\nnum_ctx {payload['parameters']['num_ctx']}"
             return {"status": "success"}
         raise AssertionError(path)
+
+
+class TestApi(unittest.TestCase):
+    """Fehler der Ollama-Schnittstelle kommen als OllamaError, auch beim Lesen."""
+
+    def call(self, outcome) -> dict:
+        def urlopen(request, timeout: float):
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return outcome
+
+        return cw.api("/api/tags", urlopen=urlopen)
+
+    def test_answer_is_parsed(self) -> None:
+        self.assertEqual(self.call(io.BytesIO(b'{"models": []}')), {"models": []})
+        self.assertEqual(self.call(io.BytesIO(b"")), {})
+
+    def test_broken_connection_and_broken_answer_become_ollama_errors(self) -> None:
+        class Reset(io.BytesIO):
+            def read(self, *args) -> bytes:
+                raise ConnectionResetError(54, "Connection reset by peer")
+
+        for outcome, text in (
+            (Reset(), "Ollama ist nicht erreichbar"),
+            (ConnectionRefusedError(61, "Connection refused"), "Ollama ist nicht erreichbar"),
+            (io.BytesIO(b'{"models": ['), "keine lesbare Antwort"),
+        ):
+            with self.subTest(text=text):
+                with self.assertRaises(cw.OllamaError) as caught:
+                    self.call(outcome)
+                self.assertIn(text, str(caught.exception))
 
 
 class TestContextWindow(unittest.TestCase):
