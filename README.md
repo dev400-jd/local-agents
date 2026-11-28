@@ -97,6 +97,8 @@ Code die Datenbank vor jedem Lesen der Aufgaben mit dem Kalender ab, siehe
 
 ## Mein Tag: der Einstieg
 
+Vorher einmal: [Einrichtung](#einrichtung) mit dem Extra `calendar`.
+
 ```bash
 .venv/bin/python -m local_agents          # Mein Tag: Tagesansicht, dann Aufgabe für Aufgabe
 .venv/bin/python -m local_agents heute    # nur die Tagesansicht, ohne Modell und ohne Rückfrage
@@ -241,10 +243,16 @@ gibt es noch nicht. Den Tagesabschluss fragt die Sitzung nicht von selbst ab.
 
 ```bash
 python3 -m venv .venv
-.venv/bin/pip install -e .
+.venv/bin/pip install -e '.[calendar]'
 ```
 
-Das installiert auch die lokale Sprachausgabe (Piper), die Mikrofonaufnahme
+Das Extra `calendar` bringt EventKit (nur macOS): „Mein Tag“, `/plan`, der
+Planungs-Agent und der Hintergrunddienst lesen darüber den Kalender. Ohne es
+zeigt die Tagesansicht nur den gespeicherten Stand mit dem Hinweis „EventKit
+fehlt“. Danach den Kalender für das Terminal freigeben, siehe
+[Kalender in den Systemeinstellungen freigeben](#kalender-in-den-systemeinstellungen-freigeben).
+
+Der Befehl installiert auch die lokale Sprachausgabe (Piper), die Mikrofonaufnahme
 (`sounddevice`) und die Spracherkennung (Whisper über `pywhispercpp`) für den
 Planungs-Agenten ([Stimme anpassen](#stimme-anpassen),
 [Gesprochene Antwort](#gesprochene-antwort)). Nach einem `git pull` mit neuen
