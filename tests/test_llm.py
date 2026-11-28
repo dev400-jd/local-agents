@@ -440,6 +440,21 @@ class TestCloudModel(LlmCase):
         self.assertEqual((line["fehler"], line["antwort"]), ("ModelAuthenticationError", 0))
         self.assertNotIn("invalid key", self.protocol.read_text(encoding="utf-8"))
 
+    def test_only_a_failed_connection_counts_as_not_sent(self) -> None:
+        from pydantic_ai.exceptions import ModelConnectionError
+
+        for phase, not_sent in (("pool", True), ("connect", True), ("write", False), ("read", False), (None, False)):
+            self.protocol.unlink(missing_ok=True)
+
+            def respond(messages, info):
+                raise ModelConnectionError("gpt-5-mini", "Connection error.", phase=phase)
+
+            model = llm.CloudModel(FunctionModel(respond), agent="fragen", account="openai", log_path=self.protocol)
+            with self.subTest(phase=phase), self.assertRaises(ModelConnectionError):
+                self.run_agent(model)
+            (line,) = llm.read_protocol(self.protocol)
+            self.assertEqual((line["fehler"], line.get(llm.NOT_SENT, False)), ("ModelConnectionError", not_sent))
+
     def test_streamed_requests_are_logged_too(self) -> None:
         async def stream(messages, info):
             yield "Antwort "
@@ -948,6 +963,8 @@ class TestRevokeKeyAndProtocol(LlmCase):
              "zeichen": 12345, "antwort": 1234},
             {"zeit": "2026-11-28T15:00:00", "agent": "status", "konto": "ollama-cloud", "modell": "gpt-oss:120b-cloud",
              "zeichen": 655, "antwort": 0, "fehler": "ModelConnectionError"},
+            {"zeit": "2026-11-28T15:05:00", "agent": "status", "konto": "ollama-cloud", "modell": "gpt-oss:120b-cloud",
+             "zeichen": 700, "antwort": 0, "fehler": "ModelConnectionError", llm.NOT_SENT: True},
         ]
         self.protocol.write_text("\n".join(json.dumps(e) for e in entries) + "\nkaputt\n", encoding="utf-8")
         self.assertEqual(
@@ -956,8 +973,15 @@ class TestRevokeKeyAndProtocol(LlmCase):
                 "28.11.2026 14:03  fragen  OpenAI  gpt-5-mini  12.345 Zeichen hin, 1.234 zurück",
                 "28.11.2026 15:00  status  Ollama Cloud  gpt-oss:120b-cloud  655 Zeichen hin, 0 zurück, "
                 "Fehler ModelConnectionError",
-                "Gesendet seit 28.11.2026: 2 Anfragen, etwa 13.000 Zeichen. Einzeln: python -m local_agents.llm protokoll",
+                "28.11.2026 15:05  status  Ollama Cloud  gpt-oss:120b-cloud  nicht gesendet (keine Verbindung), "
+                "Fehler ModelConnectionError",
+                "Gesendet seit 28.11.2026: 2 Anfragen, etwa 13.000 Zeichen; 1 Versuch ohne Verbindung, nicht gesendet.",
             ],
+        )
+        # Die Uebersicht nennt den Befehl fuer die einzelnen Anfragen, das Protokoll selbst nicht.
+        self.assertEqual(
+            llm.usage_line(entries[2:]),
+            "Gesendet: noch nichts; 1 Versuch ohne Verbindung, nicht gesendet. Einzeln: python -m local_agents.llm protokoll",
         )
 
 

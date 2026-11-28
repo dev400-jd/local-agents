@@ -2340,8 +2340,12 @@ Was der Code dabei erzwingt:
   verlässt.
 - **Protokoll ohne Inhalte:** Je Anfrage schreibt der Code eine Zeile nach
   `cloud.jsonl` neben der Agenten-Datenbank: Zeit, Agent, Konto, Modell,
-  Zeichen hin und zurück und bei einem Fehler dessen Art. Lässt sich die Datei
-  vor dem Senden nicht öffnen, geht die Anfrage nicht hinaus.
+  Zeichen hin und zurück und bei einem Fehler dessen Art. Kam keine
+  Verbindung zustande (ModelConnectionError beim Verbinden), steht die Zeile
+  als „nicht gesendet“ da und zählt nicht zum Gesendeten; bricht die
+  Verbindung erst beim Senden oder Lesen ab, zählt sie mit, denn die Anfrage
+  kann hinausgegangen sein. Lässt sich die Datei vor dem Senden nicht öffnen,
+  geht die Anfrage nicht hinaus.
 - **Embeddings, Stimme und Spracherkennung bleiben lokal**, ebenso die
   Kalenderwache im Hintergrund.
 - **Harter Schalter:** Mit `LOCAL_AGENTS_NUR_LOKAL=1` läuft nichts außerhalb des

@@ -53,7 +53,7 @@ from pathlib import Path
 from typing import Any
 
 from pydantic_ai import RunContext
-from pydantic_ai.exceptions import ModelAPIError
+from pydantic_ai.exceptions import ModelAPIError, ModelConnectionError
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, ToolCallPart
 from pydantic_ai.models import Model, ModelRequestParameters, StreamedResponse
 from pydantic_ai.models.wrapper import WrapperModel
@@ -511,6 +511,11 @@ def short_notice(choice: Choice, agent: str) -> str:
 
 CONSENT_NAME = "cloud-freigabe.json"
 PROTOCOL_NAME = "cloud.jsonl"
+# Im Protokoll: Die Anfrage ist sicher nicht hinausgegangen (keine Verbindung zustande gekommen).
+NOT_SENT = "nicht_gesendet"
+# Phasen eines ModelConnectionError, in denen laut Pydantic AI nichts gesendet wurde;
+# bei "write", "read" und unbekannter Phase kann die Anfrage hinausgegangen sein.
+NOT_SENT_PHASES = ("pool", "connect")
 ONLY_LOCAL_ENV = "LOCAL_AGENTS_NUR_LOKAL"
 SETUP_COMMAND = "python -m local_agents.llm einrichten"
 MEASURING_EXCEPTION = (
@@ -642,7 +647,8 @@ class CloudModel(WrapperModel):
     erlaubt, sonst der Grund); fehlt sie inzwischen, geht nichts hinaus
     (CloudNotAllowed). Je Anfrage schreibt sie eine Zeile ins Protokoll: Zeit,
     Agent, Konto, Modell, Zeichen hin und zurueck und gegebenenfalls die Art des
-    Fehlers, nie Inhalte. Die Datei oeffnet sie vor dem Senden; geht das nicht,
+    Fehlers, nie Inhalte; kam keine Verbindung zustande, ist die Zeile als nicht
+    gesendet markiert (``NOT_SENT``). Die Datei oeffnet sie vor dem Senden; geht das nicht,
     geht die Anfrage nicht hinaus. Fehler des Anbieters markiert sie mit dem
     Konto, damit der Hinweis (errors.explain) den richtigen Weg nennt.
     """
@@ -698,6 +704,8 @@ class CloudModel(WrapperModel):
                 if isinstance(exc, ModelAPIError):
                     setattr(exc, ACCOUNT_ATTR, self.account)
                 line["fehler"] = type(exc).__name__  # nur die Art, nie der Text
+                if isinstance(exc, ModelConnectionError) and getattr(exc, "phase", None) in NOT_SENT_PHASES:
+                    line[NOT_SENT] = True
                 raise
             finally:
                 file.write(json.dumps(line, ensure_ascii=False) + "\n")
@@ -969,16 +977,24 @@ def _day(entry: dict) -> str:
         return "?"
 
 
-def usage_line(entries: list[dict]) -> str:
-    """Wie viel bisher hinausging, in einer Zeile."""
+def usage_line(entries: list[dict], hint: bool = True) -> str:
+    """Wie viel bisher hinausging, in einer Zeile; Versuche ohne Verbindung zaehlen nicht mit.
+
+    ``hint`` nennt den Befehl fuer die einzelnen Anfragen (nicht in dessen eigener Ausgabe).
+    """
     if not entries:
         return "Gesendet: noch nichts."
-    chars = sum(entry.get("zeichen", 0) for entry in entries if isinstance(entry.get("zeichen"), int))
-    count = len(entries)
-    return (
-        f"Gesendet seit {_day(entries[0])}: {count} {'Anfrage' if count == 1 else 'Anfragen'}, "
-        f"etwa {_number(chars)} Zeichen. Einzeln: python -m local_agents.llm protokoll"
-    )
+    sent = [entry for entry in entries if not entry.get(NOT_SENT)]
+    if sent:
+        chars = sum(entry.get("zeichen", 0) for entry in sent if isinstance(entry.get("zeichen"), int))
+        count = len(sent)
+        text = f"Gesendet seit {_day(sent[0])}: {count} {'Anfrage' if count == 1 else 'Anfragen'}, etwa {_number(chars)} Zeichen"
+    else:
+        text = "Gesendet: noch nichts"
+    failed = len(entries) - len(sent)
+    if failed:
+        text += f"; {failed} {'Versuch' if failed == 1 else 'Versuche'} ohne Verbindung, nicht gesendet"
+    return text + "." + (" Einzeln: python -m local_agents.llm protokoll" if hint else "")
 
 
 def overview_lines(rows: list[AgentState], entries: list[dict]) -> list[str]:
@@ -1027,11 +1043,14 @@ def protocol_lines(entries: list[dict], limit: int = 50) -> list[str]:
             pass
         sent, back = (entry.get(key) if isinstance(entry.get(key), int) else 0 for key in ("zeichen", "antwort"))
         failed = f", Fehler {entry['fehler']}" if entry.get("fehler") else ""
+        amount = "nicht gesendet (keine Verbindung)" if entry.get(NOT_SENT) else (
+            f"{_number(sent)} Zeichen hin, {_number(back)} zurück"
+        )
         lines.append(
             f"{when}  {entry.get('agent', '?')}  {account.label if account else entry.get('konto', '?')}  "
-            f"{entry.get('modell', '?')}  {_number(sent)} Zeichen hin, {_number(back)} zurück{failed}"
+            f"{entry.get('modell', '?')}  {amount}{failed}"
         )
-    return lines + [usage_line(entries)]
+    return lines + [usage_line(entries, hint=False)]
 
 
 # --- Einrichten: Hinweis zeigen, Freigabe nur mit getipptem "ja"
