@@ -391,7 +391,7 @@ Alles klar, ich habe eine Aufgabe herausgenommen und eine Aufgabe ergänzt.
 - Ergänzte Aufgaben haben die Art `manuell` und hängen an keinem Termin.
 
 Läuft der Agent ohne Terminal (etwa später als geplanter Lauf), entfällt die
-Rückfrage, und der Plan wartet auf Freigabe.
+Rückfrage, und der Plan wartet auf Freigabe (siehe [Status-Agent](#status-agent)).
 
 ### Plan später absegnen
 
@@ -722,6 +722,24 @@ Als abgesegnet gilt der Plan, sobald du im Planungs-Agenten auf die Rückfrage
 geantwortet hast (mit Ja oder mit Änderungen); der Zeitpunkt steht in der
 Überschrift. Ohne Freigabe läuft der Status-Agent trotzdem und vermerkt „Plan
 noch nicht abgesegnet".
+
+Ist die Woche, um die es beim Planen gerade geht (freitags bis sonntags die
+nächste, sonst der Rest der laufenden), zwar geplant, aber hast du nach dem
+letzten Planungslauf für sie nicht geantwortet, steht stattdessen etwa „Plan
+30.11.–06.12. wartet auf Freigabe, 12 Aufgaben" in der Überschrift. Das
+passiert bei einem Plan ohne Rückfrage; nachholen mit
+`python -m local_agents.planner_agent absegnen`.
+
+Ohne Modell liefert das `plan_state(store, today)` aus
+`local_agents/status_agent.py`, als Hinweis für andere Ansichten:
+
+| Stand | Bedeutung | `banner()` |
+|---|---|---|
+| `ungeplant` | Mindestens ein Tag der Woche ist ungeplant; dort legt der Kalenderabgleich keine Aufgaben an | `Woche 30.11.–06.12. nicht geplant` |
+| `wartet` | geplant, aber seit dem letzten Planungslauf für die Woche nicht abgesegnet | `Plan 30.11.–06.12. wartet auf Freigabe, 12 Aufgaben` |
+| `ok` | sonst | leer |
+
+Dazu kommen Zeitraum und Zahl der offenen Aufgaben zu Terminen der Woche.
 
 Andere Agenten brauchen dafür kein Modell: `next_task(Store(), datetime.now())`
 aus `local_agents/status_agent.py` liefert die dringendste offene Aufgabe mit

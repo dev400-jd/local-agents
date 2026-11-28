@@ -9,17 +9,23 @@ der Reihenfolge ihrer Dringlichkeit). Die Dringlichkeit rechnet der Code aus
 Fertig-bis-Datum und Terminbeginn; das Modell formuliert nur ein, zwei Saetze
 dazu. Darunter druckt der Code die eine Aufgabe, nicht den ganzen Plan; den
 zeigt ``python -m local_agents.tasks``.
+
+Ob der Plan fuer die anstehende Woche fehlt oder auf Freigabe wartet, rechnet
+``plan_state`` ohne Modell, als Hinweis fuer andere Ansichten
+(``PlanState.banner``). Ein wartender Plan steht auch in der Ueberschrift.
 """
 
 import sys
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from pydantic_ai import Agent, RunContext
 
 from local_agents import sync
 from local_agents.agent import MODEL_SETTINGS, answer_with_notes, ollama_model
 from local_agents.holidays import WEEKDAYS
+from local_agents.planner_agent import AGENT_NAME as PLANNER, run_range
+from local_agents.planning import planning_range, week_to_plan
 from local_agents.profile import Profile, ProfileError, load_profile
 from local_agents.store import IN_PROGRESS, OPEN, Store, StoredEvent, Task
 
@@ -27,6 +33,10 @@ AGENT_NAME = "status"
 DEFAULT_QUESTION = "Was steht als Naechstes an?"
 # Laeufe, nach denen der Plan als vom Nutzer abgesegnet gilt.
 APPROVAL_AGENTS = ("freigabe", "rueckmeldung")
+# So viele Laeufe reicht der Blick ins Protokoll zurueck.
+RUN_LOOKBACK = 200
+# Stand des Plans fuer den Zeitraum, um den es beim Planen gerade geht.
+UNPLANNED, WAITING, APPROVED = "ungeplant", "wartet", "ok"
 
 OVERDUE, TODAY, TOMORROW, LATER, OBSOLETE = "überfällig", "heute", "morgen", "später", "hinfällig"
 # Reihenfolge der Dringlichkeit; hinfaellige Aufgaben (Termin vorbei) zuletzt.
@@ -123,22 +133,87 @@ def remaining(items: list[StatusItem]) -> str:
 
 def approved_at(store: Store) -> datetime | None:
     """Wann der Nutzer den Plan zuletzt abgesegnet oder angepasst hat."""
-    for run in store.runs(limit=200):
+    for run in store.runs(limit=RUN_LOOKBACK):
         if run["agent"] in APPROVAL_AGENTS and run["status"] == "ok" and run["finished_at"]:
             return datetime.fromisoformat(run["finished_at"])
     return None
 
 
+@dataclass(frozen=True)
+class PlanState:
+    """Ob der Plan fuer den anstehenden Zeitraum fehlt, auf Freigabe wartet oder steht."""
+
+    state: str  # UNPLANNED, WAITING oder APPROVED
+    start: date
+    end: date
+    count: int  # offene Aufgaben zu Terminen des Zeitraums
+
+    def banner(self) -> str:
+        """Hinweis fuer eine Ansicht; leer, wenn der Plan steht."""
+        span = f"{self.start:%d.%m.}–{self.end:%d.%m.}"
+        if self.state == UNPLANNED:
+            return f"Woche {span} nicht geplant"
+        if self.state == WAITING:
+            tasks = "1 Aufgabe" if self.count == 1 else f"{self.count} Aufgaben"
+            return f"Plan {span} wartet auf Freigabe, {tasks}"
+        return ""
+
+
+def plan_state(store: Store, today: date) -> PlanState:
+    """Stand des Plans fuer den Zeitraum aus ``planning.planning_range``.
+
+    ``ungeplant``: Mindestens ein Tag des Zeitraums ist nicht geplant; der
+    Kalenderabgleich legt dort keine Aufgaben an. ``wartet``: Nach dem
+    juengsten Planungslauf fuer den Zeitraum kam keine Antwort auf die
+    Rueckfrage, etwa weil ohne Terminal vorgeplant wurde. ``ok``: sonst.
+    """
+    start, end = planning_range(today)
+    ids = {event.id for event in store.events(start, end)}
+    count = sum(task.event_id in ids for task in store.tasks((OPEN, IN_PROGRESS)))
+    if week_to_plan(today, store):
+        state = UNPLANNED
+    elif _waiting(store, start, end):
+        state = WAITING
+    else:
+        state = APPROVED
+    return PlanState(state, start, end, count)
+
+
+def _waiting(store: Store, start: date, end: date) -> bool:
+    """Ob ein Planungslauf fuer den Zeitraum juenger ist als die letzte Antwort auf den Plan."""
+    for run in store.runs(limit=RUN_LOOKBACK):  # die juengsten zuerst
+        if run["status"] != "ok":
+            continue
+        if run["agent"] in APPROVAL_AGENTS:
+            return False
+        if run["agent"] == PLANNER:
+            span = run_range(run["summary"])
+            # Aeltere Laeufe nennen ihren Zeitraum nicht und zaehlen deshalb immer.
+            if span is None or (span[0] <= end and start <= span[1]):
+                return True
+    return False
+
+
 NO_PLAN = object()
 
 
-def status_heading(now: datetime, approved: datetime | None | object = NO_PLAN) -> str:
-    """Zeitpunkt der Abfrage; mit ``approved`` (auch None) samt Stand der Freigabe."""
+def status_heading(
+    now: datetime, approved: datetime | None | object = NO_PLAN, plan: PlanState | None = None
+) -> str:
+    """Zeitpunkt der Abfrage; mit ``approved`` (auch None) samt Stand der Freigabe.
+
+    Wartet der Plan fuer den anstehenden Zeitraum auf Freigabe (``plan``),
+    steht das anstelle der letzten Freigabe. Eine ungeplante Woche steht hier
+    nicht: Die Ueberschrift geht in die Messung ein (``fakten``), und deren
+    Zahlen sollen gleich bleiben.
+    """
     stand = f"Stand {WEEKDAYS[now.weekday()]} {now:%d.%m.%Y, %H:%M} Uhr"
     if approved is NO_PLAN:
         return stand
-    plan = f"Plan abgesegnet am {approved:%d.%m. %H:%M}" if approved else "Plan noch nicht abgesegnet"
-    return f"{stand} ({plan})"
+    if plan is not None and plan.state == WAITING:
+        return f"{stand} ({plan.banner()})"
+    text = f"Plan abgesegnet am {approved:%d.%m. %H:%M}" if approved else "Plan noch nicht abgesegnet"
+    return f"{stand} ({text})"
 
 
 def _label(profile: Profile, context: str) -> str:
@@ -180,7 +255,7 @@ def instructions(ctx: RunContext[StatusDeps]) -> str:
     deps = ctx.deps
     items = next_tasks(deps.store, deps.now)
     item = deps.item = next_task(deps.store, deps.now)
-    heading = status_heading(deps.now, approved_at(deps.store))
+    heading = status_heading(deps.now, approved_at(deps.store), plan_state(deps.store, deps.now.date()))
     if item is None:
         deps.notes[heading] = ["Es steht keine Aufgabe an."]
         facts = "Es steht keine Aufgabe an."
