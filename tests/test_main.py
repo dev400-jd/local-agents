@@ -43,6 +43,13 @@ class TestModes(unittest.TestCase):
         code, started, _, _ = self.call("heute")
         self.assertEqual((code, started), (0, [("heute", ["local_agents", "heute"])]))
 
+    def test_today_with_more_arguments_shows_the_call(self) -> None:
+        for args in (["heute", "--stumm"], ["heute", "morgen"]):
+            code, started, _, err = self.call(*args)
+            self.assertEqual((code, started), (2, []))
+            self.assertIn("Aufruf:", err)
+            self.assertNotIn("Datei-Agent heißt jetzt „", err)
+
     def test_old_demo_call_still_runs_with_a_hint(self) -> None:
         for args in (["Was steht in der README?"], ["Was steht in der README?", "."]):
             code, started, _, err = self.call(*args)

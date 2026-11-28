@@ -53,8 +53,12 @@ def main(
         code = today([argv[0], TODAY])
         print(NO_TERMINAL, file=sys.stderr)
         return code
-    if args == [TODAY]:
-        return today(argv)
+    if args[0] == TODAY:
+        if len(args) == 1:
+            return today(argv)
+        # "heute" ist ein Befehl, keine Frage an den Datei-Agenten.
+        print(__doc__, file=sys.stderr)
+        return 2
     if args[0] in HELP:
         print(__doc__)
         return 0
