@@ -101,6 +101,17 @@ class TestCloudTexts(unittest.TestCase):
         self.assertIn("Nutzungslimit deines Abos ist erreicht (Claude-Abo)", text)
         self.assertIn("Kontingent bei OpenAI", errors.explain(via(ModelQuotaExceededError("m", "x"), "openai")))
 
+    def test_ollama_cloud_keeps_its_own_texts(self) -> None:
+        # Ollama Cloud hat eine Anmeldung (ollama signin), ist aber kein Abo dieses Programms.
+        text = errors.explain(via(ModelQuotaExceededError("gpt-oss:120b-cloud", "weekly usage limit"), "ollama-cloud"))
+        self.assertIn("Das Kontingent bei Ollama Cloud ist aufgebraucht.", text)
+        self.assertNotIn("deines Abos", text)
+        from pydantic_ai.providers.openai_chatgpt import CredentialsRefreshError
+
+        refused = ModelAuthenticationError("gpt-oss:120b-cloud", "unauthorized")
+        refused.__cause__ = CredentialsRefreshError("invalid_grant", "x")
+        self.assertIn("Mit „ollama signin“", errors.explain(via(refused, "ollama-cloud")))
+
     def test_chatgpt_sign_in_missing_or_refresh_rejected(self) -> None:
         from pydantic_ai.providers.openai_chatgpt import CredentialsRefreshError
 

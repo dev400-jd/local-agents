@@ -84,9 +84,13 @@ def _label(account: str) -> str:
 
 
 def _login(account: str) -> str:
-    """Der Befehl zum Anmelden, wenn das Konto ein Abo mit Anmeldung statt Schluessel ist; sonst leer."""
+    """Der Befehl zum Anmelden, wenn das Konto ein Abo ist, dessen Anmeldung das Programm prueft; sonst leer.
+
+    Dasselbe Merkmal wie in ``llm.refusal``: Ollama Cloud hat zwar eine Anmeldung,
+    aber kein Abo-Limit, und behaelt seine eigenen Texte.
+    """
     entry = _entry(account)
-    return entry.login if entry is not None and not entry.key_env else ""
+    return entry.login if entry is not None and entry.check_login is not None else ""
 
 
 def _caused_by(exc: BaseException, kind: type) -> bool:
