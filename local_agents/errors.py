@@ -10,6 +10,9 @@ Zwei Funktionen fuer alle Einstiege:
   Datenbank und die eigenen Fehler des Projekts (Profil, Freigabe fuer
   Cloud-Modelle, Anmeldung beim ChatGPT-Abo, Schluesselbund, Kalender, Asana,
   Telegram), die ihren deutschen Text schon mitbringen.
+- ``wants_help(args, doc)``: ob ein Aufruf nach Hilfe fragt (``-h``, ``--help``,
+  ``--hilfe``, ``hilfe``); dann steht der Aufruf da. Fuer Einstiege, die ein
+  freies Argument als Frage nehmen: Hilfe ist keine Frage an ein Modell.
 - ``guarded(main, argv)``: fuehrt ein ``main`` aus. Ein bekannter Fehler endet
   als Hinweis mit Code 1; ein unbekannter bleibt ein Traceback, weil er auf
   einen Fehler im Code zeigt. Mit ``LOCAL_AGENTS_DEBUG=1`` steht der Traceback
@@ -22,7 +25,7 @@ import os
 import sqlite3
 import sys
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from pydantic_ai.exceptions import (
@@ -45,6 +48,7 @@ DEBUG_ENV = "LOCAL_AGENTS_DEBUG"
 ACCOUNT_ATTR = "llm_account"
 LOCAL = "ollama"  # Konto des lokalen Ollama
 DEBUG_HINT = f"Einzelheiten mit {DEBUG_ENV}=1."
+HELP = ("-h", "--help", "--hilfe", "hilfe")
 
 
 @dataclass(frozen=True)
@@ -230,6 +234,19 @@ def explain(exc: BaseException) -> str | None:
     """Der Hinweis als Text (Problem und Abhilfe in zwei Zeilen); None bei einem unbekannten Fehler."""
     found = problem(exc)
     return None if found is None else str(found)
+
+
+def wants_help(args: Sequence[str], doc: str | None, out=None) -> bool:
+    """Ob ``args`` (ohne Programmnamen) nach Hilfe fragen; dann steht ``doc`` auf stdout.
+
+    Ein Einstieg, der ein freies Argument als Frage nimmt, ruft das vor Profil
+    und Modell: „--help“ geht so nie als Frage an ein Modell, womoeglich
+    ausserhalb des Rechners.
+    """
+    if not args or args[0] not in HELP:
+        return False
+    print((doc or "").strip(), file=out or sys.stdout)
+    return True
 
 
 def guarded(main: Callable[[list[str]], int], argv: list[str], err=None) -> int:

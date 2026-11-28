@@ -22,7 +22,7 @@ from local_agents.asana_source import (
     fetch_mentions,
     http_transport,
 )
-from local_agents.errors import guarded
+from local_agents.errors import guarded, wants_help
 from local_agents.profile import EXTERNAL_UNKNOWN, OTHER, Profile, ProfileError, load_profile
 
 DEFAULT_DAYS = 14
@@ -115,6 +115,8 @@ def _local(moment: datetime) -> datetime:
 
 
 def main(argv: list[str]) -> int:
+    if wants_help(argv[1:], __doc__):
+        return 0
     if len(argv) > 2:
         print(__doc__, file=sys.stderr)
         return 2

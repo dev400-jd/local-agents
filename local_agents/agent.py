@@ -111,6 +111,10 @@ def read_file(ctx: RunContext[Deps], path: str) -> str:
 
 def main(argv: list[str]) -> int:
     """Datei-Agent: beantwortet eine Frage zu den Dateien eines Verzeichnisses (Standard: das aktuelle)."""
+    from local_agents.errors import wants_help  # erst hier: errors braucht die Modellschicht
+
+    if wants_help(argv[1:], __doc__.split("\n\n")[1]):
+        return 0
     if not 2 <= len(argv) <= 3:
         print(__doc__.split("\n\n")[1], file=sys.stderr)
         return 2

@@ -23,7 +23,7 @@ from pydantic_ai import Agent, RunContext
 
 from local_agents import llm, sync
 from local_agents.agent import MODEL_SETTINGS, answer_with_notes
-from local_agents.errors import guarded
+from local_agents.errors import guarded, wants_help
 from local_agents.holidays import WEEKDAYS
 from local_agents.planner_agent import RUN_LOOKBACK, waiting_ranges
 from local_agents.planning import planning_range, week_to_plan
@@ -271,6 +271,8 @@ def answer(question: str, deps: StatusDeps, model) -> str:
 
 
 def main(argv: list[str]) -> int:
+    if wants_help(argv[1:], __doc__):
+        return 0
     if len(argv) > 2:
         print(__doc__, file=sys.stderr)
         return 2

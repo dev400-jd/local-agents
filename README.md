@@ -277,6 +277,12 @@ oder fehlt die Freigabe für ein Modell außerhalb des Rechners, endet jeder
 Befehl mit einem Hinweis samt Abhilfe statt mit einem Traceback (Code 1). Den
 Traceback zeigt `LOCAL_AGENTS_DEBUG=1`.
 
+`-h`, `--help`, `--hilfe` oder `hilfe` als erstes Argument zeigt bei jedem
+Agenten, der eine freie Frage oder einen Satz nimmt (Datei-, Kalender-,
+Status-, Planungs- und Asana-Agent, Asana-Abfragen, Asana steuern), nur den
+Aufruf. Es geht nie als Frage an ein Modell, auch an keines außerhalb des
+Rechners.
+
 ## Kalender-Agent
 
 Fasst Termine aus dem macOS-Kalender zusammen, ohne Frage die kommende Woche:

@@ -54,7 +54,7 @@ from local_agents.agent import MODEL_SETTINGS, answer_with_notes, format_notes
 from local_agents.briefing import spoken_summary
 from local_agents.calendar_agent import MAX_RANGE_DAYS, is_holiday_entry
 from local_agents.calendar_events import CalendarAccessError, Event, fetch_events, next_week
-from local_agents.errors import guarded
+from local_agents.errors import guarded, wants_help
 from local_agents.holidays import WEEKDAYS
 from local_agents.planning import is_large_round, move_groups, planning_range, week_to_plan
 from local_agents.profile import Profile, ProfileError, load_profile
@@ -650,6 +650,8 @@ def main(
     """Kommandozeile; Tests reichen ``deps`` und ``ask`` herein (dann ohne Kalenderabgleich)."""
     args = [arg for arg in argv[1:] if arg != "--stumm"]
     silent = len(args) < len(argv) - 1
+    if wants_help(args, __doc__):
+        return 0
     if len(args) > 1:
         print(__doc__, file=sys.stderr)
         return 2

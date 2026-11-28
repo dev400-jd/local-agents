@@ -22,7 +22,7 @@ from local_agents.calendar_events import (
     format_events,
     next_week,
 )
-from local_agents.errors import guarded
+from local_agents.errors import guarded, wants_help
 from local_agents.holidays import STATES, WEEKDAYS, holiday_note, is_public_holiday
 from local_agents.planning import move_suggestions
 from local_agents.profile import INTERNAL, Profile, ProfileError, load_profile
@@ -179,6 +179,8 @@ def is_holiday_entry(event: Event) -> bool:
 
 
 def main(argv: list[str]) -> int:
+    if wants_help(argv[1:], __doc__):
+        return 0
     if len(argv) > 2:
         print(__doc__, file=sys.stderr)
         return 2

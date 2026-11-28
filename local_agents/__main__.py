@@ -10,10 +10,9 @@ Der Datei-Agent heißt jetzt: python -m local_agents.agent "Frage" [Verzeichnis]
 import sys
 from collections.abc import Callable
 
-from local_agents.errors import guarded
+from local_agents.errors import HELP, guarded
 
 TODAY = "heute"
-HELP = ("-h", "--help", "--hilfe", "hilfe")
 MOVED = (
     'Hinweis: Der Datei-Agent heißt jetzt „python -m local_agents.agent "Frage" [Verzeichnis]“. '
     "Dieser Aufruf geht noch eine Version lang; „python -m local_agents“ allein öffnet „Mein Tag“."

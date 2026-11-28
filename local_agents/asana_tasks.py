@@ -41,7 +41,7 @@ from local_agents import llm
 from local_agents.agent import MODEL_SETTINGS, structured
 from local_agents.asana_mirror import Mirror, MirroredTask, age_text, mirror_path
 from local_agents.dates import DAY_WORDS, mentioned_dates
-from local_agents.errors import guarded
+from local_agents.errors import guarded, wants_help
 from local_agents.holidays import WEEKDAYS
 from local_agents.profile import ProfileError, load_profile
 
@@ -422,6 +422,8 @@ def answer(question: str, mirror: Mirror, model, now: datetime) -> str:
 
 
 def main(argv: list[str]) -> int:
+    if wants_help(argv[1:], __doc__):
+        return 0
     if len(argv) > 2:
         print(__doc__, file=sys.stderr)
         return 2

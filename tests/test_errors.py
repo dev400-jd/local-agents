@@ -1,5 +1,6 @@
 """Tests fuer die Fehlertexte: deutscher Hinweis statt Traceback."""
 
+import contextlib
 import io
 import json
 import os
@@ -231,6 +232,51 @@ class TestGuarded(unittest.TestCase):
         err = io.StringIO()
         self.assertEqual(errors.guarded(main, [], err), 130)
         self.assertIn("Abgebrochen", err.getvalue())
+
+
+class TestHelp(unittest.TestCase):
+    """Hilfe ist keine Frage: Kein Einstieg, der eine freie Frage nimmt, laedt dafuer Profil oder Modell."""
+
+    def test_help_shows_the_call_without_profile_or_model(self) -> None:
+        from local_agents import (
+            agent,
+            asana_actions,
+            asana_agent,
+            asana_tasks,
+            calendar_agent,
+            llm,
+            planner_agent,
+            profile,
+            status_agent,
+        )
+
+        def forbidden(*args, **kwargs):
+            raise AssertionError("Hilfe darf weder Profil noch Modell noch Asana anfassen.")
+
+        modules = (status_agent, calendar_agent, planner_agent, asana_agent, asana_tasks, asana_actions, agent)
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(llm, "model_for", forbidden))
+            stack.enter_context(mock.patch.object(profile, "load_profile", forbidden))
+            for module in modules:
+                for name in ("load_profile", "live_deps", "asana_token", "mirror_path"):
+                    if hasattr(module, name):
+                        stack.enter_context(mock.patch.object(module, name, forbidden))
+            for module in modules:
+                for word in errors.HELP:
+                    for argv in ([module.__name__, word], [module.__name__, "--stumm", word]):
+                        if argv[1] == "--stumm" and module is not planner_agent:
+                            continue
+                        out = io.StringIO()
+                        with self.subTest(module=module.__name__, argv=argv), contextlib.redirect_stdout(out):
+                            self.assertEqual(module.main(argv), 0)
+                            self.assertIn("Aufruf:", out.getvalue())
+
+    def test_other_arguments_are_no_help(self) -> None:
+        out = io.StringIO()
+        self.assertFalse(errors.wants_help([], "Aufruf: x", out))
+        self.assertFalse(errors.wants_help(["Was steht an?"], "Aufruf: x", out))
+        self.assertTrue(errors.wants_help(["-h"], "Aufruf: x\n", out))
+        self.assertEqual(out.getvalue(), "Aufruf: x\n")
 
 
 if __name__ == "__main__":

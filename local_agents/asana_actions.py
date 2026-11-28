@@ -67,7 +67,7 @@ from local_agents.asana_source import API_URL, AsanaAccessError, Transport, _exp
 from local_agents.asana_tasks import _day, _one_day
 from local_agents.asana_tasks import _words as _all_words
 from local_agents.db import connect
-from local_agents.errors import guarded
+from local_agents.errors import guarded, wants_help
 from local_agents.profile import Profile, ProfileError, load_profile
 from local_agents.store import db_path
 
@@ -1191,6 +1191,8 @@ def attachment_finder(profile: Profile):
 
 
 def main(argv: list[str]) -> int:
+    if wants_help(argv[1:], __doc__):
+        return 0
     if len(argv) != 2:
         print(__doc__, file=sys.stderr)
         return 2
