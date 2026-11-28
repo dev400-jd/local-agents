@@ -4,7 +4,8 @@ Aufruf:
   python -m local_agents.watch              im Vordergrund laufen (Strg+C beendet)
   python -m local_agents.watch einrichten   als Hintergrunddienst einrichten und starten
   python -m local_agents.watch entfernen    Hintergrunddienst stoppen und entfernen
-  python -m local_agents.watch status       laeuft der Dienst? letzte Zeilen des Protokolls
+  python -m local_agents.watch status       Stand je Quelle, launchd, Protokoll; Exit 0 ok,
+                                            1 Handlungsbedarf, 2 nicht eingerichtet oder kein Lebenszeichen
   python -m local_agents.watch dienst       so startet launchd die Wache (siehe Kalenderzugriff)
 
 macOS meldet jede Aenderung am Kalender (EKEventStoreChangedNotification). Die
@@ -55,6 +56,7 @@ import sys
 import time
 import traceback
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -827,17 +829,123 @@ def uninstall() -> int:
     return 0
 
 
-def status() -> int:
-    result = _launchctl("print", f"{_target()}/{LABEL}")
+INSTALL_HINT = "python -m local_agents.watch einrichten"
+
+
+@dataclass(frozen=True)
+class Launchd:
+    """Was launchd und die installierte Dienstbeschreibung ueber den Dienst sagen."""
+
+    installed: bool  # Dienstbeschreibung liegt in ~/Library/LaunchAgents
+    loaded: bool  # launchd kennt den Dienst
+    running: bool = False
+    pid: str = ""
+    differs: tuple[str, ...] = ()  # Schluessel, in denen die installierte von ``agent_plist`` abweicht
+
+
+def plist_differences(installed: dict, expected: dict) -> tuple[str, ...]:
+    """Schluessel, in denen zwei Dienstbeschreibungen voneinander abweichen."""
+    return tuple(sorted(key for key in installed.keys() | expected.keys() if installed.get(key) != expected.get(key)))
+
+
+def launchd_state(
+    launchctl: Callable[..., subprocess.CompletedProcess], target: str, plist_path: Path, expected: dict
+) -> Launchd:
+    """Fragt launchd nach dem Dienst und vergleicht die installierte Beschreibung mit der erwarteten."""
+    installed = plist_path.is_file()
+    differs: tuple[str, ...] = ()
+    if installed:
+        try:
+            differs = plist_differences(plistlib.loads(plist_path.read_bytes()), expected)
+        except (OSError, plistlib.InvalidFileException, ValueError):
+            differs = ("unlesbar",)
+    result = launchctl("print", f"{target}/{LABEL}")
     if result.returncode != 0:
-        print("Die Kalenderwache ist nicht eingerichtet." if not PLIST_PATH.exists() else "Die Kalenderwache ist eingerichtet, aber nicht geladen.")
-        return 1
-    running = any(line.strip() == "state = running" for line in result.stdout.splitlines())
-    print("Die Kalenderwache läuft." if running else "Die Kalenderwache ist geladen, läuft aber gerade nicht.")
-    if LOG_PATH.exists():
-        tail = LOG_PATH.read_text(errors="replace").splitlines()[-8:]
-        print(f"Protokoll ({LOG_PATH}):" + "".join(f"\n  {line}" for line in tail))
-    return 0 if running else 1
+        return Launchd(installed, False, differs=differs)
+    fields = dict(line.strip().partition(" = ")[::2] for line in result.stdout.splitlines() if " = " in line)
+    return Launchd(installed, True, fields.get("state") == "running", fields.get("pid", ""), differs)
+
+
+def service_lines(state: Launchd, restarts: list[datetime], now: datetime) -> tuple[list[str], list[str], int]:
+    """Zeilen zu launchd und Neustarts, was zu tun ist, und der Exit-Code dafuer (0, 1 oder 2)."""
+    lines: list[str] = []
+    todo: list[str] = []
+    code = 0
+    if not state.installed and not state.loaded:
+        lines.append("Hintergrunddienst: nicht eingerichtet.")
+        todo.append(f"Dienst einrichten: {INSTALL_HINT}")
+        code = 2
+    elif not state.loaded:
+        lines.append("Hintergrunddienst: eingerichtet, aber nicht geladen.")
+        todo.append(f"Dienst neu einrichten: {INSTALL_HINT}")
+        code = 2
+    elif state.running:
+        lines.append("Hintergrunddienst: läuft unter launchd" + (f", PID {state.pid}." if state.pid else "."))
+    else:
+        lines.append("Hintergrunddienst: bei launchd geladen, läuft aber gerade nicht.")
+    if state.differs:
+        lines.append(f"Dienstbeschreibung: weicht vom aktuellen Stand ab ({', '.join(state.differs)}).")
+        todo.append(f"Dienst neu einrichten: {INSTALL_HINT}")
+        code = max(code, 1)
+    elif state.installed:
+        lines.append("Dienstbeschreibung: aktuell.")
+    recent = [moment for moment in restarts if now - moment < RESTART_WINDOW]
+    hours = int(RESTART_WINDOW.total_seconds() // 3600)
+    lines.append(
+        f"Neustarts wegen Kalenderzugriff in den letzten {hours} Std: {len(recent) or 'keine'} "
+        f"(höchstens {RESTART_LIMIT})."
+    )
+    return lines, todo, code
+
+
+def status(
+    launchctl: Callable[..., subprocess.CompletedProcess] = _launchctl,
+    target: Callable[[], str] = _target,
+    plist_path: Path = PLIST_PATH,
+    expected: Callable[[], dict] | None = None,
+    log_path: Path = LOG_PATH,
+    open_store: Callable[[], Store] = Store,
+    load: Callable[[], Profile] = load_profile,
+    now: Callable[[], datetime] = lambda: datetime.now().astimezone(),
+    out: Callable[[str], None] = print,
+) -> int:
+    """Stand des Dienstes: launchd, Neustarts, Stand je Quelle, Zu tun, Protokoll.
+
+    Exit 0: alles ok. 1: Handlungsbedarf (Freigabe, Token, eine Quelle des
+    Dienstes veraltet, Dienstbeschreibung veraltet). 2: nicht eingerichtet,
+    nicht geladen oder kein Lebenszeichen seit drei Minuten.
+    """
+    moment = now()
+    if expected is None:
+        folder = Path(__file__).resolve().parent.parent
+        expected = lambda: agent_plist(sys.executable, folder, dict(os.environ))  # noqa: E731
+    state = launchd_state(launchctl, target(), plist_path, expected())
+    lines, todo, code = service_lines(state, read_restarts(open_store), moment)
+    try:
+        minutes = load().asana_sync_minutes
+    except ProfileError as exc:
+        lines.append(f"Profil nicht lesbar, Asana mit 30 Minuten bewertet: {exc}")
+        minutes = 30
+    try:
+        store = open_store()
+        try:
+            states = freshness.read_all(store)
+        finally:
+            store.close()
+    except (sqlite3.Error, OSError) as exc:
+        lines.append(f"Agenten-Datenbank nicht lesbar: {exc}")
+        states = []
+    health, health_code = freshness.health_lines(states, moment, minutes)
+    if health_code == 2 and state.loaded:
+        todo.append(f"Kein Lebenszeichen, obwohl launchd den Dienst kennt: neu starten mit {INSTALL_HINT}, dann Protokoll prüfen.")
+    lines += [line for line in health if not line.startswith("Zu tun: ")]
+    lines += [f"Zu tun: {hint}" for hint in todo]
+    lines += [line for line in health if line.startswith("Zu tun: ")]
+    if log_path.exists():
+        tail = log_path.read_text(errors="replace").splitlines()[-5:]
+        lines.append(f"Protokoll ({log_path}):" + "".join(f"\n  {line}" for line in tail))
+    out("\n".join(lines))
+    return max(code, health_code)
 
 
 def main(argv: list[str]) -> int:

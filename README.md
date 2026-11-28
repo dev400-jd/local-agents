@@ -648,7 +648,7 @@ aus dem Ruhezustand. Ein Modell braucht sie nicht.
 
 ```bash
 .venv/bin/python -m local_agents.watch einrichten   # als Hintergrunddienst einrichten und starten
-.venv/bin/python -m local_agents.watch status       # läuft er? letzte Zeilen des Protokolls
+.venv/bin/python -m local_agents.watch status       # Stand je Quelle, launchd, Protokoll; Exit 0, 1 oder 2
 .venv/bin/python -m local_agents.watch entfernen    # stoppen und entfernen
 .venv/bin/python -m local_agents.watch              # im Vordergrund, zum Ausprobieren
 ```
@@ -838,6 +838,41 @@ seit drei Minuten kein Herzschlag kam. `(veraltet)` heißt: älter als
 45 Minuten (Kalender) oder 2 Stunden (Asana). Am Ende steht der Stand des
 Plans („Plan wartet auf Freigabe", „Woche nicht geplant"). Wird die Zeile zu
 lang, fallen zuerst Quellen ohne Problem weg.
+
+#### Stand prüfen: `watch status`
+
+```text
+$ .venv/bin/python -m local_agents.watch status
+Hintergrunddienst: läuft unter launchd, PID 4711.
+Dienstbeschreibung: aktuell.
+Neustarts wegen Kalenderzugriff in den letzten 6 Std: keine (höchstens 3).
+Lebenszeichen: vor <1 Min, PID 4711.
+Kalender (Dienst): ok, abgeglichen vor 8 Min – keine Änderungen
+Asana (Dienst): kein Zugang, zuletzt ok vor 14 Min – Asana lehnt das Token ab (abgelaufen oder falsch). (HTTP 401 bei /users/me)
+Index (Terminal): ok, abgeglichen vor 9 Tagen – 3 neu, 0 geändert, 0 entfernt (nur zur Information)
+Zu tun: Asana: Asana-Token prüfen und neu ablegen (README, Abschnitt „Asana-Token einrichten“).
+Protokoll (~/Library/Logs/local-agents/watch.log):
+  …
+```
+
+Je Quelle und Schreiber steht der Zustand, wann sie zuletzt ok war und was
+schiefging; darunter „Zu tun" nur bei Handlungsbedarf. Dazu, was launchd
+sagt, ob die installierte Dienstbeschreibung noch zu `agent_plist` passt
+(sonst „Dienst neu einrichten: python -m local_agents.watch einrichten"), und
+die Neustarts wegen verlorenen Kalenderzugriffs.
+
+Bewertet werden Kalender, Asana und Vorplanung nur nach den Zeilen des
+Dienstes. Ein Abgleich im Terminal verdeckt also keinen gestörten Dienst.
+Index und Terminal-Zeilen stehen nur zur Information da.
+
+| Exit | Bedeutung |
+|---|---|
+| 0 | alles ok; auch kurz offline (unter 6 Stunden) zählt dazu |
+| 1 | Handlungsbedarf: Kalenderfreigabe oder Asana-Token fehlt, eine Quelle des Dienstes ist veraltet (Kalender über 45 Minuten, Asana über das Doppelte von `sync_minutes`, mindestens 2 Stunden) oder gestört, länger als 6 Stunden offline, Dienstbeschreibung veraltet |
+| 2 | nicht eingerichtet, nicht geladen oder seit über 3 Minuten kein Lebenszeichen (Herzschlag) |
+
+Asana mit `sync_minutes = 0` wird nicht bewertet. Direkt nach dem Aufwachen
+kann für eine Minute Exit 2 stehen, bis der Dienst wieder schlägt.
 
 ### Die Datenbank
 

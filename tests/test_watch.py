@@ -3,6 +3,7 @@
 import dataclasses
 import gc
 import importlib.util
+import plistlib
 import sqlite3
 import subprocess
 import tempfile
@@ -16,7 +17,7 @@ from local_agents.asana_mirror import Mirror
 from local_agents.asana_source import AsanaAccessError
 from local_agents.calendar_events import CalendarAccessError, Event
 from local_agents.planner_agent import plan_events
-from local_agents.profile import Context, Profile
+from local_agents.profile import Context, Profile, ProfileError
 from local_agents.store import Store
 
 PROFILE = Profile(
@@ -997,6 +998,128 @@ class TestLaunchAgent(unittest.TestCase):
 
     def test_no_environment_block_without_overrides(self) -> None:
         self.assertNotIn("EnvironmentVariables", watch.agent_plist("python", Path("/pfad"), {}))
+
+
+class TestStatus(unittest.TestCase):
+    """``watch status`` mit nachgebautem launchctl, eigener Dienstbeschreibung und Datenbank."""
+
+    NOW = datetime(2026, 11, 25, 10, 0, tzinfo=timezone.utc)
+
+    def setUp(self) -> None:
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.plist = self.folder / "local-agents.watch.plist"
+        self.log = self.folder / "watch.log"
+        self.expected = watch.agent_plist("/pfad/.venv/bin/python", Path("/pfad"), {})
+        self.plist.write_bytes(plistlib.dumps(self.expected))
+        self.log.write_text("\n".join(f"Zeile {number}" for number in range(1, 10)))
+        self.loaded, self.running = True, True
+        self.printed: list[str] = []
+        self.calls: list[tuple[str, ...]] = []
+
+    def open_store(self) -> Store:
+        return Store(self.folder / "agents.db")
+
+    def launchctl(self, *args: str) -> subprocess.CompletedProcess:
+        self.calls.append(args)
+        if not self.loaded:
+            return subprocess.CompletedProcess(args, 113, "", "Could not find service")
+        state = "running" if self.running else "not running"
+        output = f"gui/501/local-agents.watch = {{\n\tstate = {state}\n\tpid = 4711\n\tlast exit code = 0\n}}"
+        return subprocess.CompletedProcess(args, 0, output, "")
+
+    def record(self, *entries) -> None:
+        store = self.open_store()
+        try:
+            for entry in entries:
+                entry(store)
+        finally:
+            store.close()
+
+    def healthy(self) -> None:
+        self.record(
+            lambda store: freshness.record_ok(store, freshness.HEARTBEAT, freshness.SERVICE, self.NOW - timedelta(seconds=20), "PID 4711"),
+            lambda store: freshness.record_ok(store, freshness.CALENDAR, freshness.SERVICE, self.NOW - timedelta(minutes=8), "keine Änderungen"),
+            lambda store: freshness.record_ok(store, freshness.ASANA, freshness.SERVICE, self.NOW - timedelta(minutes=14)),
+        )
+
+    def status(self, profile: Profile = PROFILE) -> int:
+        return watch.status(
+            launchctl=self.launchctl,
+            target=lambda: "gui/501",
+            plist_path=self.plist,
+            expected=lambda: self.expected,
+            log_path=self.log,
+            open_store=self.open_store,
+            load=lambda: profile,
+            now=lambda: self.NOW,
+            out=self.printed.append,
+        )
+
+    def text(self) -> str:
+        return "\n".join(self.printed)
+
+    def test_all_well_is_exit_zero(self) -> None:
+        self.healthy()
+        self.assertEqual(self.status(), 0)
+        lines = self.text().splitlines()
+        self.assertEqual(lines[0], "Hintergrunddienst: läuft unter launchd, PID 4711.")
+        self.assertIn("Dienstbeschreibung: aktuell.", lines)
+        self.assertIn("Neustarts wegen Kalenderzugriff in den letzten 6 Std: keine (höchstens 3).", lines)
+        self.assertIn("Lebenszeichen: vor <1 Min, PID 4711.", lines)
+        self.assertIn("Kalender (Dienst): ok, abgeglichen vor 8 Min – keine Änderungen", lines)
+        self.assertNotIn("Zu tun", self.text())
+        self.assertTrue(self.text().endswith("Zeile 5\n  Zeile 6\n  Zeile 7\n  Zeile 8\n  Zeile 9"))
+        self.assertEqual(self.calls, [("print", "gui/501/local-agents.watch")])
+
+    def test_changed_service_description_asks_to_set_it_up_again(self) -> None:
+        self.healthy()
+        self.plist.write_bytes(plistlib.dumps({**self.expected, "ProgramArguments": ["python", "-m", "local_agents.watch"]}))
+        self.assertEqual(self.status(), 1)
+        self.assertIn("Dienstbeschreibung: weicht vom aktuellen Stand ab (ProgramArguments).", self.printed[0])
+        self.assertIn("Zu tun: Dienst neu einrichten: python -m local_agents.watch einrichten", self.printed[0])
+
+    def test_not_set_up_or_no_heartbeat_is_exit_two(self) -> None:
+        self.plist.unlink()
+        self.loaded = False
+        self.assertEqual(self.status(), 2)
+        self.assertIn("Hintergrunddienst: nicht eingerichtet.", self.printed[-1])
+        self.assertIn("Zu tun: Dienst einrichten: python -m local_agents.watch einrichten", self.printed[-1])
+        self.plist.write_bytes(plistlib.dumps(self.expected))
+        self.loaded = True
+        self.record(lambda store: freshness.record_ok(store, freshness.HEARTBEAT, freshness.SERVICE, self.NOW - timedelta(minutes=10), "PID 4711"))
+        self.assertEqual(self.status(), 2)
+        self.assertIn("Lebenszeichen: keins seit 10 Min (zuletzt PID 4711).", self.printed[-1])
+        self.assertIn("Kein Lebenszeichen, obwohl launchd den Dienst kennt", self.printed[-1])
+
+    def test_calendar_is_judged_by_the_service_only(self) -> None:
+        self.healthy()
+        self.record(
+            lambda store: freshness.record_ok(store, freshness.INDEX, freshness.TERMINAL, self.NOW - timedelta(days=9)),
+            lambda store: freshness.record_error(store, freshness.CALENDAR, freshness.TERMINAL, CalendarAccessError("Kein Zugriff."), now=self.NOW),
+        )
+        self.assertEqual(self.status(), 0)  # Index und Terminal nur zur Information
+        self.record(lambda store: freshness.record_error(store, freshness.CALENDAR, freshness.SERVICE, CalendarAccessError("Kein Zugriff."), now=self.NOW))
+        self.assertEqual(self.status(), 1)
+        self.assertIn("Zu tun: Kalender: Kalenderfreigabe für Python prüfen", self.printed[-1])
+
+    def test_restarts_of_the_last_hours_are_counted(self) -> None:
+        self.healthy()
+        for hours in (1, 2, 8):
+            watch.note_restart(self.open_store, self.NOW - timedelta(hours=hours))
+        self.assertEqual(self.status(), 0)
+        self.assertIn("Neustarts wegen Kalenderzugriff in den letzten 6 Std: 2 (höchstens 3).", self.printed[0])
+
+    def test_unreadable_profile_is_named(self) -> None:
+        self.healthy()
+
+        def broken() -> Profile:
+            raise ProfileError("profile.toml: kaputt")
+
+        watch.status(
+            launchctl=self.launchctl, target=lambda: "gui/501", plist_path=self.plist, expected=lambda: self.expected,
+            log_path=self.log, open_store=self.open_store, load=broken, now=lambda: self.NOW, out=self.printed.append,
+        )
+        self.assertIn("Profil nicht lesbar, Asana mit 30 Minuten bewertet: profile.toml: kaputt", self.printed[0])
 
 
 if __name__ == "__main__":

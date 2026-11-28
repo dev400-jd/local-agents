@@ -51,6 +51,8 @@ PRODUCER_LABELS = {SERVICE: "Dienst", TERMINAL: "Terminal"}
 # Arten eines Fehlschlags; leer heisst: ok.
 OFFLINE, ACCESS, FAILED, WAITING, OFF = "offline", "zugang", "fehler", "wartet", "aus"
 KINDS = (OFFLINE, ACCESS, FAILED, WAITING, OFF)
+# Ausfuehrlich fuer ``watch status``; die Fusszeile nennt die Art selbst.
+KIND_TEXTS = {OFFLINE: "offline", ACCESS: "kein Zugang", FAILED: "Fehler", WAITING: "wartet", OFF: "aus"}
 
 # Ab diesem Alter gilt der Stand einer Quelle als veraltet (None: nie, etwa der
 # Index, den der Dienst noch nicht pflegt). Der Kalender gleicht alle 30 Minuten ab.
@@ -395,7 +397,8 @@ def _state_text(state: State, now: datetime) -> str:
     if state.ok:
         return f"ok, abgeglichen {last}" + (f" – {state.detail}" if state.detail else "")
     times = f", {state.failures}-mal in Folge" if state.failures > 1 else ""
-    return f"{state.error_kind}{times}, zuletzt ok {last} – {state.error}"
+    kind = KIND_TEXTS.get(state.error_kind, state.error_kind)
+    return f"{kind}{times}, zuletzt ok {last} – {state.error}"
 
 
 def _todo(state: State, now: datetime, asana_minutes: int) -> str:
