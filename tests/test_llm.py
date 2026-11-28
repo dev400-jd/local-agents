@@ -460,6 +460,17 @@ class TestCloudModel(LlmCase):
         self.assertEqual(line["antwort"], len("Antwort im Strom"))
 
 
+NOT_SIGNED_IN = "claude ist nicht angemeldet.\nAnmelden mit: claude auth login --claudeai"
+NOT_INSTALLED = "die claude-CLI ist nicht installiert oder nicht im PATH.\nInstallieren: https://code.claude.com"
+
+
+class EmptyVault:
+    """Ein leerer Schluesselbund fuer chatgpt_abo.login_problem."""
+
+    def find(self, service: str) -> bytes | None:
+        return None
+
+
 class TestClaudeSubscription(LlmCase):
     """Das Claude-Abo ueber die eigene claude-CLI: Anmeldung statt Schluessel, sonst wie jedes Konto."""
 
@@ -492,9 +503,12 @@ class TestClaudeSubscription(LlmCase):
         self.assertIn("Anmeldung, falls noch nicht geschehen: claude auth login --claudeai", str(caught.exception))
         self.grant("claude-abo", ["fragen"])
         with self.assertRaises(llm.LlmSetupError) as caught:
-            self.build_abo("claude ist nicht angemeldet.")
-        self.assertIn("fragen soll über Claude-Abo laufen (sonnet), aber claude ist nicht angemeldet.", str(caught.exception))
-        self.assertIn("Anmelden mit: claude auth login --claudeai", str(caught.exception))
+            self.build_abo(NOT_SIGNED_IN)
+        self.assertEqual(str(caught.exception), "fragen soll über Claude-Abo laufen (sonnet), aber " + NOT_SIGNED_IN)
+        with self.assertRaises(llm.LlmSetupError) as caught:
+            self.build_abo(NOT_INSTALLED)
+        self.assertIn("aber die claude-CLI ist nicht installiert", str(caught.exception))
+        self.assertNotIn("claude auth login", str(caught.exception))  # Anmelden hilft da nicht
         model, asked = self.build_abo()
         self.assertEqual(asked, ["claude-abo"])
         self.assertTrue(llm.is_cloud(model))
@@ -507,7 +521,7 @@ class TestClaudeSubscription(LlmCase):
 
     def test_measuring_needs_the_login_but_no_consent(self) -> None:
         with self.assertRaises(llm.LlmSetupError):
-            self.build_abo("claude ist nicht angemeldet.", measuring=True)
+            self.build_abo(NOT_SIGNED_IN, measuring=True)
         self.assertTrue(llm.is_cloud(self.build_abo(measuring=True)[0]))
 
     def test_check_tests_the_login_too(self) -> None:
@@ -542,21 +556,34 @@ class TestClaudeSubscription(LlmCase):
 
         def login(account) -> str:
             asked.append(account.id)
-            return "claude ist nicht angemeldet."
+            return NOT_SIGNED_IN
 
         rows = {row.agent: row for row in llm.overview(profile, consent_file=self.consent_file, base_url=HERE,
                                                          login=login)}
         self.assertEqual(asked, ["claude-abo"])
-        self.assertEqual((rows["fragen"].login, rows["fragen"].key), (False, None))
+        self.assertEqual((rows["fragen"].login, rows["fragen"].key), (NOT_SIGNED_IN, None))
         self.assertIsNone(rows["kalender"].login)
-        self.assertIn("außerhalb: Claude-Abo · Anmeldung: fehlt (claude auth login --claudeai) · nicht freigegeben",
+        self.assertIn("außerhalb: Claude-Abo · Anmeldung: fehlt (claude ist nicht angemeldet. Anmelden mit: "
+                      "claude auth login --claudeai) · nicht freigegeben",
                       "\n".join(llm.overview_lines(list(rows.values()), [])))
         printed: list[str] = []
         code = llm.setup(profile, lambda prompt: self.fail("fragt nicht"), printed.append,
                          consent_file=self.consent_file, base_url=HERE, login=login)
         self.assertEqual(code, 1)
-        self.assertIn("Nicht angemeldet bei Claude-Abo. Erst anmelden: claude auth login --claudeai", printed)
+        self.assertEqual(printed[-1], "Die Anmeldung bei Claude-Abo fehlt: " + NOT_SIGNED_IN)
         self.assertFalse(self.consent_file.exists())
+
+    def test_overview_and_setup_name_the_reason_not_only_the_command(self) -> None:
+        rows = llm.overview(self.PROFILE, consent_file=self.consent_file, base_url=HERE,
+                            login=lambda account: NOT_INSTALLED)
+        line = "\n".join(llm.overview_lines(rows, []))
+        self.assertIn("Anmeldung: fehlt (die claude-CLI ist nicht installiert oder nicht im PATH. Installieren: "
+                      "https://code.claude.com)", line)
+        self.assertNotIn("claude auth login", line)
+        printed: list[str] = []
+        llm.setup(self.PROFILE, lambda prompt: self.fail("fragt nicht"), printed.append,
+                  consent_file=self.consent_file, base_url=HERE, login=lambda account: NOT_INSTALLED)
+        self.assertEqual(printed[-1], "Die Anmeldung bei Claude-Abo fehlt: " + NOT_INSTALLED)
 
     def test_setup_shows_the_note_and_grants(self) -> None:
         answers = iter(["", "ja"])
@@ -604,10 +631,9 @@ class TestChatGPTSubscription(LlmCase):
                       self.refused(self.PROFILE, "asana_aktion"))
         self.grant("chatgpt-abo", ["asana_aktion"])
         with self.assertRaises(llm.LlmSetupError) as caught:
-            self.build_abo("du bist nicht angemeldet.")
-        self.assertIn("asana_aktion soll über ChatGPT-Abo laufen (gpt-6.1-sol), aber du bist nicht angemeldet.",
-                      str(caught.exception))
-        self.assertIn("Anmelden mit: python -m local_agents.llm anmelden chatgpt", str(caught.exception))
+            self.build_abo(llm.chatgpt_abo.login_problem(EmptyVault()))
+        self.assertEqual(str(caught.exception), "asana_aktion soll über ChatGPT-Abo laufen (gpt-6.1-sol), aber "
+                         "du bist nicht angemeldet.\nAnmelden mit: python -m local_agents.llm anmelden chatgpt")
         model = self.build_abo()
         self.assertIsInstance(model.wrapped, OpenAIResponsesModel)
         self.assertIsInstance(model.wrapped._provider, OpenAIChatGPTProvider)
@@ -616,9 +642,10 @@ class TestChatGPTSubscription(LlmCase):
 
     def test_overview_names_the_sign_in_command(self) -> None:
         rows = llm.overview(self.PROFILE, consent_file=self.consent_file, base_url=HERE,
-                            login=lambda account: "du bist nicht angemeldet.")
-        self.assertIn("außerhalb: ChatGPT-Abo · Anmeldung: fehlt (python -m local_agents.llm anmelden chatgpt) · "
-                      "nicht freigegeben", "\n".join(llm.overview_lines(rows, [])))
+                            login=lambda account: llm.chatgpt_abo.login_problem(EmptyVault()))
+        self.assertIn("außerhalb: ChatGPT-Abo · Anmeldung: fehlt (du bist nicht angemeldet. Anmelden mit: "
+                      "python -m local_agents.llm anmelden chatgpt) · nicht freigegeben",
+                      "\n".join(llm.overview_lines(rows, [])))
         rows = llm.overview(self.PROFILE, consent_file=self.consent_file, base_url=HERE, login=lambda account: "")
         self.assertIn("außerhalb: ChatGPT-Abo · Anmeldung: ja · nicht freigegeben", "\n".join(llm.overview_lines(rows, [])))
 

@@ -2010,7 +2010,7 @@ für den Rechner, für den du sie erteilt hast.
 ### Einrichten und freigeben
 
 ```bash
-.venv/bin/python -m local_agents.llm                       # je Agent: Modell, Ort, Schlüssel, Freigabe, Gesendetes
+.venv/bin/python -m local_agents.llm                       # je Agent: Modell, Ort, Schlüssel bzw. Anmeldung, Freigabe, Gesendetes
 .venv/bin/python -m local_agents.llm schluessel openai     # API-Schlüssel ablegen (security fragt verdeckt)
 .venv/bin/python -m local_agents.llm anmelden chatgpt      # beim ChatGPT-Abo anmelden (Browser, Schlüsselbund)
 .venv/bin/python -m local_agents.llm anmelden claude       # zeigt, wie die claude-CLI sich selbst anmeldet
@@ -2217,7 +2217,10 @@ Das Programm nutzt dafür den Weg `openai-chatgpt` von Pydantic AI
   ([Hilfe 20001542](https://help.openai.com/en/articles/20001542-using-your-chatgpt-plan-in-other-apps-and-sites)).
 - Fehler erscheinen als Hinweis mit `llm anmelden chatgpt`: keine oder eine
   abgelaufene Anmeldung, ein schon verbrauchtes Refresh-Token, eine
-  Anmeldung ohne Erlaubnis für den Plan.
+  Anmeldung ohne Erlaubnis für den Plan. Gibt der Schlüsselbund den Eintrag
+  nicht heraus (etwa „Zugriff abgelehnt“), nennen Übersicht und `einrichten`
+  diesen Grund statt des Anmeldebefehls, und `llm anmelden chatgpt` bricht
+  ab, statt die App ein zweites Mal zu registrieren.
 - **Stand 2026-11-28:** mit nachgestelltem OpenAI und Schlüsselbund getestet,
   noch nicht mit einem echten Konto.
 

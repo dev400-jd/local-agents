@@ -126,17 +126,28 @@ class KeychainCredentials(OpenAIChatGPTCredentialSource):
 
 
 def login_problem(vault: keychain.Vault | None = None) -> str:
-    """Warum die Anmeldung beim ChatGPT-Abo fehlt; leer, wenn sie da ist und den Plan nutzen darf."""
+    """Warum die Anmeldung beim ChatGPT-Abo fehlt, in der zweiten Zeile die Abhilfe; leer, wenn sie da ist
+    und den Plan nutzen darf.
+
+    Gibt der Schluesselbund den Eintrag nicht heraus, hilft neues Anmelden nicht (es registrierte die App
+    ein zweites Mal); dann nennt es den Zugriff als Abhilfe.
+    """
     try:
         found = stored(vault)
     except keychain.KeychainError as exc:
-        return str(exc)
+        return (
+            f"der Schlüsselbund gibt die Anmeldung nicht heraus ({exc.reason}).\nDen Zugriff erlauben, wenn "
+            f"macOS fragt, oder den Eintrag {SERVICE} in der Schlüsselbundverwaltung prüfen."
+        )
     except ValueError as exc:
-        return f"die gespeicherte Anmeldung ist nicht lesbar ({exc})."
+        return f"die gespeicherte Anmeldung ist nicht lesbar ({exc}).\nNeu anmelden mit: {LOGIN_COMMAND}"
     if found is None:
-        return "du bist nicht angemeldet."
+        return f"du bist nicht angemeldet.\nAnmelden mit: {LOGIN_COMMAND}"
     if not found[0].plan_usage_granted:
-        return "die Anmeldung erlaubt die Nutzung deines ChatGPT-Plans nicht."
+        return (
+            "die Anmeldung erlaubt die Nutzung deines ChatGPT-Plans nicht.\n"
+            f"Neu anmelden und die Nutzung erlauben: {LOGIN_COMMAND}"
+        )
     return ""
 
 

@@ -129,17 +129,26 @@ class TestStoredSignIn(unittest.TestCase):
             self.assertIsInstance(caught.exception, OpenAIError)  # das SDK wiederholt ihn nicht
 
     def test_login_problem(self) -> None:
+        command = "python -m local_agents.llm anmelden chatgpt"
         self.assertEqual(chatgpt_abo.login_problem(signed_in()), "")
-        self.assertEqual(chatgpt_abo.login_problem(FakeVault()), "du bist nicht angemeldet.")
-        self.assertIn("nicht lesbar", chatgpt_abo.login_problem(FakeVault({chatgpt_abo.SERVICE: "kaputt"})))
-        self.assertIn("erlaubt die Nutzung deines ChatGPT-Plans nicht",
-                      chatgpt_abo.login_problem(signed_in(scope="openid offline_access")))
+        self.assertEqual(chatgpt_abo.login_problem(FakeVault()), f"du bist nicht angemeldet.\nAnmelden mit: {command}")
+        broken = chatgpt_abo.login_problem(FakeVault({chatgpt_abo.SERVICE: "kaputt"}))
+        self.assertTrue(broken.startswith("die gespeicherte Anmeldung ist nicht lesbar ("), broken)
+        self.assertTrue(broken.endswith(f"\nNeu anmelden mit: {command}"), broken)
+        self.assertEqual(chatgpt_abo.login_problem(signed_in(scope="openid offline_access")),
+                         "die Anmeldung erlaubt die Nutzung deines ChatGPT-Plans nicht.\n"
+                         f"Neu anmelden und die Nutzung erlauben: {command}")
 
         class Refusing(FakeVault):
             def find(self, service: str) -> bytes | None:
-                raise keychain.KeychainError("Der Schlüsselbund hat local-agents-chatgpt nicht gelesen (Code -128).")
+                raise keychain.KeychainError("Der Schlüsselbund hat local-agents-chatgpt nicht gelesen (…).",
+                                             "Zugriff abgelehnt, Code -128")
 
-        self.assertIn("Code -128", chatgpt_abo.login_problem(Refusing()))
+        # Neu anmelden hilft hier nicht (es registrierte die App ein zweites Mal): kein Befehl dazu.
+        refused = chatgpt_abo.login_problem(Refusing())
+        self.assertTrue(refused.startswith("der Schlüsselbund gibt die Anmeldung nicht heraus "
+                                           "(Zugriff abgelehnt, Code -128).\nDen Zugriff erlauben"), refused)
+        self.assertNotIn(command, refused)
 
 
 class TestRequests(unittest.TestCase):

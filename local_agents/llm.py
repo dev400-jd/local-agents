@@ -118,7 +118,8 @@ class Account:
     key_env: str = ""  # Umgebungsvariable des Schluessels; leer = kein Schluessel noetig
     key_service: str = ""  # Eintrag im Schluesselbund
     login: str = ""  # Anmeldung ohne Schluessel, fuer Uebersicht und Fehlertext
-    # Prueft die Anmeldung (leer = angemeldet, sonst der Grund); None = das Programm prueft sie nicht.
+    # Prueft die Anmeldung: leer = angemeldet, sonst der Grund und in einer zweiten Zeile die Abhilfe
+    # (den Befehl zum Anmelden nur, wenn er hilft); None = das Programm prueft sie nicht.
     check_login: Callable[[], str] | None = None
     # Kontextfenster in Tokens je Modellname; None = aus dem Modellprofil von Pydantic AI unter der Vorsilbe.
     context: Callable[[str], int | None] | None = None
@@ -780,7 +781,7 @@ def model_for(
 
 
 def login_problem(account: Account) -> str:
-    """Warum die Anmeldung eines Kontos fehlt; leer, wenn sie da ist oder das Programm sie nicht prueft."""
+    """Warum die Anmeldung eines Kontos fehlt, mit Abhilfe; leer, wenn sie da ist oder das Programm sie nicht prueft."""
     return account.check_login() if account.check_login is not None else ""
 
 
@@ -803,10 +804,7 @@ def _key(
     if account.check_login is not None:
         problem = (login or login_problem)(account)
         if problem:
-            raise LlmSetupError(
-                f"{agent} soll über {choice.label} laufen ({choice.name}), aber {problem}\n"
-                f"Anmelden mit: {account.login}"
-            )
+            raise LlmSetupError(f"{agent} soll über {choice.label} laufen ({choice.name}), aber {problem}")
     if not account.key_env:
         return ""
     key = (secret or keychain.secret)(account.key_env, account.key_service)
@@ -888,7 +886,7 @@ class AgentState:
     problem: str = ""  # warum er nicht aufloesbar ist
     key: bool | None = None  # Schluessel vorhanden; None = keiner noetig
     consent: str = ""  # leer = freigegeben oder nicht noetig, sonst der Grund
-    login: bool | None = None  # angemeldet; None = das Programm prueft die Anmeldung nicht
+    login: str | None = None  # leer = angemeldet, sonst der Grund mit Abhilfe; None = Anmeldung nicht geprueft
 
 
 def overview(
@@ -905,7 +903,7 @@ def overview(
     """
     consent = load_consent(consent_file)
     keys: dict[str, bool] = {}
-    logins: dict[str, bool] = {}
+    logins: dict[str, str] = {}
     rows = []
     for agent in AGENT_CLASSES:
         spec = profile.model_for(agent)
@@ -921,7 +919,7 @@ def overview(
         if account.key_env and account.id not in keys:
             keys[account.id] = bool((secret or keychain.secret)(account.key_env, account.key_service))
         if account.check_login is not None and account.id not in logins:
-            logins[account.id] = not (login or login_problem)(account)
+            logins[account.id] = (login or login_problem)(account)
         rows.append(
             AgentState(
                 agent,
@@ -1000,7 +998,8 @@ def overview_lines(rows: list[AgentState], entries: list[dict]) -> list[str]:
                 fix = f"fehlt (python -m local_agents.llm schluessel {account.id})"
                 parts.append("Schlüssel: " + ("ja" if row.key else fix))
             elif row.login is not None:
-                parts.append("Anmeldung: " + ("ja" if row.login else f"fehlt ({account.login})"))
+                reason = " ".join(row.login.split()).rstrip(".")  # Grund und Abhilfe in einer Zeile
+                parts.append("Anmeldung: " + (f"fehlt ({reason})" if row.login else "ja"))
             elif account.login:
                 parts.append(f"Anmeldung: {account.login}")
             parts.append("freigegeben" if not row.consent else "nicht freigegeben")
@@ -1167,12 +1166,12 @@ def setup(
     if only_local():
         out(f"Hinweis: {ONLY_LOCAL_ENV}=1 ist gesetzt; eine Freigabe greift erst ohne diesen Schalter.")
     missing = [ACCOUNTS[a] for a in by_account if any(r.key is False for r in rows if r.choice.account == a)]
-    signed_out = [ACCOUNTS[a] for a in by_account if any(r.login is False for r in rows if r.choice.account == a)]
+    signed_out = {r.choice.account: r.login for r in rows if r.choice.account in by_account and r.login}
     if missing or signed_out:
         for account in missing:
             out(f"Kein Schlüssel für {account.label}. Erst ablegen: python -m local_agents.llm schluessel {account.id}")
-        for account in signed_out:
-            out(f"Nicht angemeldet bei {account.label}. Erst anmelden: {account.login}")
+        for account_id, problem in signed_out.items():
+            out(f"Die Anmeldung bei {ACCOUNTS[account_id].label} fehlt: {problem}")
         return 1
     consent = load_consent(consent_file)
     for account_id, offered in by_account.items():

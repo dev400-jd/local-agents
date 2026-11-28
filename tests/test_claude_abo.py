@@ -444,15 +444,20 @@ class TestLogin(unittest.TestCase):
         self.assertNotIn("ANTHROPIC_API_KEY", call["env"])
 
     def test_problems(self) -> None:
+        # Den Befehl zum Anmelden nennt der Grund nur, wenn Anmelden hilft.
+        login = "\nAnmelden mit: claude auth login --claudeai"
         table = [
-            (self.status({"loggedIn": False, "authMethod": "none"}, 1), "nicht angemeldet"),
-            (self.status("kaputt"), "nicht angemeldet"),
-            (self.status({"loggedIn": True, "authMethod": "console"}), "nicht mit einem Claude-Abo angemeldet"),
-            (FakeCli(FileNotFoundError("claude")), "nicht installiert"),
-            (FakeCli(subprocess.TimeoutExpired(["claude"], 30)), "nicht geantwortet"),
+            (self.status({"loggedIn": False, "authMethod": "none"}, 1), "claude ist nicht angemeldet." + login),
+            (self.status("kaputt"), "claude ist nicht angemeldet." + login),
+            (self.status({"loggedIn": True, "authMethod": "console"}),
+             "claude ist mit console statt mit einem Claude-Abo angemeldet." + login),
+            (FakeCli(FileNotFoundError("claude")),
+             "die claude-CLI ist nicht installiert oder nicht im PATH.\nInstallieren: https://code.claude.com"),
+            (FakeCli(subprocess.TimeoutExpired(["claude"], 30)),
+             "claude auth status hat nicht geantwortet.\nIm Terminal prüfen: claude auth status"),
         ]
         for cli, expected in table:
-            self.assertIn(expected, claude_abo.login_problem(cli))
+            self.assertEqual(claude_abo.login_problem(cli), expected)
 
 
 if __name__ == "__main__":

@@ -152,10 +152,11 @@ def clean_env(environ: Mapping[str, str] | None = None) -> dict[str, str]:
 
 
 def login_problem(run: Run | None = None, environ: Mapping[str, str] | None = None) -> str:
-    """Warum claude nicht mit dem Abo angemeldet ist; leer, wenn es das ist.
+    """Warum claude nicht mit dem Abo angemeldet ist, in der zweiten Zeile die Abhilfe; leer, wenn es das ist.
 
     Fragt ``claude auth status`` (JSON mit loggedIn und authMethod) in derselben
-    Umgebung wie die Anfragen, also ohne API-Schluessel.
+    Umgebung wie die Anfragen, also ohne API-Schluessel. Den Befehl zum Anmelden
+    nennt es nur, wenn er hilft.
     """
     run = run or subprocess.run
     with tempfile.TemporaryDirectory(prefix="local-agents-claude-") as folder:
@@ -170,17 +171,18 @@ def login_problem(run: Run | None = None, environ: Mapping[str, str] | None = No
                 check=False,
             )
         except FileNotFoundError:
-            return "die claude-CLI ist nicht installiert oder nicht im PATH (https://code.claude.com)."
+            return "die claude-CLI ist nicht installiert oder nicht im PATH.\nInstallieren: https://code.claude.com"
         except subprocess.TimeoutExpired:
-            return "claude auth status hat nicht geantwortet."
+            return "claude auth status hat nicht geantwortet.\nIm Terminal prüfen: claude auth status"
     try:
         status = json.loads(result.stdout)
     except ValueError:
         status = None
     if not isinstance(status, dict) or status.get("loggedIn") is not True:
-        return "claude ist nicht angemeldet."
+        return f"claude ist nicht angemeldet.\nAnmelden mit: {LOGIN_COMMAND}"
     if status.get("authMethod") != "claude.ai":
-        return f"claude ist nicht mit einem Claude-Abo angemeldet (Anmeldeart: {status.get('authMethod') or '?'})."
+        method = status.get("authMethod") or "?"
+        return f"claude ist mit {method} statt mit einem Claude-Abo angemeldet.\nAnmelden mit: {LOGIN_COMMAND}"
     return ""
 
 
