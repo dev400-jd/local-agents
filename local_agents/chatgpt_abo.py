@@ -140,7 +140,10 @@ def login_problem(vault: keychain.Vault | None = None) -> str:
 
 
 def build(name: str, vault: keychain.Vault | None = None, http_client=None) -> Model:
-    """Das Modell ``name`` ueber das ChatGPT-Abo; baut keine Verbindung auf und liest den Schluesselbund erst bei der ersten Anfrage."""
+    """Das Modell ``name`` ueber das ChatGPT-Abo; baut keine Verbindung auf.
+
+    Den Schluesselbund liest es erst bei der ersten Anfrage. ``http_client`` ersetzt in Tests den Transport.
+    """
     from pydantic_ai.models.openai import OpenAIResponsesModel
     from pydantic_ai.providers.openai_chatgpt import OpenAIChatGPTProvider
 

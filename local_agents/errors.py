@@ -6,9 +6,10 @@ Zwei Funktionen fuer alle Einstiege:
   hilft), sonst None. Bekannt sind die Fehler des Sprachmodells (Ollama laeuft
   nicht, Modell fehlt, Schluessel fehlt oder ist falsch, Anmeldung beim Abo
   fehlt, Drosselung, Kontingent bzw. Limit des Abos, zu grosse Anfrage, keine
-  brauchbare Antwort der claude-CLI), ein fehlendes Paket, eine gesperrte Datenbank und die
-  eigenen Fehler des Projekts (Profil, Freigabe fuer Cloud-Modelle, Kalender,
-  Asana, Telegram), die ihren deutschen Text schon mitbringen.
+  brauchbare Antwort der claude-CLI), ein fehlendes Paket, eine gesperrte
+  Datenbank und die eigenen Fehler des Projekts (Profil, Freigabe fuer
+  Cloud-Modelle, Anmeldung beim ChatGPT-Abo, Schluesselbund, Kalender, Asana,
+  Telegram), die ihren deutschen Text schon mitbringen.
 - ``guarded(main, argv)``: fuehrt ein ``main`` aus. Ein bekannter Fehler endet
   als Hinweis mit Code 1; ein unbekannter bleibt ein Traceback, weil er auf
   einen Fehler im Code zeigt. Mit ``LOCAL_AGENTS_DEBUG=1`` steht der Traceback
@@ -107,11 +108,17 @@ def _model_problem(exc: ModelAPIError) -> Problem:
     via_daemon = account in (LOCAL, "ollama-cloud")  # Ollama Cloud laeuft ueber den eigenen Ollama
     login = _login(account)
     if login:
-        # Erneuern der Anmeldung abgelehnt (etwa Refresh-Token schon verbraucht): neu anmelden.
-        from pydantic_ai.providers.openai_chatgpt import CredentialsRefreshError
+        from pydantic_ai.providers.openai_chatgpt import CredentialsPersistenceError, CredentialsRefreshError
 
+        # Erneuern der Anmeldung abgelehnt (etwa Refresh-Token schon verbraucht): neu anmelden.
         if _caused_by(exc, CredentialsRefreshError):
             return Problem(f"{who}: Die Anmeldung ist abgelaufen oder zurückgezogen.", f"Neu anmelden mit: {login}")
+        # Erneuert, aber nicht gespeichert: Das alte Refresh-Token im Schluesselbund gilt nicht mehr.
+        if _caused_by(exc, CredentialsPersistenceError):
+            return Problem(
+                f"{who}: Die erneuerte Anmeldung ließ sich nicht im Schlüsselbund speichern.",
+                f"Scheitert die nächste Anfrage, neu anmelden mit: {login}",
+            )
     # Vor ModelConnectionError: Eine Zeitueberschreitung ist auch ein Verbindungsfehler,
     # aber der Dienst laeuft, nur zu langsam.
     if isinstance(exc, (ModelTimeoutError, ModelRequestTimeout)):

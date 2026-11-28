@@ -117,6 +117,14 @@ class TestCloudTexts(unittest.TestCase):
             self.assertIn("Neu anmelden mit: python -m local_agents.llm anmelden chatgpt", text)
         self.assertIn("OpenAI ist nicht erreichbar", errors.explain(via(ModelConnectionError("m", "x"), "openai")))
 
+    def test_chatgpt_refreshed_but_not_saved(self) -> None:
+        from pydantic_ai.providers.openai_chatgpt import CredentialsPersistenceError
+
+        unsaved = CredentialsPersistenceError("saving raised", "openai-chatgpt")
+        text = errors.explain(via(unsaved, "chatgpt-abo"))
+        self.assertIn("ChatGPT-Abo: Die erneuerte Anmeldung ließ sich nicht im Schlüsselbund speichern.", text)
+        self.assertIn("python -m local_agents.llm anmelden chatgpt", text)
+
     def test_own_sign_in_and_keychain_errors_bring_their_text(self) -> None:
         from local_agents.chatgpt_abo import SignInError
         from local_agents.keychain import KeychainError

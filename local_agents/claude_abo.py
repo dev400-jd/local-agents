@@ -213,8 +213,8 @@ def _request_entries(message: ModelRequest, system: list[str], first: bool) -> l
             entry = {"role": "tool", "id": part.tool_call_id, "name": part.tool_name}
             entries.append(entry | {"content": part.model_response_str()})
         elif isinstance(part, RetryPromptPart):  # alte Form; Pydantic AI uebersetzt sie meist vorher
-            entry = {"role": "tool", "id": part.tool_call_id, "name": part.tool_name} if part.tool_name else {"role": "user"}
-            entries.append(entry | {"content": part.model_response()})
+            tool = {"role": "tool", "id": part.tool_call_id, "name": part.tool_name}
+            entries.append((tool if part.tool_name else {"role": "user"}) | {"content": part.model_response()})
         elif isinstance(part, RetryFeedbackPart):
             entries.append({"role": "user", "content": part.model_response()})
         else:
