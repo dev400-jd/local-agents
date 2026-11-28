@@ -370,8 +370,10 @@ Alles klar, ich habe eine Aufgabe herausgenommen und eine Aufgabe ergänzt.
 ```
 
 - Zustimmung („ja", „passt so", Enter) lässt den Plan, wie er ist. Das erkennt
-  der Code, ohne das Modell zu fragen.
-- Alles andere übersetzt das lokale Modell in Änderungen: welche Aufgaben raus
+  der Code, ohne das Modell zu fragen; sie braucht deshalb auch keine Freigabe
+  für ein Modell außerhalb.
+- Alles andere übersetzt das Modell der Rückmeldung (`rueckmeldung`, lokal,
+  außer du gibst eines außerhalb frei) in Änderungen: welche Aufgaben raus
   sollen und welche dazukommen, mit Datum, wenn du eines nennst („bis
   Dienstag", „morgen"); ohne Datum ist die neue Aufgabe heute fällig.
 - Das Fertig-bis-Datum rechnet der Code aus deinen Worten aus, nicht das
@@ -1696,7 +1698,8 @@ läuft; ein automatischer Start beim Anmelden ist nicht eingerichtet.
 Nachrichten aus der Zeit, in der er nicht lief, holt er nicht nach.
 Fällt das Sprachmodell aus, antwortet der Bot „Das Sprachmodell antwortet
 gerade nicht, nichts vermerkt" und läuft weiter; den Grund zeigt das
-Terminal. Sprachnachrichten versteht er nicht. Token zurückziehen: bei `@BotFather` mit
+Terminal. Ebenso, wenn die Freigabe für ein Modell außerhalb widerrufen
+wird, während er läuft („… ist gerade nicht freigegeben, nichts vermerkt"). Sprachnachrichten versteht er nicht. Token zurückziehen: bei `@BotFather` mit
 `/revoke`; im Schlüsselbund löschen mit
 `security delete-generic-password -s local-agents-telegram`.
 
@@ -1783,7 +1786,7 @@ Außerhalb des Rechners heißt (`local_agents/llm.py`, Funktion `choose`):
 | Eintrag unter `[models]` | Weg | Konto der Freigabe |
 |---|---|---|
 | `gpt-oss:20b`, `ollama:mistral:7b` | lokales Ollama | keine Freigabe nötig |
-| `gpt-oss:120b-cloud` (enthält `-cloud`) | Ollama Cloud über den eigenen Ollama | `ollama-cloud` |
+| `gpt-oss:120b-cloud`, `glm-4.6:cloud` (enthält `-cloud` oder Tag `cloud`) | Ollama Cloud über den eigenen Ollama | `ollama-cloud` |
 | beliebiger Name, `OLLAMA_BASE_URL` zeigt auf einen anderen Rechner | fremder Ollama | `ollama-fern` |
 | `openai:gpt-5-mini` | OpenAI-API mit eigenem Schlüssel | `openai` |
 
@@ -1794,7 +1797,18 @@ Was der Code dabei erzwingt:
 
 - **Freigabe je Konto und Agent.** Fehlt sie, bricht der Befehl mit einem
   Hinweis ab und fragt kein Modell. Er weicht nie still auf ein anderes Modell
-  aus, weder von außen nach lokal noch umgekehrt.
+  aus, weder von außen nach lokal noch umgekehrt. Geprüft wird beim Bau des
+  Modells und vor jeder Anfrage: Ein Widerruf gilt ab der nächsten Anfrage,
+  auch für Dienste, die schon laufen (Telegram-Dienst, offenes Gespräch); sie
+  antworten dann mit einem Hinweis und laufen weiter.
+- **Folgeschritte verlieren nichts.** Braucht ein Ablauf nach der ersten
+  Anfrage ein weiteres Modell, das nicht freigegeben ist, bleibt das bisherige
+  Ergebnis stehen: Der Orchestrator zeigt den Status und nennt, warum der
+  Termin- oder Nachrichten-Agent nicht läuft; Asana steuern fragt zurück,
+  statt die Beschreibung zu entwerfen. Im Planer segnet Enter („passt so")
+  den Plan auch ohne Freigabe für `rueckmeldung` ab, weil Zustimmung kein
+  Modell braucht; nur Änderungen per Antwort brauchen sie, und darauf weist
+  der Planer vor der Frage hin.
 - **Hinweis je Lauf:** einmal je Prozess und Konto eine Zeile, was den Rechner
   verlässt.
 - **Protokoll ohne Inhalte:** Je Anfrage schreibt der Code eine Zeile nach
@@ -1818,7 +1832,7 @@ für den Rechner, für den du sie erteilt hast.
 .venv/bin/python -m local_agents.llm schluessel openai     # API-Schlüssel ablegen (security fragt verdeckt)
 .venv/bin/python -m local_agents.llm einrichten            # Hinweis lesen, mit „ja" freigeben
 .venv/bin/python -m local_agents.llm protokoll             # was hinausging, ohne Inhalte
-.venv/bin/python -m local_agents.llm widerrufen [openai]   # Freigabe zurücknehmen, ganz oder für ein Konto
+.venv/bin/python -m local_agents.llm widerrufen [openai [status]]   # zurücknehmen: ganz, ein Konto, ein Agent
 ```
 
 1. Unter `[models]` im Profil das Modell eintragen, etwa
@@ -1840,10 +1854,18 @@ für den Rechner, für den du sie erteilt hast.
    es den Hinweis: je Agent, was hinausgeht und wie viel höchstens, was
    lokal bleibt, was der Anbieter laut eigener Angabe mit den Daten macht
    (mit Quelle und Stand) und die Bitte, das mit Arbeitgeber und Kunden zu
-   klären. Erst ein getipptes „ja" gibt frei.
+   klären. Erst ein getipptes „ja" gibt frei. Eine neue Auswahl ergänzt, was
+   schon freigegeben ist; zurücknehmen geht nur mit `widerrufen` (ganz, für
+   ein Konto oder für einen Agenten eines Kontos). `rueckmeldung` nimmt ohne
+   eigenen Eintrag das Modell von `planner`, braucht aber eine eigene
+   Freigabe; wählst du nur `planner` (etwa mit dem Paket `Steuern`), sagt
+   `einrichten` das.
 4. Der Code schreibt die Freigabe und daneben eine Textkopie des gezeigten
    Hinweises (`cloud-freigabe-<Zeit>-<Konto>-f<Fassung>.txt`). Die Textkopien
-   bleiben auch nach dem Widerrufen liegen.
+   bleiben auch nach dem Widerrufen liegen. `widerrufen` gilt nicht für
+   Messungen mit `evals --modell` (nur die erfundenen Fälle aus `evals/`);
+   die sperrt nur `LOCAL_AGENTS_NUR_LOKAL=1`. Für `widerrufen` und
+   `protokoll` muss das Profil nicht lesbar sein.
 
 Messungen (`evals --modell openai:gpt-5-mini`) brauchen keine Freigabe, aber
 den Schlüssel; sie schicken nur die erfundenen Fälle aus `evals/`, siehe
@@ -1862,12 +1884,12 @@ Was ein Agent dem Modell zeigt, steht im Code (`AGENT_CLASSES` in
 | `asana` | alle Kontexte des Profils, deine Erwähnungen in Asana mit Aufgabe, Projekten, Autor und Auszug (bis 6.000 Zeichen) |
 | `planner` | deine Frage und je Tag die Zahl der Termine, keine Titel |
 | `rueckmeldung` | alle offenen Aufgabentitel samt Termintitel und vollem Namen des Organisators, Kundenkontext und deine Antwort |
-| `status` | die eine Aufgabe, die dran ist: Titel, Kontext, Fälligkeit |
+| `status` | die eine Aufgabe, die dran ist: Titel, Kontext, Fälligkeit; bei einer Verschiebe-Aufgabe steht im Titel der volle Name des Organisators; dazu deine Frage, wenn du eine stellst |
 | `termin` | ein Termin mit Titel, Zeit, Dauer, Zahl der Eingeladenen, Kontext, Projektbeschreibung und deiner Rolle |
 | `nachricht` | Vorname des Empfängers, Termintitel, Datum, Grund und deine Vorgaben; Kundenname und Stresslevel nimmt der Code heraus |
 | `stories` | bis zu 150 Überschriften einer Story-Datei, je 90 Zeichen |
 | `scrum_master` | Namen und Feature-Titel aller Stories aller Kontexte und deine Bemerkung (auch über Telegram) |
-| `fragen` | Einträge bis 9.000 Zeichen je Frage, ein genanntes Dokument bis 24.000: Stories, Vault- und SharePoint-Dokumente, Asana-Aufgaben mit Kommentaren und Autoren |
+| `fragen` | Einträge bis 9.000 Zeichen je Frage, ein genanntes Dokument bis 24.000: Stories, Vault- und SharePoint-Dokumente, Asana-Aufgaben mit Kommentaren und Autoren; bei Listenfragen zu Asana die Namen aller Asana-Projekte im Spiegel |
 | `asana_aufgaben` | deine Frage und die Namen aller Asana-Projekte im Spiegel (können Kundennamen enthalten) |
 | `asana_aktion` | dein Satz und die Abschnittsnamen des einen freigegebenen Projekts, keine Asana-Inhalte |
 | `asana_beschreibung` | der Aufgabenname und ein Dokument bis 9.000 Zeichen, mit großem Kontextfenster bis 24.000 |
@@ -1875,16 +1897,20 @@ Was ein Agent dem Modell zeigt, steht im Code (`AGENT_CLASSES` in
 
 Ein Modell außerhalb mit großem Kontextfenster (laut Modellprofil, etwa
 400 000 Tokens bei `gpt-5-mini`) bekommt bei `fragen` und
-`asana_beschreibung` die 24.000 Zeichen. Nie hinaus gehen: Mail-Adressen und
-Teilnehmer von Terminen, der Suchindex als Ganzes (Embeddings bleiben lokal),
-Ton und Stimme.
+`asana_beschreibung` die 24.000 Zeichen. Nie hinaus gehen: Mail-Domains und
+Teilnehmerlisten aus dem Kalender, der Suchindex als Ganzes (Embeddings
+bleiben lokal), Ton und Stimme. Namen von Personen gehen dagegen hinaus, wo
+sie im Inhalt stehen: der Organisator eines Termins im Titel von
+Verschiebe-Aufgaben (`rueckmeldung`, `status`), Teilnehmer in Protokollen und
+Dokumenten (`fragen`, `asana_beschreibung`), Autoren und Zuständige in Asana
+(`asana`, `fragen`).
 
 ### Anbieter und Abos
 
 | Konto | Weg | Was der Anbieter laut eigener Angabe mit den Daten macht (Stand 2026-11-28) |
 |---|---|---|
 | `openai` | OpenAI-API mit eigenem Schlüssel | kein Training per Voreinstellung, Missbrauchs-Logs bis 30 Tage; ohne Aufbewahrung nur nach Genehmigung; Datenstandort Europa nur nach Freischaltung über den Vertrieb ([your-data](https://developers.openai.com/api/docs/guides/your-data), [data-residency](https://developers.openai.com/api/docs/guides/data-residency)) |
-| `ollama-cloud` | Ollama Cloud über das eigene Konto (`ollama signin`), Modellname mit `-cloud` | keine Aufbewahrung, kein Training; Serverstandort nicht angegeben ([FAQ](https://docs.ollama.com/cloud/faq)) |
+| `ollama-cloud` | Ollama Cloud über das eigene Konto (`ollama signin`), Modellname mit `-cloud` oder Tag `cloud` | keine Aufbewahrung, kein Training; Serverstandort nicht angegeben ([FAQ](https://docs.ollama.com/cloud/faq)) |
 | `ollama-fern` | Ollama auf einem anderen Rechner (`OLLAMA_BASE_URL`) | bestimmt der Betreiber dieses Rechners; das Projekt prüft es nicht |
 
 Weitere Wege kommen als eigener Eintrag in `ACCOUNTS` (`local_agents/llm.py`)
@@ -1914,8 +1940,8 @@ Grenzen:
   anbieterneutrales `thinking` mit demselben Wert hinaus; ob 2048 Tokens für
   Modelle mit Reasoning reichen, ist nicht gemessen.
 - **Ob ein Ollama-Modell in der Cloud läuft, erkennt der Code am Namen**
-  (`-cloud`). Ein umbenanntes Cloud-Modell ohne diese Silbe hielte er für
-  lokal.
+  (`-cloud` im Namen oder `cloud` als Tag, etwa `glm-4.6:cloud`). Ein
+  umbenanntes Cloud-Modell ohne diese Silbe hielte er für lokal.
 
 ## Profil: gemeinsames Gedächtnis der Agenten
 

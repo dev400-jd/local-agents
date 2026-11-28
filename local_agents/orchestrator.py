@@ -47,6 +47,8 @@ def run(now: datetime, store: Store, profile: Profile, model_for, fresh: bool = 
             )
         except message_agent.NoMessageTask:
             result = None
+        except llm.LlmError as exc:  # etwa nicht freigegeben: Die Antwort des Status-Agenten bleibt stehen
+            return output + f"\n\nWeiter geht es nicht: {exc}"
         hint = f"\n\nFreigeben oder ändern: python -m local_agents.message_agent {item.task.id}"
         if result is not None:
             return output + format_notes(message_agent.draft_notes(item.task, result)) + hint
@@ -55,9 +57,12 @@ def run(now: datetime, store: Store, profile: Profile, model_for, fresh: bool = 
             f"\n\nFür Aufgaben der Art „{item.task.kind}“ gibt es noch keinen Agenten, "
             "der sie weiterbearbeitet."
         )
-    brief = meeting_agent.analyse(
-        item.task, item.event, profile, store, model_for(meeting_agent.AGENT_NAME), fresh
-    )
+    try:
+        brief = meeting_agent.analyse(
+            item.task, item.event, profile, store, model_for(meeting_agent.AGENT_NAME), fresh
+        )
+    except llm.LlmError as exc:
+        return output + f"\n\nWeiter geht es nicht: {exc}"
     return output + format_notes(meeting_agent.brief_notes(brief, profile, item.event.context))
 
 

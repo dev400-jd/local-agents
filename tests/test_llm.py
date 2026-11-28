@@ -62,6 +62,11 @@ class TestChoose(unittest.TestCase):
             # Eine abgeleitete Variante bleibt Ollama Cloud, auch wenn der Name nicht auf -cloud endet.
             "gpt-oss:120b-cloud-ctx16k": ("ollama-cloud", "gpt-oss:120b-cloud-ctx16k", True),
             "ollama:gpt-oss:120b-cloud": ("ollama-cloud", "gpt-oss:120b-cloud", True),
+            # Ollama listet Cloud-Modelle auch mit dem Tag "cloud".
+            "glm-4.6:cloud": ("ollama-cloud", "glm-4.6:cloud", True),
+            "glm-4.6:cloud-ctx16k": ("ollama-cloud", "glm-4.6:cloud-ctx16k", True),
+            "ollama:kimi-k2-thinking:cloud": ("ollama-cloud", "kimi-k2-thinking:cloud", True),
+            "wordcloud:7b": (llm.LOCAL, "wordcloud:7b", False),
         }
         for spec, expected in table.items():
             choice = llm.choose(spec, HERE)
@@ -272,6 +277,69 @@ class TestConsent(LlmCase):
         self.assertTrue(llm.is_cloud(self.build(profile, "planner")))
         self.assertIn("rueckmeldung soll über Ollama Cloud", self.refused(profile, "rueckmeldung"))
 
+    def test_check_tests_without_building(self) -> None:
+        profile = Profile(models={"planner": "gpt-oss:120b-cloud", "status": "openai:gpt-5-mini"})
+        self.grant("ollama-cloud", ["planner"])
+
+        def check(*agents: str, key: str = "sk-test") -> None:
+            llm.check(profile, *agents, consent_file=self.consent_file, secret=lambda env, service: key)
+
+        check("planner", "kalender")  # kalender ist lokal
+        with self.assertRaises(llm.CloudNotAllowed) as caught:
+            check("planner", "rueckmeldung")
+        self.assertIn("rueckmeldung soll über Ollama Cloud", str(caught.exception))
+        self.consent_file.write_text(json.dumps(consent("openai", ["status"])), encoding="utf-8")
+        with self.assertRaises(llm.LlmSetupError):
+            check("status", key="")
+        self.assertEqual((self.notices, self.protocol.exists()), ([], False))
+
+
+class TestRecheck(LlmCase):
+    """Die Huelle prueft die Freigabe vor jeder Anfrage: Ein Widerruf erreicht auch laufende Dienste."""
+
+    CLOUD = Profile(models={"scrum_master": "gpt-oss:120b-cloud"})
+
+    def built(self, seen: list, **options) -> llm.CloudModel:
+        model = self.build(self.CLOUD, "scrum_master", **options)
+        model.wrapped = FunctionModel(lambda messages, info: seen.append(1) or ModelResponse(parts=[TextPart("ok")]))
+        return model
+
+    def ask(self, model) -> str:
+        return Agent(instructions="Auftrag").run_sync("Frage", model=model).output
+
+    def test_revoking_stops_a_model_that_is_already_built(self) -> None:
+        self.grant("ollama-cloud", ["scrum_master"])
+        seen: list = []
+        model = self.built(seen)
+        self.assertEqual(self.ask(model), "ok")
+        llm.revoke("ollama-cloud", self.consent_file)
+        with self.assertRaises(llm.CloudNotAllowed) as caught:
+            self.ask(model)
+        self.assertIn("scrum_master soll über Ollama Cloud laufen", str(caught.exception))
+        self.assertEqual(len(seen), 1)  # die zweite Anfrage ging nicht hinaus
+        self.assertEqual(len(llm.read_protocol(self.protocol)), 1)
+
+    def test_new_notice_texts_and_the_switch_reach_it_too(self) -> None:
+        self.grant("ollama-cloud", ["scrum_master"])
+        seen: list = []
+        model = self.built(seen)
+        with mock.patch.dict(llm.CLASSES, {"stories": llm.DataClass("Stories", "Ein geänderter Satz.")}):
+            with self.assertRaises(llm.CloudNotAllowed):
+                self.ask(model)
+        with mock.patch.dict(os.environ, {llm.ONLY_LOCAL_ENV: "1"}):
+            with self.assertRaises(llm.CloudNotAllowed):
+                self.ask(model)
+        self.assertEqual(seen, [])
+
+    def test_measuring_checks_only_the_switch(self) -> None:
+        seen: list = []
+        model = self.built(seen, measuring=True)
+        self.assertEqual(self.ask(model), "ok")
+        with mock.patch.dict(os.environ, {llm.ONLY_LOCAL_ENV: "1"}):
+            with self.assertRaises(llm.CloudNotAllowed):
+                self.ask(model)
+        self.assertEqual(len(seen), 1)
+
 
 class TestCloudModel(LlmCase):
     def test_key_goes_explicitly_to_the_provider_and_into_no_text(self) -> None:
@@ -292,8 +360,8 @@ class TestCloudModel(LlmCase):
         self.assertEqual(len(self.notices), 1)
         self.assertEqual(
             self.notices[0],
-            "Hinweis: status läuft über Ollama Cloud (gpt-oss:120b-cloud); Termine, Kundennamen, Arbeitsstand "
-            "verlassen den Rechner. Übersicht: python -m local_agents.llm",
+            "Hinweis: status läuft über Ollama Cloud (gpt-oss:120b-cloud); deine Eingaben, Termine, Namen Dritter, "
+            "Kundennamen, Arbeitsstand verlassen den Rechner. Übersicht: python -m local_agents.llm",
         )
         self.grant("openai", ["status"])
         self.build(Profile(models={"status": "openai:gpt-5-mini"}), "status")
@@ -525,6 +593,34 @@ class TestSetup(LlmCase):
         data = json.loads(self.consent_file.read_text(encoding="utf-8"))
         self.assertEqual(data["konten"]["openai"]["agenten"], ["asana_aktion", "status"])  # fragen ist nicht in Steuern
 
+    def test_choosing_again_adds_and_keeps_what_was_granted(self) -> None:
+        self.run_setup(["1", "ja"])  # status
+        _, printed = self.run_setup(["2", "ja"])  # fragen
+        data = json.loads(self.consent_file.read_text(encoding="utf-8"))
+        self.assertEqual(data["konten"]["openai"]["agenten"], ["fragen", "status"])
+        self.assertIn("Freigegeben für OpenAI: fragen.", printed)
+        self.assertIn("Weiterhin freigegeben: status. Einen zurücknehmen: python -m local_agents.llm widerrufen "
+                      "openai AGENT", printed)
+        self.assertEqual(llm.revoke("openai", self.consent_file, agent="status"),
+                         "Freigabe für status über OpenAI zurückgenommen, ab der nächsten Anfrage, auch in laufenden "
+                         "Diensten.")
+        self.assertEqual(llm.load_consent(self.consent_file)["konten"]["openai"]["agenten"], ["fragen"])
+        self.assertEqual(llm.revoke("openai", self.consent_file, agent="status"), "status ist für OpenAI nicht freigegeben.")
+
+    def test_an_old_version_is_not_kept(self) -> None:
+        self.consent_file.write_text(json.dumps({**consent("openai", ["status"]), "fassung": 0}), encoding="utf-8")
+        _, printed = self.run_setup(["2", "ja"])  # fragen
+        self.assertEqual(json.loads(self.consent_file.read_text(encoding="utf-8"))["konten"]["openai"]["agenten"],
+                         ["fragen"])
+        self.assertNotIn("Weiterhin", printed)
+
+    def test_planner_alone_names_the_feedback(self) -> None:
+        profile = Profile(models={"planner": "gpt-oss:120b-cloud"})
+        _, printed = self.run_setup(["Steuern", "nein"], profile)
+        self.assertIn(llm.FEEDBACK_TOO, printed)
+        _, printed = self.run_setup(["", "nein"], profile)  # Enter: beide
+        self.assertNotIn(llm.FEEDBACK_TOO, printed)
+
     def test_numbers_choose_and_nonsense_grants_nothing(self) -> None:
         self.run_setup(["2", "ja"])
         data = json.loads(self.consent_file.read_text(encoding="utf-8"))
@@ -577,10 +673,30 @@ class TestRevokeKeyAndProtocol(LlmCase):
         data = consent("openai", ["fragen"])
         data["konten"]["ollama-cloud"] = {"agenten": ["status"], "hintergrund": False}
         self.consent_file.write_text(json.dumps(data), encoding="utf-8")
-        self.assertEqual(llm.revoke("openai", self.consent_file), "Freigabe für OpenAI zurückgenommen.")
+        self.assertEqual(
+            llm.revoke("openai", self.consent_file),
+            "Freigabe für OpenAI zurückgenommen, ab der nächsten Anfrage, auch in laufenden Diensten.",
+        )
         self.assertEqual(list(llm.load_consent(self.consent_file)["konten"]), ["ollama-cloud"])
         self.assertIn("zurückgenommen", llm.revoke("", self.consent_file))
         self.assertFalse(self.consent_file.exists())
+
+    def test_revoking_needs_no_working_profile(self) -> None:
+        import io
+
+        profile_file = self.folder / "profil.toml"
+        profile_file.write_text("[models\nkaputt", encoding="utf-8")
+        self.consent_file = self.folder / llm.CONSENT_NAME
+        self.grant("openai", ["fragen"])
+        environment = {"LOCAL_AGENTS_PROFILE": str(profile_file), "LOCAL_AGENTS_DB": str(self.folder / "agents.db")}
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, environment), mock.patch("sys.stdout", out):
+            self.assertEqual(llm.main(["llm", "protokoll"]), 0)
+            self.assertEqual(llm.main(["llm", "widerrufen", "openai", "fragen"]), 0)
+            with self.assertRaises(ProfileError):
+                llm.main(["llm"])
+        self.assertIn("Freigabe für fragen über OpenAI zurückgenommen", out.getvalue())
+        self.assertEqual(llm.load_consent(self.consent_file)["konten"]["openai"]["agenten"], [])
 
     def test_store_key_names_only_the_service(self) -> None:
         stored: list[str] = []

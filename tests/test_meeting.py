@@ -157,6 +157,22 @@ class TestOrchestrator(MeetingCase):
         output = self.run_chain(datetime(2026, 11, 15, 19, 0))
         self.assertTrue(output.endswith("Es steht keine Aufgabe an."), output)
 
+    def test_a_follow_on_model_that_may_not_run_keeps_the_status(self) -> None:
+        from local_agents.llm import CloudNotAllowed
+
+        model = answering()
+
+        def model_for(agent: str):
+            if agent == "termin":
+                raise CloudNotAllowed("termin soll über OpenAI laufen (gpt-5-mini), das ist nicht freigegeben.")
+            return model
+
+        output = orchestrator.run(datetime(2026, 11, 15, 19, 0), self.store, PROFILE, model_for)
+        self.assertIn("Als Nächstes: #1 Vorbereitung: Plattform - Daily", output)
+        self.assertTrue(output.endswith("Weiter geht es nicht: termin soll über OpenAI laufen (gpt-5-mini), das ist "
+                                        "nicht freigegeben."), output)
+        self.assertIsNone(self.store.brief(1))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -215,6 +215,25 @@ class TestActionWithDescription(unittest.TestCase):
         result = aa.act("Satz", helper.PROFILE, helper.wishing({"aktion": "beschreibung", "aufgabe": "Folien bauen"}), self.asana.read, self.asana.write, self.journal, datetime(2026, 11, 20, 12, tzinfo=timezone.utc), lambda prompt: "j", self.printed.append)
         self.assertEqual(result, "rueckfrage")
 
+    def test_description_model_without_consent_is_a_question(self) -> None:
+        import os
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+
+        from local_agents import llm
+        from local_agents.profile import Profile
+
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        environment = {"LOCAL_AGENTS_DB": str(folder / "agents.db"), llm.ONLY_LOCAL_ENV: ""}
+        profile = Profile(models={"asana_beschreibung": "openai:gpt-5-mini"})
+        with mock.patch.dict(os.environ, environment), aa.description_drafter(profile) as drafter:
+            with self.assertRaises(NoDescription) as caught:
+                drafter("Folien bauen", "Recap")
+        self.assertIn("asana_beschreibung soll über OpenAI laufen (gpt-5-mini), das ist nicht freigegeben.",
+                      str(caught.exception))
+        self.assertEqual(list(folder.iterdir()), [])  # weder Index noch Datenbank geoeffnet
+
     def test_description_is_limited_to_tasks_of_the_project(self) -> None:
         state = aa.load_state(self.helper.PROJECT, self.asana.read)
         aa.check_allowed(aa.Request("PUT", "/tasks/t2", {"notes": "x"}), state, set())

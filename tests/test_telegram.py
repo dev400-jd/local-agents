@@ -124,6 +124,22 @@ class TestService(TelegramCase):
         self.assertEqual(telegram.sent[1], (ME, "Vermerkt:\n- #1 QG-1: QG-1 fertig"))
         self.assertEqual([row["status"] for row in self.store.runs()], ["ok", "fehler"])
 
+    def test_revoked_consent_does_not_end_the_service(self) -> None:
+        from local_agents.llm import CloudNotAllowed
+
+        def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            raise CloudNotAllowed("scrum_master soll über OpenAI laufen (gpt-5-mini), das ist nicht freigegeben.")
+
+        telegram = FakeTelegram([(ME, "QG-1 fertig")])
+        logged: list[str] = []
+        service = self.service(telegram, FunctionModel(respond))
+        service.log = logged.append
+        self.assertEqual(service.poll_once(datetime(2026, 11, 16, 8, 0)), 1)
+        self.assertEqual(telegram.sent, [(ME, telegram_bot.MODEL_BLOCKED)])
+        self.assertIn("nicht freigegeben", logged[0])
+        self.assertNotIn("OpenAI", telegram_bot.MODEL_BLOCKED)
+        self.assertEqual(self.store.story_notes(), [])
+
     def test_offset_acknowledges_updates(self) -> None:
         telegram = FakeTelegram([(ME, "/start")], [])
         service = self.service(telegram)

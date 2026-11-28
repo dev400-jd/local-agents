@@ -4,7 +4,8 @@ Aufruf:
   python -m local_agents.llm                       Uebersicht je Agent: Modell, Ort, Schluessel, Freigabe
   python -m local_agents.llm einrichten            Modelle ausserhalb freigeben (Hinweis, getipptes "ja")
   python -m local_agents.llm schluessel ANBIETER   API-Schluessel im Schluesselbund ablegen (etwa openai)
-  python -m local_agents.llm widerrufen [KONTO]    Freigabe zuruecknehmen, ganz oder fuer ein Konto
+  python -m local_agents.llm widerrufen [KONTO [AGENT]]
+                                                   Freigabe zuruecknehmen: ganz, fuer ein Konto oder einen Agenten
   python -m local_agents.llm protokoll             Anfragen nach aussen, ohne Inhalte
 
 Lokal ist der Standard. Den Weg entscheidet der Eintrag unter ``[models]`` im
@@ -20,12 +21,14 @@ Profil, nach festen Regeln in dieser Reihenfolge (``choose``):
    Doppelpunkt (``gpt-oss:20b``), ``mistral:7b`` koennte beides sein.
 5. Alles andere ist ein Ollama-Name. Er laeuft ausserhalb des Rechners, wenn
    ``OLLAMA_BASE_URL`` auf einen anderen Rechner zeigt (Konto ``ollama-fern``)
-   oder der Name "-cloud" enthaelt (Ollama Cloud, Konto ``ollama-cloud``).
+   oder der Name "-cloud" enthaelt bzw. der Tag "cloud" ist (Ollama Cloud,
+   Konto ``ollama-cloud``).
 
 Ein Modell ausserhalb des Rechners baut ``model_for`` nur mit Freigabe fuer
 dieses Konto und diesen Agenten (Plan: der Hinweis in ``einrichten`` nennt je
 Agent, was hinausgeht; Freigabe: ein getipptes "ja"; Kontrolle: die Pruefung bei
-jedem Modellbau; Protokoll: ``cloud.jsonl`` ohne Inhalte). Es gibt keinen
+jedem Modellbau und vor jeder Anfrage, damit ein Widerruf auch laufende Dienste
+erreicht; Protokoll: ``cloud.jsonl`` ohne Inhalte). Es gibt keinen
 stillen Wechsel zwischen lokal und Cloud. ``LOCAL_AGENTS_NUR_LOKAL=1`` laesst nur
 lokale Modelle zu. Embeddings laufen immer lokal (search.local_embedder).
 """
@@ -206,11 +209,19 @@ def is_loopback(host: str) -> bool:
         return False
 
 
+def is_cloud_name(name: str) -> bool:
+    """Ob ein Ollama-Name ein Modell in Ollama Cloud meint: "-cloud" im Namen
+    (gpt-oss:120b-cloud) oder "cloud" als Tag (glm-4.6:cloud), auch in
+    abgeleiteten Namen wie gpt-oss:120b-cloud-ctx16k."""
+    tag = name.rpartition(":")[2] if ":" in name else ""
+    return "-cloud" in name or "cloud" in tag.split("-")
+
+
 def _ollama_choice(spec: str, name: str, base_url: str) -> Choice:
     host = urllib.parse.urlparse(base_url).hostname or ""
     if not is_loopback(host):
         return Choice(spec, "ollama-fern", name, True, host or base_url)
-    if "-cloud" in name:  # auch abgeleitete Namen wie gpt-oss:120b-cloud-ctx16k
+    if is_cloud_name(name):
         return Choice(spec, "ollama-cloud", name, True, "Ollama Cloud")
     return Choice(spec, LOCAL, name, False, "lokal")
 
@@ -327,8 +338,9 @@ AGENT_CLASSES: dict[str, AgentData] = {
     ),
     "status": AgentData(
         "Status-Agent",
-        ("termine", "kundenprofil", "abgeleitet"),
-        "Die eine Aufgabe, die dran ist: Titel, Kontext und Fälligkeit.",
+        ("eigener_text", "termine", "personen", "kundenprofil", "abgeleitet"),
+        "Die eine Aufgabe, die dran ist: Titel, Kontext und Fälligkeit; bei einer Verschiebe-Aufgabe steht im "
+        "Titel der volle Name des Organisators. Dazu deine Frage, wenn du eine stellst.",
     ),
     "termin": AgentData(
         "Termin-Agent",
@@ -352,9 +364,10 @@ AGENT_CLASSES: dict[str, AgentData] = {
     ),
     "fragen": AgentData(
         "Gesprächs-Agent",
-        ("eigener_text", "stories", "dokumente", "asana_inhalte", "personen", "abgeleitet"),
+        ("eigener_text", "stories", "dokumente", "asana_inhalte", "asana_namen", "personen", "abgeleitet"),
         "Je Frage Einträge bis 9.000 Zeichen; ein genanntes Dokument mit großem Kontextfenster bis 24.000 "
-        "Zeichen. Dazu Gliederung und die letzten Wortwechsel.",
+        "Zeichen. Dazu Gliederung und die letzten Wortwechsel. Bei Listenfragen zu Asana die Namen aller "
+        "Asana-Projekte im Spiegel.",
     ),
     "asana_aufgaben": AgentData(
         "Asana-Abfrage", ("eigener_text", "asana_namen"), "Deine Frage und die Namen aller Asana-Projekte im Spiegel."
@@ -393,8 +406,15 @@ TELEGRAM_TOO = (
 )
 # Fassung der Hinweise. Aendert sich ein Text oben, ist die Freigabe neu faellig:
 # Fassung erhoehen und den Fingerabdruck anpassen (ein Test nennt den neuen Wert).
-NOTICE_VERSION = 1
-NOTICE_FINGERPRINT = "5fe0fa2cd0c7d42f"
+NOTICE_VERSION = 2
+NOTICE_FINGERPRINT = "b543df6c1d195a7d"
+# Die Rueckmeldung auf den Plan nimmt ohne eigenen Eintrag das Modell des Planers, braucht aber eine eigene
+# Freigabe. Steht nicht im Hinweis selbst, sondern davor, wenn nur planner gewaehlt ist.
+PLANNER, FEEDBACK = "planner", "rueckmeldung"
+FEEDBACK_TOO = (
+    "Hinweis: rueckmeldung (Rückmeldung auf den Plan) nutzt dasselbe Modell wie planner, braucht aber eine eigene "
+    "Freigabe. Ohne sie segnet im Planer nur Enter den Plan ab; Änderungen per Antwort gehen dann nicht."
+)
 
 
 def fingerprint() -> str:
@@ -424,6 +444,10 @@ CONSENT_NAME = "cloud-freigabe.json"
 PROTOCOL_NAME = "cloud.jsonl"
 ONLY_LOCAL_ENV = "LOCAL_AGENTS_NUR_LOKAL"
 SETUP_COMMAND = "python -m local_agents.llm einrichten"
+MEASURING_EXCEPTION = (
+    "Ausgenommen sind Messungen mit evals --modell (nur die erfundenen Fälle aus dem Repo); "
+    f"{ONLY_LOCAL_ENV}=1 sperrt auch sie."
+)
 
 
 def consent_path() -> Path:
@@ -475,6 +499,35 @@ def consent_problem(consent: dict, account: str, agent: str, unattended: bool = 
     return ""
 
 
+def refusal(
+    choice: Choice,
+    agent: str,
+    *,
+    unattended: bool = False,
+    measuring: bool = False,
+    consent_file: Path | None = None,
+) -> str:
+    """Warum ``agent`` das Modell ausserhalb nicht nutzen darf; leer, wenn er darf.
+
+    Gilt beim Bau (``model_for``, ``check``) und vor jeder Anfrage (``CloudModel``):
+    So erreichen ein Widerruf und eine neue Fassung der Hinweise auch einen
+    Dienst, der schon laeuft.
+    """
+    where = f"{agent} soll über {choice.label} laufen ({choice.name})"
+    if only_local():
+        return f"{where}, aber {ONLY_LOCAL_ENV}=1 lässt nur lokale Modelle zu."
+    if measuring:
+        return ""
+    reason = consent_problem(load_consent(consent_file), choice.account, agent, unattended, choice.where)
+    if not reason:
+        return ""
+    return (
+        f"{where}, {reason}\n"
+        f"Was dabei den Rechner verlässt und die Freigabe: {SETUP_COMMAND}\n"
+        "Sonst unter [models] im Profil ein lokales Modell eintragen."
+    )
+
+
 # --- Modell bauen
 
 
@@ -514,11 +567,13 @@ def received_chars(response: ModelResponse) -> int:
 class CloudModel(WrapperModel):
     """Huelle um ein Modell ausserhalb des Rechners.
 
-    Je Anfrage schreibt sie eine Zeile ins Protokoll: Zeit, Agent, Konto, Modell,
-    Zeichen hin und zurueck und gegebenenfalls die Art des Fehlers, nie Inhalte.
-    Die Datei oeffnet sie vor dem Senden; geht das nicht, geht die Anfrage nicht
-    hinaus. Fehler des Anbieters markiert sie mit dem Konto, damit der Hinweis
-    (errors.explain) den richtigen Weg nennt.
+    Vor jeder Anfrage prueft sie mit ``allowed`` die Freigabe erneut (leer =
+    erlaubt, sonst der Grund); fehlt sie inzwischen, geht nichts hinaus
+    (CloudNotAllowed). Je Anfrage schreibt sie eine Zeile ins Protokoll: Zeit,
+    Agent, Konto, Modell, Zeichen hin und zurueck und gegebenenfalls die Art des
+    Fehlers, nie Inhalte. Die Datei oeffnet sie vor dem Senden; geht das nicht,
+    geht die Anfrage nicht hinaus. Fehler des Anbieters markiert sie mit dem
+    Konto, damit der Hinweis (errors.explain) den richtigen Weg nennt.
     """
 
     agent: str
@@ -534,10 +589,11 @@ class CloudModel(WrapperModel):
         log_path: Path,
         neutral_effort: bool = True,
         clock: Callable[[], datetime] = datetime.now,
+        allowed: Callable[[], str] = lambda: "",
     ) -> None:
         super().__init__(wrapped)
         self.agent, self.account, self.log_path = agent, account, log_path
-        self.neutral_effort, self.clock = neutral_effort, clock
+        self.neutral_effort, self.clock, self.allowed = neutral_effort, clock, allowed
 
     def _outgoing(self, settings: ModelSettings | None) -> ModelSettings | None:
         return neutral_settings(settings) if self.neutral_effort else settings
@@ -548,6 +604,9 @@ class CloudModel(WrapperModel):
 
         Der Aufrufer traegt die Zeichen der Antwort in die Zeile ein.
         """
+        reason = self.allowed()
+        if reason:
+            raise CloudNotAllowed(reason)
         try:
             self.log_path.parent.mkdir(parents=True, exist_ok=True)
             file = self.log_path.open("a", encoding="utf-8")
@@ -632,27 +691,8 @@ def model_for(
     if not choice.remote:
         return ollama_model(choice.name)
     account = ACCOUNTS[choice.account]
-    where = f"{agent} soll über {choice.label} laufen ({choice.name})"
-    if only_local():
-        raise CloudNotAllowed(f"{where}, aber {ONLY_LOCAL_ENV}=1 lässt nur lokale Modelle zu.")
-    if not measuring:
-        reason = consent_problem(load_consent(consent_file), choice.account, agent, unattended, choice.where)
-        if reason:
-            raise CloudNotAllowed(
-                f"{where}, {reason}\n"
-                f"Was dabei den Rechner verlässt und die Freigabe: {SETUP_COMMAND}\n"
-                "Sonst unter [models] im Profil ein lokales Modell eintragen."
-            )
-    key = ""
-    if account.key_env:
-        key = (secret or keychain.secret)(account.key_env, account.key_service)
-        if not key:
-            raise LlmSetupError(
-                f"{where}, aber es gibt keinen Schlüssel für {account.label}. Ablegen mit:\n"
-                f"  python -m local_agents.llm schluessel {account.id}\n"
-                f"oder die Umgebungsvariable {account.key_env} setzen."
-            )
-    model = account.build(choice.name, key)
+    options = {"unattended": unattended, "measuring": measuring, "consent_file": consent_file}
+    model = account.build(choice.name, _key(choice, agent, secret, **options))
     if choice.account not in _NOTICED:
         _NOTICED.add(choice.account)
         (notice or _stderr)(short_notice(choice, agent))
@@ -662,7 +702,45 @@ def model_for(
         account=choice.account,
         log_path=protocol or protocol_path(),
         neutral_effort=account.neutral_effort,
+        allowed=lambda: refusal(choice, agent, **options),
     )
+
+
+def _key(choice: Choice, agent: str, secret: Callable[[str, str], str] | None, **options) -> str:
+    """Prueft Freigabe und Schluessel fuer ein Modell ausserhalb; der Schluessel, leer wenn keiner noetig ist."""
+    reason = refusal(choice, agent, **options)
+    if reason:
+        raise CloudNotAllowed(reason)
+    account = ACCOUNTS[choice.account]
+    if not account.key_env:
+        return ""
+    key = (secret or keychain.secret)(account.key_env, account.key_service)
+    if not key:
+        raise LlmSetupError(
+            f"{agent} soll über {choice.label} laufen ({choice.name}), aber es gibt keinen Schlüssel für "
+            f"{account.label}. Ablegen mit:\n"
+            f"  python -m local_agents.llm schluessel {account.id}\n"
+            f"oder die Umgebungsvariable {account.key_env} setzen."
+        )
+    return key
+
+
+def check(
+    profile: Profile,
+    *agents: str,
+    unattended: bool = False,
+    consent_file: Path | None = None,
+    secret: Callable[[str, str], str] | None = None,
+) -> None:
+    """Prueft wie ``model_for``, ob die Modelle dieser Agenten laufen duerfen, ohne sie zu bauen.
+
+    Ohne Hinweis und ohne Anfrage; wirft dieselben Fehler. Fuer Ablaeufe, die
+    erst nach einer Eingabe des Nutzers ein weiteres Modell brauchen.
+    """
+    for agent in agents:
+        choice = choose(profile.model_for(agent), defaults.OLLAMA_BASE_URL)
+        if choice.remote:
+            _key(choice, agent, secret, unattended=unattended, consent_file=consent_file)
 
 
 def is_cloud(model: object) -> bool:
@@ -903,14 +981,18 @@ def _where(account_id: str, rows: list[AgentState]) -> str:
 def grant(
     consent: dict, account: str, agents: list[str], when: datetime, text_name: str, where: str = ""
 ) -> dict:
-    """Die Freigabe mit diesem Konto: genau diese Agenten. Andere Konten bleiben, wenn die Fassung stimmt."""
-    current = consent.get("fassung") == NOTICE_VERSION and consent.get("fingerabdruck") == fingerprint()
-    accounts = dict(consent["konten"]) if current and isinstance(consent.get("konten"), dict) else {}
+    """Die Freigabe mit diesem Konto um diese Agenten ergaenzt.
+
+    Was schon freigegeben war, bleibt, wenn Fassung und Ort stimmen; zuruecknehmen
+    geht nur mit ``widerrufen``. Andere Konten bleiben ebenso.
+    """
+    accounts = current_accounts(consent)
+    where = where or ACCOUNTS[account].label
     accounts[account] = {
-        "agenten": sorted(agents),
+        "agenten": sorted(set(agents) | set(granted(accounts.get(account), where))),
         "datum": when.isoformat(timespec="seconds"),
         "hintergrund": False,
-        "wo": where or ACCOUNTS[account].label,
+        "wo": where,
         "text": text_name,
     }
     return {
@@ -919,6 +1001,21 @@ def grant(
         "fingerabdruck": fingerprint(),
         "konten": accounts,
     }
+
+
+def current_accounts(consent: dict) -> dict:
+    """Die Konten einer Freigabe, wenn sie zur heutigen Fassung der Hinweise gehoert; sonst keine."""
+    if consent.get("fassung") != NOTICE_VERSION or consent.get("fingerabdruck") != fingerprint():
+        return {}
+    accounts = consent.get("konten")
+    return dict(accounts) if isinstance(accounts, dict) else {}
+
+
+def granted(entry: object, where: str) -> list[str]:
+    """Die Agenten eines Freigabe-Eintrags, wenn er fuer diesen Ort gilt; sonst keine."""
+    if not isinstance(entry, dict) or entry.get("wo") != where or not isinstance(entry.get("agenten"), list):
+        return []
+    return [agent for agent in entry["agenten"] if isinstance(agent, str)]
 
 
 def _write(path: Path, text: str) -> None:
@@ -977,6 +1074,9 @@ def setup(
         if not chosen:
             out("Nichts ausgewählt oder nicht verstanden; nichts freigegeben.")
             continue
+        before = granted(current_accounts(consent).get(account_id), _where(account_id, rows))
+        if PLANNER in chosen and FEEDBACK in offered and FEEDBACK not in chosen and FEEDBACK not in before:
+            out(FEEDBACK_TOO)
         text = notice_text(account_id, chosen, rows, profile.telegram_enabled)
         out("\n" + text + "\n")
         if ask("Freigeben? Nur ein getipptes „ja“ gibt frei: ").strip().casefold() != "ja":
@@ -988,25 +1088,46 @@ def setup(
         consent = grant(consent, account_id, chosen, when, text_file.name, _where(account_id, rows))
         _write(consent_file, json.dumps(consent, ensure_ascii=False, indent=2) + "\n")
         out(f"Freigegeben für {account.label}: {', '.join(chosen)}.")
+        kept = [agent for agent in consent["konten"][account_id]["agenten"] if agent not in chosen]
+        if kept:
+            out(
+                f"Weiterhin freigegeben: {', '.join(kept)}. Einen zurücknehmen: "
+                f"python -m local_agents.llm widerrufen {account_id} AGENT"
+            )
         out(f"Gespeichert in {consent_file}, der gezeigte Hinweis in {text_file.name}.")
     return 0
 
 
-def revoke(account_id: str = "", consent_file: Path | None = None) -> str:
-    """Nimmt die Freigabe zurueck, ganz oder fuer ein Konto; die Textkopien bleiben als Beleg."""
+def revoke(account_id: str = "", consent_file: Path | None = None, agent: str = "") -> str:
+    """Nimmt die Freigabe zurueck: ganz, fuer ein Konto oder fuer einen Agenten eines Kontos.
+
+    Die Textkopien bleiben als Beleg. Es gilt ab der naechsten Anfrage, auch in
+    Diensten, die schon laufen (``CloudModel`` prueft vor jeder Anfrage).
+    """
     consent_file = consent_file or consent_path()
     consent = load_consent(consent_file)
     if not consent:
         return "Es gibt keine Freigabe."
     if not account_id:
         consent_file.unlink()
-        return "Freigabe zurückgenommen: Ab jetzt läuft kein Modell außerhalb des Rechners, bis du neu freigibst."
+        return (
+            "Freigabe zurückgenommen: Ab jetzt geht keine Anfrage mehr an ein Modell außerhalb des Rechners, "
+            f"auch nicht aus Diensten, die schon laufen, bis du neu freigibst. {MEASURING_EXCEPTION}"
+        )
     if not isinstance(consent.get("konten"), dict) or account_id not in consent["konten"]:
         return f"Für {account_id} gibt es keine Freigabe."
-    consent["konten"].pop(account_id)
-    _write(consent_file, json.dumps(consent, ensure_ascii=False, indent=2) + "\n")
     label = ACCOUNTS[account_id].label if account_id in ACCOUNTS else account_id
-    return f"Freigabe für {label} zurückgenommen."
+    entry = consent["konten"][account_id]
+    if agent:
+        agents = entry.get("agenten") if isinstance(entry, dict) else None
+        if not isinstance(agents, list) or agent not in agents:
+            return f"{agent} ist für {label} nicht freigegeben."
+        agents.remove(agent)
+    else:
+        consent["konten"].pop(account_id)
+    _write(consent_file, json.dumps(consent, ensure_ascii=False, indent=2) + "\n")
+    what = f"{agent} über {label}" if agent else label
+    return f"Freigabe für {what} zurückgenommen, ab der nächsten Anfrage, auch in laufenden Diensten."
 
 
 def store_key(account_id: str, set_secret: Callable[[str], bool] | None = None) -> str:
@@ -1022,21 +1143,22 @@ def store_key(account_id: str, set_secret: Callable[[str], bool] | None = None) 
 
 def main(argv: list[str]) -> int:
     args = argv[1:]
-    profile = load_profile()
-    if not args:
-        print("\n".join(overview_lines(overview(profile), read_protocol())))
-        return 0
+    # Protokoll und Widerruf brauchen kein Profil: Ein kaputtes Profil soll das Zuruecknehmen nicht verhindern.
     if args == ["protokoll"]:
         print("\n".join(protocol_lines(read_protocol())))
         return 0
-    if args[0] == "widerrufen" and len(args) <= 2:
-        print(revoke(args[1] if len(args) == 2 else ""))
+    if args and args[0] == "widerrufen" and len(args) <= 3:
+        account, agent = (args[1:] + ["", ""])[:2]
+        print(revoke(account, agent=agent))
+        return 0
+    if not args:
+        print("\n".join(overview_lines(overview(load_profile()), read_protocol())))
         return 0
     if args[0] in ("einrichten", "schluessel") and not sys.stdin.isatty():
         print(f"{args[0]} läuft nur am Terminal: Es braucht deine Eingabe.", file=sys.stderr)
         return 1
     if args == ["einrichten"]:
-        return setup(profile)
+        return setup(load_profile())
     if args[0] == "schluessel" and len(args) == 2:
         print(store_key(args[1]))
         return 0

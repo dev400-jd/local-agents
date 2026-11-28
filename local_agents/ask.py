@@ -651,7 +651,8 @@ def answer_lines(answer: Answer) -> str:
 
 
 def chat(conversation: Conversation, ask: Callable[[str], str] = input, out: Callable[[str], None] = print) -> None:
-    """Das Gespraech im Terminal. Antwortet das Modell nicht, steht ein Hinweis da, und das Gespraech geht weiter."""
+    """Das Gespraech im Terminal. Antwortet das Modell nicht oder darf es nicht mehr laufen, steht ein Hinweis da,
+    und das Gespraech geht weiter."""
     out("Frag mich etwas zu den Stories. Leere Zeile oder /ende beendet, /neu wechselt das Thema, /quellen zeigt die Einträge.")
     while True:
         try:
@@ -671,7 +672,7 @@ def chat(conversation: Conversation, ask: Callable[[str], str] = input, out: Cal
             continue
         try:
             answer = conversation.ask(question)
-        except ModelAPIError as exc:
+        except (ModelAPIError, llm.LlmError) as exc:  # LlmError: etwa die Freigabe inzwischen widerrufen
             out("\n" + (explain(exc) or str(exc)))
             continue
         out("\n" + answer_lines(answer))

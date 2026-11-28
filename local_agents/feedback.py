@@ -1,10 +1,12 @@
 """Rueckmeldung des Nutzers auf den Plan: Aufgaben herausnehmen oder ergaenzen.
 
 Nach der Kurzfassung fragt der Planungs-Agent "Passt das so fuer dich?". Die
-Antwort ist freier Text. Ein schlichtes Ja erkennt der Code selbst; alles andere
-uebersetzt das lokale Modell in eine Liste von Aenderungen (``Feedback``). Der
-Code prueft sie, fuehrt sie aus und nennt jede einzeln, damit ein Missverstaendnis
-auffaellt. Beides laesst sich mit ``python -m local_agents.tasks`` zuruecknehmen.
+Antwort ist freier Text. Ein schlichtes Ja erkennt der Code selbst, ohne Modell
+und ohne Freigabe; alles andere uebersetzt das Modell der Rueckmeldung (lokal,
+ausser es ist eines ausserhalb freigegeben, llm.py) in eine Liste von Aenderungen
+(``Feedback``). Der Code prueft sie, fuehrt sie aus und nennt jede einzeln, damit
+ein Missverstaendnis auffaellt. Beides laesst sich mit
+``python -m local_agents.tasks`` zuruecknehmen.
 
 Zwei Dinge ueberlaesst der Code dem Modell nicht:
 
@@ -22,6 +24,7 @@ from datetime import date, timedelta
 from pydantic import BaseModel, Field
 from pydantic_ai import Agent, ModelRetry, RunContext
 
+from local_agents import llm
 from local_agents.agent import MODEL_SETTINGS, structured
 from local_agents.dates import mentioned_dates
 from local_agents.holidays import WEEKDAYS
@@ -197,6 +200,24 @@ def checked(feedback: Feedback, tasks: list[Task], answer: str, today: date) -> 
         for new in feedback.add
     ]
     return Feedback(remove=keep, add=add, unclear=unclear)
+
+
+def unavailable(profile: Profile) -> str:
+    """Warum eine Antwort mit Aenderungen gerade nicht ausgewertet werden kann; leer, wenn sie es kann.
+
+    Fuer die Frage nach dem Plan: Das Modell der Rueckmeldung braucht eine eigene
+    Freigabe, auch wenn es das des Planers ist. Zustimmung geht immer.
+    """
+    try:
+        llm.check(profile, AGENT_NAME)
+    except llm.LlmError as exc:
+        return f"{exc}\nBis dahin segnet nur Enter (passt so) den Plan ab; Änderungen per Antwort gehen nicht."
+    return ""
+
+
+def answer_model(answer: str, profile: Profile):
+    """Das Modell fuer die Antwort; None bei reiner Zustimmung, die kein Modell und keine Freigabe braucht."""
+    return None if is_approval(answer) else llm.model_for(profile, AGENT_NAME)
 
 
 def handle(answer: str, store: Store, profile: Profile, today: date, model) -> Outcome:

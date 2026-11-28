@@ -455,6 +455,9 @@ def main(argv: list[str]) -> int:
     say(summary)
     if not sys.stdin.isatty():
         return 0
+    blocked = feedback.unavailable(profile)  # vor der Frage: Zustimmung geht auch ohne Freigabe
+    if blocked:
+        print(f"\n{blocked}", file=sys.stderr)
     answer = ""
     if aloud and profile.listen_enabled:
         answer = hear(profile)
@@ -464,7 +467,7 @@ def main(argv: list[str]) -> int:
         except (EOFError, KeyboardInterrupt):
             print()
             return 0
-    outcome = feedback.handle(answer, deps.store, profile, deps.today, llm.model_for(profile, feedback.AGENT_NAME))
+    outcome = feedback.handle(answer, deps.store, profile, deps.today, feedback.answer_model(answer, profile))
     # Mit der Antwort gilt der Plan als abgesegnet; darauf baut der Status-Agent auf.
     approval = deps.store.start_run(APPROVAL)
     deps.store.finish_run(

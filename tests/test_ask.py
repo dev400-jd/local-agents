@@ -259,6 +259,19 @@ class TestConversation(AskCase):
         # Der gescheiterte Lauf bleibt nicht offen stehen.
         self.assertEqual([row["status"] for row in store.runs()], ["ok", "fehler"])
 
+    def test_chat_survives_a_revoked_consent(self) -> None:
+        from local_agents.llm import CloudNotAllowed
+
+        def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            raise CloudNotAllowed("fragen soll über OpenAI laufen (gpt-5-mini), das ist nicht freigegeben.")
+
+        talk = ask.Conversation(self.index, FunctionModel(respond))
+        typed = iter(["Was ist mit QG-3?", "/quellen", ""])
+        printed: list[str] = []
+        ask.chat(talk, lambda prompt: next(typed), printed.append)
+        self.assertEqual(printed[1], "\nfragen soll über OpenAI laufen (gpt-5-mini), das ist nicht freigegeben.")
+        self.assertEqual(len(printed), 3)  # das Gespraech lief weiter bis zur leeren Zeile
+
 
 def slide(deck: str, path: str, number: int, heading: str, text: str) -> Passage:
     return Passage(

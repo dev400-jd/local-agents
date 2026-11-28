@@ -1,13 +1,19 @@
 """Tests fuer die Rueckmeldung des Nutzers auf den Plan."""
 
+import json
+import os
+import tempfile
 import unittest
 from datetime import date
+from pathlib import Path
+from unittest import mock
 
 from pydantic_ai import models
 from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from local_agents.testing import structured_reply
+from local_agents import feedback, llm
 from local_agents.feedback import is_named, resolve_due, Feedback, NewTask, apply, handle, is_approval
 from local_agents.profile import Context, Profile
 from local_agents.store import OPEN, REJECTED, Store, StoredEvent
@@ -44,6 +50,38 @@ class TestApproval(unittest.TestCase):
     def test_anything_else_is_a_change_request(self) -> None:
         for answer in ("ja, aber das Daily raus", "nein", "die Absage nicht", "passt nicht"):
             self.assertFalse(is_approval(answer), answer)
+
+
+class TestFeedbackModel(unittest.TestCase):
+    """Planer freigegeben, Rueckmeldung nicht: Zustimmung geht trotzdem, ohne Modell."""
+
+    PROFILE = Profile(models={"planner": "gpt-oss:120b-cloud"})
+
+    def setUp(self) -> None:
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        environment = {"LOCAL_AGENTS_DB": str(folder / "agents.db"), llm.ONLY_LOCAL_ENV: ""}
+        self.enterContext(mock.patch.dict(os.environ, environment))
+        self.enterContext(mock.patch.object(llm.defaults, "OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1"))
+        self.addCleanup(llm._NOTICED.clear)
+        entry = {"agenten": ["planner"], "hintergrund": False, "wo": "Ollama Cloud"}
+        consent = {"fassung": llm.NOTICE_VERSION, "fingerabdruck": llm.fingerprint(), "konten": {"ollama-cloud": entry}}
+        llm.consent_path().write_text(json.dumps(consent), encoding="utf-8")
+
+    def test_approval_needs_no_model_and_no_consent(self) -> None:
+        store = Store(":memory:")
+        self.addCleanup(store.close)
+        self.assertIn("nur Enter (passt so)", feedback.unavailable(self.PROFILE))
+        self.assertIsNone(feedback.answer_model("", self.PROFILE))
+        outcome = handle("", store, self.PROFILE, TODAY, feedback.answer_model("", self.PROFILE))
+        self.assertEqual((outcome.removed, outcome.added), (0, 0))
+        self.assertEqual(store.runs(), [])  # kein Lauf der Rueckmeldung, also auch kein Fehler
+
+    def test_changes_need_the_consent(self) -> None:
+        with self.assertRaises(llm.CloudNotAllowed) as caught:
+            feedback.answer_model("das Daily raus", self.PROFILE)
+        self.assertIn("rueckmeldung soll über Ollama Cloud", str(caught.exception))
+        self.assertEqual(feedback.unavailable(Profile()), "")
+        self.assertIsNotNone(feedback.answer_model("das Daily raus", Profile()))
 
 
 class TestFeedback(unittest.TestCase):

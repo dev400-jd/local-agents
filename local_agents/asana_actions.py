@@ -1136,13 +1136,16 @@ def description_drafter(profile: Profile):
         from local_agents import search
         from local_agents.store import Store
 
+        try:  # zuerst: Darf das Modell nicht laufen, wird es eine Rueckfrage statt eines Abbruchs
+            model = llm.model_for(profile, asana_describe.AGENT_NAME)
+        except llm.LlmError as exc:
+            raise NoDescription(f"{exc}\nNichts geändert.") from exc
         store, index = Store(), search.Index()
         opened.extend((store, index))
         search.refresh(index, profile, store)
         embedder = search.prepare_meaning(index, profile)
         large = (llm.context_tokens(profile, asana_describe.AGENT_NAME) or 0) >= asana_describe.LARGE_CONTEXT
         budget = asana_describe.LARGE_BUDGET if large else asana_describe.SMALL_BUDGET
-        model = llm.model_for(profile, asana_describe.AGENT_NAME)
         return asana_describe.draft(index, task, hint, model, embedder, budget)
 
     try:
