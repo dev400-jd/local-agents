@@ -34,7 +34,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 
-from local_agents import llm, sync
+from local_agents import freshness, llm, sync
 from local_agents.asana_mirror import Mirror, MirroredTask, age_text, mirror_path
 from local_agents.asana_tasks import ME, TaskFilter, task_lines
 from local_agents.asana_tasks import run as filter_tasks
@@ -236,23 +236,6 @@ def model_line(profile: Profile) -> str:
     return "Modell: " + "; ".join(parts)
 
 
-def fallback_status(store: Store, mirror: Mirror | None, now: datetime, calendar: str) -> str:
-    """Stand der Daten aus dem, was es schon gibt; als ungefaehr gekennzeichnet.
-
-    ``calendar`` sagt, wie der Kalender eben zu lesen war. Dazu das Alter des
-    Asana-Spiegels und die letzte Aenderung, die ein Kalenderabgleich eingetragen
-    hat (ein Abgleich ohne Aenderung hinterlaesst keine Spur).
-    """
-    parts = [calendar]
-    if mirror is not None:
-        parts.append(f"Asana {age_text(mirror.last_sync(), now.astimezone())}")
-    for run in store.runs_of((sync.AGENT_NAME,), 1):
-        if run["status"] == "ok" and run["finished_at"]:
-            changed = datetime.fromisoformat(run["finished_at"])
-            parts.append(f"letzte Kalenderänderung {WEEKDAYS[changed.weekday()]} {changed:%d.%m. %H:%M}")
-    return "Stand (ungefähr): " + " · ".join(parts)
-
-
 def build(
     now: datetime,
     store: Store,
@@ -267,8 +250,8 @@ def build(
     Gleicht vorher den Kalender ab (``sync.refresh``, Meldungen landen in
     ``DayView.synced``). ``mirror``: der Asana-Spiegel, None ohne Spiegel;
     ohne Angabe der aus seiner Datei, falls es sie gibt. ``status_line`` liefert
-    die Zeile zum Stand der Daten (etwa aus der Frische je Quelle); ohne Angabe
-    gilt ``fallback_status``.
+    die Zeile zum Stand der Daten; ohne Angabe ``freshness.status_line``
+    (Frische je Quelle, die Hintergrunddienst und Terminal eintragen).
     """
     own = mirror is MIRROR_FILE
     if own:
@@ -295,11 +278,8 @@ def _build(now, store, profile, calendar, mirror, status_line, models) -> DayVie
             if stored:
                 agenda, problem = stored, "Der Kalender liefert keine Termine."
     due = tuple(item for item in next_tasks(store, now) if item.level != OBSOLETE)
-    if status_line is None:
-        state = "Kalender nicht lesbar" if calendar.error else "Kalender eben gelesen"
-        status = fallback_status(store, mirror, now, state)
-    else:
-        status = status_line(store, now)
+    # Erst nach dem Abgleich oben: die Fusszeile zeigt dessen Ergebnis schon mit.
+    status = (status_line or freshness.status_line)(store, now)
     return DayView(
         now=now,
         agenda=tuple(agenda),

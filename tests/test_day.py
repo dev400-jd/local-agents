@@ -130,7 +130,7 @@ class TestAgenda(DayCase):
         text = self.text(view)
         self.assertIn(f"Termine heute ({day.STORED_HINT})", text)
         self.assertEqual(text.count("Kein Zugriff auf den Kalender."), 1)
-        self.assertIn("Kalender nicht lesbar", view.status)
+        self.assertIn("Kalender nie (zugang)", view.status)  # Fusszeile aus der Frische je Quelle
         # Die Aufgaben gelten trotzdem, auf dem gespeicherten Stand.
         self.assertTrue(view.due)
 
@@ -232,7 +232,6 @@ class TestAsana(DayCase):
         self.assertIn("heute fällig:\n    - Folien bauen · fällig Mo 30.11. · Vertrieb / Offen", text)
         self.assertNotIn("Fremde Aufgabe", text)
         self.assertNotIn("Morgen fällig", text)
-        self.assertIn("Asana vor 30 Min abgeglichen", view.status)
 
     def test_without_mirror_there_is_no_section(self) -> None:
         view = self.build(mirror=None)
@@ -273,12 +272,11 @@ class TestLinesAndClean(DayCase):
         self.assertEqual(view.status, "Kalender 2 Min · Asana 14 Min")
         self.assertEqual(seen, [(self.store, NOW)])
 
-    def test_fallback_status_is_marked_approximate(self) -> None:
-        self.plan()
-        self.calendar.remove(JOUR_FIXE)
+    def test_status_line_defaults_to_freshness(self) -> None:
+        # Ohne Herzschlag des Dienstes sagt die Zeile das; den Kalender hat eben das Terminal abgeglichen.
         status = self.build().status
-        self.assertTrue(status.startswith("Stand (ungefähr): Kalender eben gelesen"), status)
-        self.assertIn("letzte Kalenderänderung", status)  # der Abgleich hat eben etwas geaendert
+        self.assertIn("Dienst aus", status)
+        self.assertIn("Kalender", status)
 
     def test_model_line_names_the_model_per_agent(self) -> None:
         self.assertEqual(self.build().models, f"Modell: {defaults.MODEL_NAME} lokal")

@@ -107,7 +107,7 @@ Code die Datenbank vor jedem Lesen der Aufgaben mit dem Kalender ab, siehe
 
 ```text
 Mein Tag · Mo 30.11.2026, 08:00 Uhr
-Stand (ungefähr): Kalender eben gelesen · Asana vor 14 Min abgeglichen
+Kalender <1 Min · Asana 14 Min · Index 2 Tage
 Modell: gpt-oss:20b lokal
 ! Plan 30.11.–06.12. wartet auf Freigabe, 4 Aufgaben (/plan)
 
@@ -126,9 +126,11 @@ Die Tagesansicht (`local_agents/day.py`) stellt der Code zusammen, ohne Modell:
 - **Kopf:** Datum und Uhrzeit, eine Zeile zum Stand der Daten und eine zum
   Modell je Agent (lokal oder außerhalb; ein nicht freigegebenes steht als
   solches da, siehe [Cloud-Modelle](#cloud-modelle-und-abos-freiwillig)).
-  Der Stand ist vorerst ungefähr: wie der Kalender eben zu lesen war, wann
-  der Asana-Spiegel abgeglichen wurde und wann ein Kalenderabgleich zuletzt
-  etwas geändert hat.
+  Die Zeile zum Stand kommt aus der Frische je Quelle
+  (`freshness.status_line`, siehe [Hintergrunddienst](#hintergrunddienst-kalenderwache)):
+  Probleme zuerst, etwa „Dienst aus“, wenn der Hintergrunddienst seit drei
+  Minuten keinen Herzschlag hat, oder „Kalender 1 Min (Dienst: zugang)“, wenn
+  das Terminal den Kalender lesen kann, der Dienst aber nicht.
 - **Hinweise:** „Woche … nicht geplant“ oder „Plan … wartet auf Freigabe“
   (wie beim [Status-Agenten](#status-agent)).
 - **Termine heute**, live aus dem Kalender und mit Kontext. Ist der Kalender
