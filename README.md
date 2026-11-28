@@ -1145,7 +1145,7 @@ Repos, weil Termintitel und Kundennamen darin stehen. Anderer Pfad:
 | `preferences` | Vorgaben des Nutzers für einzelne Agenten, aus seinen Korrekturen (bisher: Nachrichten-Agent) |
 | `freshness` | Stand je Quelle (`kalender`, `asana`, `index`, `plan`, Herzschlag `dienst`) und Schreiber (`dienst` oder `terminal`): letzter Versuch, letzter Erfolg, Fehlerart (`offline`, `zugang`, `fehler`, `wartet`, `aus`), Fehlschläge in Folge, Kurzangabe nur mit Zahlen, Dauer. Siehe [Frische je Quelle](#frische-je-quelle) |
 | `triggers` | Auslöser des Hintergrunddienstes, die schon gefeuert haben, je Name und Schlüssel einmal: `woche_planen` je Kalenderwoche (`2026-W49`), `neustart` je Zeitpunkt |
-| `runs` | Protokoll: welcher Agent wann lief, mit Status und Kurzfassung. Einträge: `planner` (Planungslauf, je Zeitraum; die Kurzfassung beginnt mit dem Zeitraum, etwa `2026-11-30 bis 2026-12-06: 5 neu, …`), `rueckmeldung` (Antwort mit Änderungen ausgewertet), `freigabe` (Plan abgesegnet; die Kurzfassung beginnt mit den abgesegneten Zeiträumen), `termin` (Termin eingeordnet), `scrum_master` (Nachfrage-Runde), `abgleich` (Kalenderabgleich, nur wenn sich etwas geändert hat), `nachricht` (Entwurf geschrieben) |
+| `runs` | Protokoll: welcher Agent wann lief, mit Status und Kurzfassung. Einträge: `planner` (Planungslauf, je Zeitraum; die Kurzfassung beginnt mit dem Zeitraum, etwa `2026-11-30 bis 2026-12-06: 5 neu, …`), `rueckmeldung` (Antwort mit Änderungen ausgewertet), `freigabe` (Plan abgesegnet; die Kurzfassung beginnt mit den abgesegneten Zeiträumen), `termin` (Termin eingeordnet), `scrum_master` (Nachfrage-Runde), `abgleich` (Kalenderabgleich, nur wenn sich etwas geändert hat), `nachricht` (Entwurf geschrieben), `fragen` (Frage an den Gesprächs-Agenten, mit Modell), `einstieg` (eine Sitzung „Mein Tag“) |
 
 Status einer Aufgabe: `offen`, `in_arbeit`, `erledigt`, `verworfen` (Termin
 entfallen) und `abgelehnt` (von dir herausgenommen). Die
@@ -2257,8 +2257,10 @@ Umgebungsvariable `LOCAL_AGENTS_MODEL`):
 ```toml
 [models]
 default = "qwen3.8:27b-mlx"
-# status = "gpt-oss:20b"   # Agentennamen: planner, rueckmeldung, status, termin,
-#                          # nachricht, stories, scrum_master, kalender, asana
+# status = "gpt-oss:20b"   # Agentennamen: kalender, asana, planner, rueckmeldung,
+#                          # status, termin, nachricht, stories, scrum_master, fragen,
+#                          # asana_aufgaben, asana_aktion, asana_beschreibung, datei
+#                          # (dieselbe Liste: .venv/bin/python -m local_agents.llm)
 ```
 
 Ein Name ohne Vorsilbe ist ein Ollama-Modell. Hat ein Ollama-Name selbst eine
