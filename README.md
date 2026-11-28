@@ -14,6 +14,9 @@ Was die Messung der Agenten ergeben hat, steht in
 
 | Baustein | Datei | Zweck |
 |---|---|---|
+| Mein Tag | `local_agents/__main__.py` | der Einstieg: `python -m local_agents` |
+| Tagesansicht | `local_agents/day.py` | was heute ansteht, nur aus Code: Termine, Aufgaben, Entwürfe, Asana, Daily, Hinweise |
+| Sitzung | `local_agents/session.py` | Mein Tag: Aufgabe für Aufgabe als Karte, Befehle und Fragen über einen schmalen Kanal |
 | Datei-Agent | `local_agents/agent.py` | beantwortet Fragen zu Dateien eines Verzeichnisses |
 | Kalender-Agent | `local_agents/calendar_agent.py` | fasst Termine aus dem macOS-Kalender zusammen |
 | Terminquelle | `local_agents/calendar_events.py` | liest Termine über EventKit |
@@ -85,11 +88,139 @@ Code die Datenbank vor jedem Lesen der Aufgaben mit dem Kalender ab, siehe
 [Kalenderabgleich](#kalenderabgleich).
 
 ```bash
-.venv/bin/python -m local_agents.planner_agent   # Schritte 1 bis 3
+.venv/bin/python -m local_agents                 # Mein Tag: alle Schritte in einer Sitzung
+.venv/bin/python -m local_agents.planner_agent   # oder einzeln: Schritte 1 bis 3
 .venv/bin/python -m local_agents.orchestrator    # Schritt 4
 .venv/bin/python -m local_agents.message_agent   # Schritt 5
 .venv/bin/python -m local_agents.tasks           # der ganze Plan
 ```
+
+## Mein Tag: der Einstieg
+
+```bash
+.venv/bin/python -m local_agents          # Mein Tag: Tagesansicht, dann Aufgabe für Aufgabe
+.venv/bin/python -m local_agents heute    # nur die Tagesansicht, ohne Modell und ohne Rückfrage
+```
+
+„Mein Tag“ verbindet die Schritte oben zu einer Sitzung im Terminal
+(`local_agents/session.py`). Sie beginnt mit der Tagesansicht:
+
+```text
+Mein Tag · Mo 30.11.2026, 08:00 Uhr
+Stand (ungefähr): Kalender eben gelesen · Asana vor 14 Min abgeglichen
+Modell: gpt-oss:20b lokal
+! Plan 30.11.–06.12. wartet auf Freigabe, 4 Aufgaben (/plan)
+
+Termine heute
+  09:00–09:15 Daily [Kunde ACME]
+  10:00–10:30 Jour fixe [Intern]
+
+Jetzt dran
+  #4 Nachricht an Muster, Erika: Steuerkreis intern (Mi 02.12. 14:00) verschieben, weil Kundentag Kunde ACME [Intern; heute fällig; …]
+  #3 Vorbereitung: Steuerkreis intern (Mi 02.12. 14:00) [Intern; morgen fällig; …]
+Enter: nächste Aufgabe · /plan · /hilfe · Frage eintippen (nur lesend) · /ende
+```
+
+Die Tagesansicht (`local_agents/day.py`) stellt der Code zusammen, ohne Modell:
+
+- **Kopf:** Datum und Uhrzeit, eine Zeile zum Stand der Daten und eine zum
+  Modell je Agent (lokal oder außerhalb; ein nicht freigegebenes steht als
+  solches da, siehe [Cloud-Modelle](#cloud-modelle-und-abos-freiwillig)).
+  Der Stand ist vorerst ungefähr: wie der Kalender eben zu lesen war, wann
+  der Asana-Spiegel abgeglichen wurde und wann ein Kalenderabgleich zuletzt
+  etwas geändert hat.
+- **Hinweise:** „Woche … nicht geplant“ oder „Plan … wartet auf Freigabe“
+  (wie beim [Status-Agenten](#status-agent)).
+- **Termine heute**, live aus dem Kalender und mit Kontext. Ist der Kalender
+  nicht lesbar, steht dort der gespeicherte Stand mit dem Hinweis „gespeicherter
+  Stand, nur Termine mit Aufgabe“: Die Datenbank kennt keine ganztägigen
+  Einträge und keine Termine aus `plan_skip`.
+- **Jetzt dran:** die offenen Aufgaben in der Reihenfolge des Status-Agenten,
+  ohne dessen Satz; Aufgaben zu Terminen, die schon begonnen haben, fehlen.
+- **Entwürfe warten auf Freigabe:** Nachrichten, die der Nachrichten-Agent
+  geschrieben hat und deren Termin noch bevorsteht.
+- **Asana, dir zugewiesen:** überfällig und heute fällig, aus dem
+  [Asana-Spiegel](#asana-spiegel); ohne Spiegel entfällt der Abschnitt.
+- **Für das Daily heute:** offene Bemerkungen des Scrum Masters für heute,
+  wenn heute ein Daily im Kalender steht.
+
+Vorher gleicht die Ansicht den Kalender selbst ab, wie Status-Agent und
+Orchestrierung ([Kalenderabgleich](#kalenderabgleich)); sie verlässt sich also
+nicht darauf, dass die Kalenderwache gerade Zugriff hat. Der Kalender wird dabei
+einmal gelesen.
+
+Danach:
+
+- **Enter** auf leerer Zeile (oder `/weiter`) zeigt die nächste offene Aufgabe
+  als Karte, in der Reihenfolge des Status-Agenten:
+  - **Nachricht zum Verschieben:** Der [Nachrichten-Agent](#nachrichten-agent)
+    schreibt den Entwurf (oder nimmt den gespeicherten), dann dieselbe Freigabe
+    wie dort: Enter übernimmt (Zwischenablage, Aufgabe erledigt), `s` später
+    (der Entwurf bleibt gespeichert), `n` verwirft, `a` lehnt die Aufgabe ab,
+    anderer Text ist ein Änderungswunsch.
+  - **Vorbereitung:** die Einordnung des [Termin-Agenten](#termin-agent-und-orchestrierung),
+    dann `e` erledigt, `s` später, `a` ablehnen.
+  - **Andere Aufgaben** (etwa selbst ergänzte): gleich `e`, `s` oder `a`.
+
+  `s` heißt an jeder Karte „später“, auch beim Wochenplan; Enter überspringt
+  nirgends. „Später“ gilt nur für diese Sitzung; in der Datenbank ändert sich
+  nichts, nach einem neuen Start ist die Aufgabe wieder dabei. Ein Befehl wie
+  `/ende` an einer Karte oder ein einzelner Buchstabe, der dort nichts
+  bedeutet (etwa `e` an einem Entwurf), ist nie ein Änderungswunsch: Die Karte
+  fragt noch einmal, Strg+C bricht sie ab.
+- **Freier Text** ist eine Frage an den [Gesprächs-Agenten](#gesprächs-agent),
+  auch eine Listenfrage zu Asana. Er liest nur; das Gespräch behält seinen
+  Verlauf, solange die Sitzung läuft. Den Suchindex gleicht es beim ersten
+  Mal ab. Ändern geht nur über `/asana`, das sagt eine Zeile über jeder Antwort.
+- **Befehle:**
+
+| Befehl | Was er tut | Modell |
+|---|---|---|
+| `/weiter` | nächste Aufgabe als Karte (wie Enter) | Entwurf oder Einordnung |
+| `/heute` | Tagesansicht, gleicht vorher den Kalender ab | nie |
+| `/plan` | Ist der Zeitraum, um den es gerade geht, ungeplant, plant ihn der Code (wie `planner_agent` ohne Frage); sonst zeigt er den Plan, der auf Freigabe wartet. Dann Kurzfassung und Rückfrage: Enter, `j` oder „passt“ segnet ab, `s` lässt den Plan warten | nur bei einer Änderung |
+| `/aufgaben [alle]` | offene Aufgaben, mit `alle` auch erledigte; gleicht vorher den Kalender ab (höchstens alle 10 Minuten) | nie |
+| `/erledigt N` | Aufgabe #N abhaken | nie |
+| `/notizen [Text]` | offene Bemerkungen; mit Text eine neue, wie beim [Scrum Master](#scrum-master-agent). Der Text wird immer vermerkt, auch mit „entfernen“ darin; `/notizen entfernen N` nimmt nur Bemerkung #N zurück | nur mit Text |
+| `/asana <Satz>` | eine Aktion in Asana wie [Asana steuern](#asana-steuern); auch `/asana rueckgaengig` und `/asana protokoll` | Satz übersetzen |
+| `/modell` | welches Modell je Agent gilt, lokal oder außerhalb, und was hinausging | nie |
+| `/hilfe`, `/ende` | Übersicht; Sitzung beenden (auch Strg+D) | nie |
+
+Was der Code dabei festhält:
+
+- **Ein Modell fragt die Sitzung nur auf einen Tastendruck** (Enter auf einer
+  Karte, `/plan` mit Änderung, `/notizen` mit Text, `/asana`, eine Frage). Die
+  Tagesansicht und alle anderen Befehle laufen ohne Modell. Den Hinweis auf
+  ein Modell außerhalb des Rechners zeigt die Sitzung selbst an, auch für
+  Beschreibungen über `/asana`. Hinweise der Agenten nennen die Befehle der
+  Sitzung (etwa „Zurücknehmen: /asana rueckgaengig“) statt der Einzelaufrufe.
+- **Was andere sehen, nur nach `j`:** `/asana` führt nur nach einem getippten
+  `j` aus, Enter und `n` brechen ab. Bei Anhängen gilt als Auswahl nur „alle“
+  oder Nummern wie `1,3`, danach noch einmal `j`: Ein eingeübtes `a` (bei
+  Nachrichten „ablehnen“) hängt so nie alle Dateien an.
+- **Keine Freigabe ohne Terminal:** `python -m local_agents` ohne Terminal
+  zeigt nur die Tagesansicht. Wird die Sitzung direkt mit umgeleiteter Ein-
+  oder Ausgabe gestartet (etwa `… | python -m local_agents.session`), lehnt sie
+  jede Freigabe ab („Nicht ausgeführt: Ohne Terminal gibt es keine
+  Freigabe.“): Ein `j` aus der Pipe führt in Asana nichts aus, ein Enter
+  übernimmt keinen Entwurf.
+- **Vorgetippte Tasten zählen nicht:** Vor jeder Freigabe verwirft die Sitzung,
+  was getippt wurde, während etwa das Modell noch schrieb; ein zweites Enter
+  übernimmt also keinen Entwurf, den du noch nicht gesehen hast.
+- **Fremder Text ohne Steuerzeichen:** Was auf den Schirm kommt (Termintitel,
+  Asana, Antworten des Modells), erscheint ohne Escape-Folgen.
+- **Fehler beenden die Sitzung nicht:** Läuft Ollama nicht, fehlt eine
+  Freigabe oder ist der Kalender nicht lesbar, steht ein Hinweis samt Abhilfe
+  da, und der nächste Befehl geht. Scheitert das Modell an einer Karte, legt
+  die Sitzung sie zurück wie „später“; das nächste Enter zeigt die nächste
+  Aufgabe. Einen gespeicherten Entwurf oder eine gespeicherte Einordnung zeigt
+  sie ohne Modell. Strg+C bricht den laufenden Befehl ab.
+- Je Sitzung steht ein Lauf `einstieg` im Protokoll der Agenten-Datenbank.
+
+Grenzen: Die Sitzung ist eine einfache Eingabeschleife im Terminal; eine
+Oberfläche mit Verlauf und Freigabe-Karten soll auf demselben Kern folgen.
+Freier Text geht immer an das Gespräch, eine Weiterleitung an andere Agenten
+gibt es noch nicht. Den Tagesabschluss fragt die Sitzung nicht von selbst ab.
 
 ## Einrichtung
 
@@ -118,8 +249,12 @@ Ollama muss das Modell mit 16K Kontext laden, siehe
 [Kontextfenster](#kontextfenster). Dann:
 
 ```bash
-.venv/bin/python -m local_agents "Was steht in der README.md?" .
+.venv/bin/python -m local_agents.agent "Was steht in der README.md?" .
 ```
+
+Der alte Aufruf `python -m local_agents "Frage" [Verzeichnis]` geht noch eine
+Version lang, mit einem Hinweis auf den neuen; ohne Argumente öffnet
+`python -m local_agents` [Mein Tag](#mein-tag-der-einstieg).
 
 Der Agent (`local_agents/agent.py`) hat ein Werkzeug, `read_file`. Es liest nur
 Dateien innerhalb des angegebenen Verzeichnisses und kürzt Inhalte auf 8000
@@ -295,6 +430,8 @@ Die Textauszüge gehen an das Modell des Agenten, sonst nirgendwohin; außerhalb
 des Rechners nur, wenn du für `asana` ein Modell außerhalb freigibst.
 
 ## Planungs-Agent und Agenten-Datenbank
+
+Im Einstieg: `/plan` ([Mein Tag](#mein-tag-der-einstieg)).
 
 Der Planungs-Agent liest die Termine der Woche, die als Nächstes ansteht, und
 legt je Termin eine Aufgabe „Vorbereitung" in der Agenten-Datenbank an, fertig
@@ -577,6 +714,8 @@ Zeitraum, den der Code wählt.
 
 ### Aufgaben ansehen und abhaken
 
+Im Einstieg: `/aufgaben`, `/erledigt N`.
+
 ```bash
 .venv/bin/python -m local_agents.tasks               # offene Aufgaben
 .venv/bin/python -m local_agents.tasks alle          # auch erledigte und verworfene
@@ -590,7 +729,7 @@ Zeitraum, den der Code wählt.
 Der Planungs-Agent sieht den Kalender nur, wenn er läuft. Damit der
 Status-Agent keine Aufgabe zu einem Termin nennt, der inzwischen verschoben
 oder abgesagt wurde, gleicht `sync.py` die Datenbank mit dem Kalender ab, bevor
-`status_agent`, `orchestrator` und `tasks` (beim Auflisten) Aufgaben lesen. Der
+`status_agent`, `orchestrator`, `tasks` (beim Auflisten) und [Mein Tag](#mein-tag-der-einstieg) Aufgaben lesen. Der
 Abgleich braucht kein Modell und dauert Sekundenbruchteile. Hat sich etwas
 geändert, steht es vor der Ausgabe:
 
@@ -994,6 +1133,8 @@ neue Datei anwenden.
 
 ## Status-Agent
 
+Im Einstieg: „Jetzt dran“ in der Tagesansicht, ohne den Satz des Modells; Enter führt Aufgabe für Aufgabe durch.
+
 Der erste Baustein für das Abarbeiten des abgesegneten Plans. Er kennt nur
 Datum, Uhrzeit und die offenen Aufgaben und nennt die eine Aufgabe, die jetzt
 als Allernächstes dran ist, nicht den ganzen Plan:
@@ -1057,6 +1198,8 @@ Stufe und Zeit bis zum Termin, `next_tasks(...)` alle in dieser Reihenfolge.
 
 ## Termin-Agent und Orchestrierung
 
+Im Einstieg: Enter auf einer Vorbereitung zeigt die Einordnung, dann `e`, `s` oder `a`.
+
 ```bash
 .venv/bin/python -m local_agents.orchestrator         # Status-Agent, dann Termin-Agent
 .venv/bin/python -m local_agents.orchestrator --neu   # Termin neu einordnen lassen
@@ -1113,6 +1256,8 @@ niedrigem übernahm `gpt-oss:20b` die Katalog-Beiträge wörtlich oder erfand
 Projektdetails.
 
 ## Nachrichten-Agent
+
+Im Einstieg: Enter auf einer Verschiebe-Aufgabe, mit derselben Freigabe; dazu `s` für später.
 
 Der erste Agent, der eine Aufgabe erledigt statt sie nur zu nennen. Für eine
 Verschiebe-Aufgabe („Nachricht an <Organisator>: Termin verschieben")
@@ -1464,6 +1609,8 @@ In der Suche erscheint jede Aufgabe als Eintrag der Art „Asana-Aufgabe":
 
 ## Asana-Aufgaben abfragen
 
+Im Einstieg: die Frage einfach eintippen, etwa „Was ist diese Woche bei mir fällig?“.
+
 Listen und Mengen aus dem [Asana-Spiegel](#asana-spiegel): was fällig ist, was
 sich geändert hat, wo du auf andere wartest.
 
@@ -1528,6 +1675,8 @@ Grenzen:
 Anderes Modell: `asana_aufgaben = "…"` unter `[models]` im Profil.
 
 ## Asana steuern
+
+Im Einstieg: `/asana <Satz>`, `/asana rueckgaengig`, `/asana protokoll`.
 
 Der erste Agent, der in ein fremdes System schreibt. Er führt je Satz genau
 eine Aktion aus, nur in einem freigegebenen Projekt und nur nach deinem Ja.
@@ -1744,6 +1893,8 @@ haben keine SharePoint-Adresse und werden nicht angeboten.
 
 ## Gesprächs-Agent
 
+Im Einstieg: freier Text.
+
 Mit ihm unterhältst du dich über den Inhalt der Stories. Er liest nur; Stories
 und Bemerkungen ändert er nicht.
 
@@ -1931,6 +2082,8 @@ dieser Befehl fragt das Modell; andere Agenten lesen den Index.
   als Zugabe `key`, `group`, `estimate`, `fields` und `table("Aufgaben")`.
 
 ## Scrum-Master-Agent
+
+Im Einstieg: `/notizen` zeigt die offenen Bemerkungen, `/notizen <Text>` vermerkt eine (nur vermerken, kein Zurücknehmen), `/notizen entfernen N` nimmt Bemerkung #N zurück.
 
 Er sammelt, was der Daily-Agent später braucht: Er fragt dich, ob es zu einer
 User Story etwas Neues gibt, und vermerkt deine Bemerkung an der Story. Einem

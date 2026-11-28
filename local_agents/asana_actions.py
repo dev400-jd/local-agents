@@ -118,6 +118,14 @@ def _words(text: str) -> list[str]:
 
 # Schreibende Anfrage: Methode, Pfad, Nutzlast (der Inhalt von "data") -> Antwort.
 Writer = Callable[[str, str, dict], dict]
+# Die Rueckfragen an ``confirm``; die Sitzung (session.py) erkennt sie daran.
+EXECUTE_QUESTION = "Ausführen? (j/n) "
+ATTACH_QUESTION = "Welche anhängen? (Nummern wie 1,3 · alle · n) "
+# Hinweise nach einer Aktion; die Sitzung nennt statt des Aufrufs ihren Befehl.
+UNDO_HINT = "Zurücknehmen: python -m local_agents.asana_actions rueckgaengig"
+ATTACH_HINT = (
+    'Passende Dateien anhängen: python -m local_agents.asana_actions "Häng die passenden Dateien an die eben geänderte Aufgabe an"'
+)
 
 
 class Clarify(ValueError):
@@ -1040,7 +1048,7 @@ def act(
             out("Nicht ausgeführt: Ohne Terminal gibt es keine Freigabe.")
             return "nicht_freigegeben"
         try:
-            answer = confirm("Welche anhängen? (Nummern wie 1,3 · alle · n) ")
+            answer = confirm(ATTACH_QUESTION)
         except EOFError:
             answer = ""
         numbers = asana_attach.chosen(answer, len(candidates))
@@ -1054,7 +1062,7 @@ def act(
             out("Nicht ausgeführt: Ohne Terminal gibt es keine Freigabe.")
             return "nicht_freigegeben"
         try:
-            answer = confirm("Ausführen? (j/n) ").strip().casefold()
+            answer = confirm(EXECUTE_QUESTION).strip().casefold()
         except EOFError:
             answer = ""
         if answer not in ("j", "ja"):
@@ -1064,9 +1072,9 @@ def act(
     journal.add(now, state, plan, outcome)
     out("\n".join(outcome.lines))
     if outcome.ok:
-        out("Zurücknehmen: python -m local_agents.asana_actions rueckgaengig")
+        out(UNDO_HINT)
         if plan.action == DESCRIBE and finder is not None and profile.document_folders:
-            out('Passende Dateien anhängen: python -m local_agents.asana_actions "Häng die passenden Dateien an die eben geänderte Aufgabe an"')
+            out(ATTACH_HINT)
     return "ausgefuehrt" if outcome.ok else "fehler"
 
 
@@ -1107,7 +1115,7 @@ def undo_last(
         out("Nicht ausgeführt: Ohne Terminal gibt es keine Freigabe.")
         return "nicht_freigegeben"
     try:
-        answer = confirm("Ausführen? (j/n) ").strip().casefold()
+        answer = confirm(EXECUTE_QUESTION).strip().casefold()
     except EOFError:
         answer = ""
     if answer not in ("j", "ja"):
@@ -1125,10 +1133,12 @@ def undo_last(
 
 
 @contextmanager
-def description_drafter(profile: Profile):
+def description_drafter(profile: Profile, model_for: Callable[..., object] = llm.model_for):
     """Der Entwurfs-Schritt fuer Beschreibungen, mit frisch abgeglichenem Suchindex.
 
     Der Index wird erst geoeffnet, wenn eine Beschreibung verlangt ist.
+    ``model_for(profile, agent)`` liefert das Modell; die Sitzung gibt damit
+    auch den Hinweis auf ein Modell ausserhalb ueber ihren Kanal aus.
     """
     opened: list = []
 
@@ -1137,7 +1147,7 @@ def description_drafter(profile: Profile):
         from local_agents.store import Store
 
         try:  # zuerst: Darf das Modell nicht laufen, wird es eine Rueckfrage statt eines Abbruchs
-            model = llm.model_for(profile, asana_describe.AGENT_NAME)
+            model = model_for(profile, asana_describe.AGENT_NAME)
         except llm.LlmError as exc:
             raise NoDescription(f"{exc}\nNichts geändert.") from exc
         store, index = Store(), search.Index()
