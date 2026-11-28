@@ -632,9 +632,9 @@ Was dabei zu beachten ist:
   Wache 106-mal „Kein Zugriff auf den Kalender" gemeldet, obwohl die Freigabe
   bestand; nach jedem Neustart ging es wieder. Gefunden und behoben ist ein
   Speicherleck: Ein Python-Prozess ohne Cocoa-Oberfläche gibt
-  Objective-C-Objekte, die EventKit
-  „zur späteren Freigabe" zurückgibt, nie frei, auch nicht, während die Wache
-  auf Kalendermeldungen wartet (mit PyObjC 13 nachgeprüft). So blieb jeder
+  Objective-C-Objekte, die EventKit „zur späteren Freigabe" zurückgibt, nie
+  frei, auch nicht, während die Wache auf Kalendermeldungen wartet (mit
+  PyObjC 13 nachgeprüft). So blieb jeder
   Abruf mit seinem `EKEventStore` und allen Terminen bis zum Prozessende
   liegen, alle 30 Minuten und nach jeder Kalenderänderung ein weiterer. Jetzt
   läuft jeder Zugriff in einem eigenen Autorelease-Pool. Außerdem fragt der
