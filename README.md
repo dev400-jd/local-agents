@@ -150,14 +150,19 @@ Danach:
   als Karte, in der Reihenfolge des Status-Agenten:
   - **Nachricht zum Verschieben:** Der [Nachrichten-Agent](#nachrichten-agent)
     schreibt den Entwurf (oder nimmt den gespeicherten), dann dieselbe Freigabe
-    wie dort: Enter übernimmt (Zwischenablage, Aufgabe erledigt), `n` verwirft,
-    `a` lehnt die Aufgabe ab, anderer Text ist ein Änderungswunsch.
+    wie dort: Enter übernimmt (Zwischenablage, Aufgabe erledigt), `s` später
+    (der Entwurf bleibt gespeichert), `n` verwirft, `a` lehnt die Aufgabe ab,
+    anderer Text ist ein Änderungswunsch.
   - **Vorbereitung:** die Einordnung des [Termin-Agenten](#termin-agent-und-orchestrierung),
-    dann `e` erledigt, `s` (oder Enter) später, `a` ablehnen.
+    dann `e` erledigt, `s` später, `a` ablehnen.
   - **Andere Aufgaben** (etwa selbst ergänzte): gleich `e`, `s` oder `a`.
 
-  „Später“ gilt nur für diese Sitzung; in der Datenbank ändert sich nichts,
-  nach einem neuen Start ist die Aufgabe wieder dabei.
+  `s` heißt an jeder Karte „später“, auch beim Wochenplan; Enter überspringt
+  nirgends. „Später“ gilt nur für diese Sitzung; in der Datenbank ändert sich
+  nichts, nach einem neuen Start ist die Aufgabe wieder dabei. Ein Befehl wie
+  `/ende` an einer Karte oder ein einzelner Buchstabe, der dort nichts
+  bedeutet (etwa `e` an einem Entwurf), ist nie ein Änderungswunsch: Die Karte
+  fragt noch einmal, Strg+C bricht sie ab.
 - **Freier Text** ist eine Frage an den [Gesprächs-Agenten](#gesprächs-agent),
   auch eine Listenfrage zu Asana. Er liest nur; das Gespräch behält seinen
   Verlauf, solange die Sitzung läuft. Den Suchindex gleicht es beim ersten
@@ -168,7 +173,7 @@ Danach:
 |---|---|---|
 | `/weiter` | nächste Aufgabe als Karte (wie Enter) | Entwurf oder Einordnung |
 | `/heute` | Tagesansicht, gleicht vorher den Kalender ab | nie |
-| `/plan` | Ist der Zeitraum, um den es gerade geht, ungeplant, plant ihn der Code (wie `planner_agent` ohne Frage); sonst zeigt er den Plan, der auf Freigabe wartet. Dann Kurzfassung und Rückfrage: Enter oder „passt“ segnet ab | nur bei einer Änderung |
+| `/plan` | Ist der Zeitraum, um den es gerade geht, ungeplant, plant ihn der Code (wie `planner_agent` ohne Frage); sonst zeigt er den Plan, der auf Freigabe wartet. Dann Kurzfassung und Rückfrage: Enter, `j` oder „passt“ segnet ab, `s` lässt den Plan warten | nur bei einer Änderung |
 | `/aufgaben [alle]` | offene Aufgaben, mit `alle` auch erledigte | nie |
 | `/erledigt N` | Aufgabe #N abhaken | nie |
 | `/notizen [Text]` | offene Bemerkungen; mit Text eine neue, wie beim [Scrum Master](#scrum-master-agent). Der Text wird immer vermerkt, auch mit „entfernen“ darin; `/notizen entfernen N` nimmt nur Bemerkung #N zurück | nur mit Text |
@@ -1077,7 +1082,7 @@ Projektdetails.
 
 ## Nachrichten-Agent
 
-Im Einstieg: Enter auf einer Verschiebe-Aufgabe, mit derselben Freigabe.
+Im Einstieg: Enter auf einer Verschiebe-Aufgabe, mit derselben Freigabe; dazu `s` für später.
 
 Der erste Agent, der eine Aufgabe erledigt statt sie nur zu nennen. Für eine
 Verschiebe-Aufgabe („Nachricht an <Organisator>: Termin verschieben")

@@ -157,9 +157,30 @@ class TestMessageCard(SessionCase):
         self.assertEqual((move.status, move.result), (DONE, GOOD))
         self.assertEqual(self.copied, [GOOD])
         self.assertEqual(self.calls, ["nachricht"])
-        self.assertIn(session.message_agent.QUESTION, script.prompts)
+        self.assertIn(session.DRAFT_CARD.question, script.prompts)
         self.assertIn(f"#{move.id} Nachricht an Muster, Erika", self.text())
         self.assertIn("Übernommen: Der Text liegt in der Zwischenablage", self.text())
+
+    def test_s_keeps_the_draft_for_later(self) -> None:
+        self.models["termin"] = replying({"type": "sonstiges", "reason": "Steuerkreis.", "deliverables": ["Stand"]})
+        self.run_session("", "s", "", "s", "", "/ende")
+        move = self.task(MOVE)
+        self.assertEqual((move.status, move.result, self.copied), (IN_PROGRESS, GOOD, []))
+        self.assertEqual(len(self.store.runs_of(("nachricht",))), 1)  # kein Neuentwurf mit "s"
+        self.assertIn(f"#{move.id} später; der Entwurf bleibt gespeichert", self.text())
+        self.assertIn("Keine offene Aufgabe mehr. 2 für später zurückgelegt", self.text())
+
+    def test_a_single_letter_or_a_command_is_no_change_wish(self) -> None:
+        script = self.run_session("", "e", "/ende", "s", "/ende")
+        move = self.task(MOVE)
+        self.assertEqual((move.status, move.result), (IN_PROGRESS, GOOD))
+        self.assertEqual(len(self.store.runs_of(("nachricht",))), 1)
+        self.assertEqual(self.store.preferences("nachricht"), [])
+        self.assertEqual(script.prompts.count(session.DRAFT_CARD.question), 3)  # nachgefragt statt neu entworfen
+        text = self.text()
+        self.assertIn("Nicht erkannt: „e“. Ein Änderungswunsch braucht ganze Wörter.", text)
+        self.assertIn("„/ende“ geht erst nach dieser Karte.", text)
+        self.assertNotIn("merken", text)
 
     def test_n_drops_the_draft_and_leaves_the_task_open(self) -> None:
         self.run_session("", "n", "/ende")
@@ -246,6 +267,14 @@ class TestOtherCards(SessionCase):
         self.assertIn(f"#{number} Reisekosten abrechnen", self.text())
         self.assertEqual(self.calls, [])
 
+    def test_enter_on_a_choice_skips_nothing(self) -> None:
+        self.store.add_task("manuell", "Reisekosten abrechnen", "intern", MONDAY, "test")
+        script = self.run_session("", "", "x", "e", "/ende")
+        self.assertEqual(self.task("manuell").status, DONE)
+        self.assertEqual(script.prompts.count(session.CHOICE_PROMPT), 3)
+        self.assertIn("Enter wählt hier nichts.", self.text())
+        self.assertIn("Nicht erkannt: „x“.", self.text())
+
     def test_every_session_leaves_a_run(self) -> None:
         self.run_session("/ende")
         self.run_session()  # Ende der Eingabe
@@ -283,6 +312,22 @@ class TestPlan(SessionCase):
         self.assertEqual(self.calls, ["rueckmeldung"])
         self.assertEqual(next(task for task in self.store.tasks() if task.id == 1).status, REJECTED)
         self.assertIn("- raus: #1", self.text())
+
+    def test_a_command_at_the_plan_card_approves_nothing(self) -> None:
+        self.calendar = [STEERING]
+        script = self.run_session("/plan", "/ende", "s", "/ende")
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.store.runs_of(("freigabe",)), [])
+        self.assertEqual(script.prompts.count(session.PLAN_CARD.question), 2)
+        self.assertIn("„/ende“ geht erst nach dieser Karte.", self.text())
+        self.assertIn("Nicht abgesegnet; der Plan wartet weiter.", self.text())
+        self.assertEqual(script.answers, [])  # das zweite /ende beendete die Sitzung
+
+    def test_j_at_the_plan_card_approves_without_a_model(self) -> None:
+        self.calendar = [STEERING]
+        self.run_session("/plan", "j", "/ende")
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.store.runs_of(("freigabe",))[0]["status"], "ok")
 
     def test_unreadable_calendar_is_a_hint(self) -> None:
         def refuse(start: date, end: date) -> list[Event]:

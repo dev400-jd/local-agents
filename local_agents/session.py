@@ -7,11 +7,13 @@ Zuerst steht die Tagesansicht da (day.py). Danach:
 - Enter auf leerer Zeile (oder /weiter): die naechste offene Aufgabe als
   Karte, in der Reihenfolge des Status-Agenten. Eine Verschiebe-Aufgabe
   bekommt den Entwurf des Nachrichten-Agenten und dieselbe Freigabe wie
-  ``python -m local_agents.message_agent`` (Enter uebernimmt, n verwirft,
-  a lehnt ab, anderer Text ist ein Aenderungswunsch). Eine Vorbereitung
-  bekommt die Einordnung des Termin-Agenten, danach e (erledigt), s (spaeter)
-  oder a (ablehnen); jede andere Aufgabe gleich e/s/a. "Spaeter" gilt nur fuer
-  diese Sitzung, in der Datenbank aendert sich dadurch nichts.
+  ``python -m local_agents.message_agent`` (Enter uebernimmt, s spaeter,
+  n verwirft, a lehnt ab, anderer Text ist ein Aenderungswunsch). Eine
+  Vorbereitung bekommt die Einordnung des Termin-Agenten, danach e (erledigt),
+  s (spaeter) oder a (ablehnen); jede andere Aufgabe gleich e/s/a. "Spaeter"
+  gilt nur fuer diese Sitzung, in der Datenbank aendert sich dadurch nichts.
+  Ein Befehl oder ein einzelner fremder Buchstabe an einer Karte ist nie ihr
+  Inhalt; die Karte fragt dann noch einmal.
 - Befehle (``COMMANDS``, siehe /hilfe): /heute, /plan, /aufgaben, /erledigt N,
   /notizen [Text], /asana <Satz>, /modell, /ende.
 - Freier Text ist eine Frage an den Gespraechs-Agenten, nur lesend. Das
@@ -97,10 +99,30 @@ class Card:
     options: tuple[Option, ...]
     lines: tuple[str, ...] = ()
     free_text: bool = False  # anderer Text gilt als eigene Antwort, etwa ein Aenderungswunsch
+    wish: bool = False  # der freie Text ist ein Aenderungswunsch: ein einzelner Buchstabe ist keiner
 
     def pick(self, answer: str) -> Option | None:
         word = answer.strip().casefold()
         return next((option for option in self.options if word in option.words), None)
+
+    def read(self, answer: str) -> "Decision":
+        """Was eine getippte Antwort bedeutet; mit ``retry`` ist sie nicht erkannt, und es wird noch einmal gefragt.
+
+        Ein Befehl (``/ende``) ist an einer Karte nie ihr Inhalt: Er ginge sonst
+        als Aenderungswunsch an ein Modell. Ein einzelner Buchstabe, der hier
+        keine Option ist (etwa ``e`` von der Karte davor), auch nicht.
+        """
+        option = self.pick(answer)
+        if option is not None:
+            return Decision(option)
+        text = answer.strip()
+        if not self.free_text:
+            return Decision()
+        if text.startswith("/"):
+            return Decision(retry=not_recognised(text))
+        if self.wish and len(text) == 1 and text.isalpha():
+            return Decision(retry=f"Nicht erkannt: „{text}“. Ein Änderungswunsch braucht ganze Wörter.")
+        return Decision(text=text)
 
 
 @dataclass(frozen=True)
@@ -110,6 +132,7 @@ class Decision:
     option: Option | None = None
     text: str = ""
     refused: bool = False  # ohne Terminal abgelehnt
+    retry: str = ""  # nicht erkannt: dieser Hinweis, dann dieselbe Frage noch einmal
 
     @property
     def choice(self) -> str:
@@ -126,12 +149,22 @@ class Channel(Protocol):
         ...
 
     def choose(self, prompt: str, options: Sequence[Option]) -> Option | None:
-        """Eine Wahl, die nur hier wirkt (etwa e/s/a); None, wenn nichts passt."""
+        """Eine Wahl, die nur hier wirkt (etwa e/s/a); fragt nach, bis etwas passt; None am Ende der Eingabe."""
         ...
 
     def approve(self, card: Card) -> Decision:
         """Eine Freigabe; ohne Terminal immer abgelehnt."""
         ...
+
+
+def not_recognised(answer: str) -> str:
+    """Der Hinweis, wenn eine Antwort an einer Karte nichts waehlt; danach kommt dieselbe Frage."""
+    text = answer.strip()
+    if text.startswith("/"):
+        return f"„{text}“ geht erst nach dieser Karte. Bitte zuerst die Karte beantworten (Strg+C bricht ab)."
+    if not text:
+        return "Enter wählt hier nichts."
+    return f"Nicht erkannt: „{text}“."
 
 
 def discard_typeahead() -> None:
@@ -169,12 +202,17 @@ class TerminalChannel:
         return self.ask(prompt)
 
     def choose(self, prompt: str, options: Sequence[Option]) -> Option | None:
-        self.discard()
-        try:
-            answer = self.ask(prompt)
-        except EOFError:
-            return None
-        return Card(prompt, tuple(options)).pick(answer)
+        card = Card(prompt, tuple(options))
+        while True:
+            self.discard()
+            try:
+                answer = self.ask(prompt)
+            except EOFError:
+                return None
+            option = card.pick(answer)
+            if option is not None:
+                return option
+            self.say(not_recognised(answer))
 
     def approve(self, card: Card) -> Decision:
         if not self.interactive:
@@ -182,37 +220,47 @@ class TerminalChannel:
             return Decision(refused=True)
         for line in card.lines:
             self.say(line)
-        self.discard()
-        try:
-            answer = self.ask(card.question)
-        except EOFError:
-            return Decision()
-        option = card.pick(answer)
-        if option is not None:
-            return Decision(option)
-        return Decision(text=answer.strip()) if card.free_text else Decision()
+        while True:
+            self.discard()
+            try:
+                answer = self.ask(card.question)
+            except EOFError:
+                return Decision()
+            decision = card.read(answer)
+            if not decision.retry:
+                return decision
+            self.say(decision.retry)
 
 
 YES = Option("ja", ("j", "ja"))
 NO = Option("nein", ("", "n", "nein"))
-# Freigabe eines Entwurfs; die Woerter sind die von message_agent.review.
+# "s" heisst an jeder Karte "spaeter"; Enter heisst nirgends "ueberspringen".
+LATER = Option("spaeter", ("s", "später", "spaeter"))
+# Freigabe eines Entwurfs; die Woerter sind die von message_agent.review, dazu "spaeter".
 DRAFT_CARD = Card(
-    message_agent.QUESTION,
+    "Übernehmen (Enter), später (s), verwerfen (n), Aufgabe ablehnen (a) oder Änderungswunsch eintippen: ",
     (
         Option("uebernehmen", tuple(sorted(message_agent.ACCEPT))),
+        LATER,
         Option("verwerfen", tuple(sorted(message_agent.DROP))),
         Option("ablehnen", tuple(sorted(message_agent.REFUSE))),
     ),
     free_text=True,
+    wish=True,
 )
 DRAFT_ANSWERS = {"uebernehmen": "j", "verwerfen": "n", "ablehnen": "a"}  # was review() je Entscheidung versteht
 CHOICES = (
     Option("erledigt", ("e", "erledigt")),
-    Option("spaeter", ("", "s", "später", "spaeter")),
+    LATER,
     Option("ablehnen", ("a", "ablehnen")),
 )
-CHOICE_PROMPT = "Erledigt (e), später (s oder Enter) oder ablehnen (a): "
-PLAN_CARD = Card("\nDeine Antwort (Enter = passt so, sonst Änderung eintippen): ", (Option("passt", ("",)),), free_text=True)
+CHOICE_PROMPT = "Erledigt (e), später (s) oder ablehnen (a): "
+PLAN_CARD = Card(
+    "\nDeine Antwort (Enter = passt so, s = später, sonst Änderung eintippen): ",
+    (Option("passt", ("", "j")), LATER),
+    free_text=True,
+    wish=True,
+)
 # Auswahl von Anhaengen: nur "alle" oder Nummern ("1,3", "2 und 4").
 SELECTION = re.compile(r"alle|\d+(?:\s*(?:,|und|\s)\s*\d+)*")
 # Bemerkungen zuruecknehmen: nur mit Nummern ("/notizen entfernen 3", "entfernen #2, #5").
@@ -493,6 +541,8 @@ class Session:
         outcome = message_agent.review(
             task, result, self.store, redo, ask=self.draft_answer, out=self.channel.say, copy=self.copy
         )
+        if outcome == "offen":
+            self.channel.say(f"#{task.id} später; der Entwurf bleibt gespeichert, in dieser Sitzung kommt sie nicht wieder.")
         if outcome not in ("uebernommen", "abgelehnt"):
             self.later.add(task.id)
 
@@ -501,11 +551,11 @@ class Session:
         if prompt != message_agent.QUESTION:
             return "j" if self.channel.choose(prompt, (YES, NO)) == YES else "n"
         decision = self.channel.approve(DRAFT_CARD)
-        if decision.option is not None:
+        if decision.choice in DRAFT_ANSWERS:
             return DRAFT_ANSWERS[decision.choice]
         if decision.text:
             return decision.text
-        raise EOFError  # abgelehnt oder abgebrochen: Der Entwurf bleibt gespeichert, die Aufgabe offen
+        raise EOFError  # spaeter, ohne Terminal oder abgebrochen: Der Entwurf bleibt gespeichert, die Aufgabe offen
 
     def preparation_card(self, item: StatusItem) -> None:
         """Einordnung des Termins (gespeichert oder neu), dann e/s/a; das Modell nur fuer eine neue."""
@@ -519,7 +569,7 @@ class Session:
 
     def decide(self, item: StatusItem) -> None:
         task = item.task
-        option = self.channel.choose(CHOICE_PROMPT, CHOICES)
+        option = self.channel.choose(CHOICE_PROMPT, CHOICES)  # None: Ende der Eingabe
         if option is not None and option.decision == "erledigt":
             self.store.set_status(task.id, DONE)
             self.channel.say(f"#{task.id} erledigt.")
@@ -528,8 +578,7 @@ class Session:
             self.channel.say(f"#{task.id} abgelehnt; der Planungs-Agent legt sie nicht wieder an.")
         else:
             self.later.add(task.id)
-            unknown = "Nicht erkannt. " if option is None else ""
-            self.channel.say(f"{unknown}#{task.id} später; in dieser Sitzung kommt sie nicht wieder.")
+            self.channel.say(f"#{task.id} später; in dieser Sitzung kommt sie nicht wieder.")
 
     def plan(self, argument: str = "") -> None:
         """Wochenplan: planen, wenn der Zeitraum ungeplant ist, sonst den wartenden zeigen; dann absegnen.
@@ -553,7 +602,7 @@ class Session:
         decision = self.channel.approve(PLAN_CARD)
         if decision.refused:
             return
-        if decision.option is None and not decision.text:
+        if decision.choice == LATER.decision or (decision.option is None and not decision.text):
             self.channel.say("Nicht abgesegnet; der Plan wartet weiter.")
             return
         answer = decision.text
