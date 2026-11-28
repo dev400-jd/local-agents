@@ -135,7 +135,8 @@ def problem(exc: BaseException) -> Problem | None:
             "Die Datenbank ist gerade gesperrt, ein anderer Prozess schreibt (etwa die Kalenderwache).",
             "In ein paar Sekunden erneut versuchen.",
         )
-    if isinstance(exc, ImportError):
+    # Ein fehlendes Paket, auch ein Extra von Pydantic AI ("Please install ..."); kein Importfehler im Code.
+    if isinstance(exc, ModuleNotFoundError) or (isinstance(exc, ImportError) and "install" in str(exc)):
         return Problem(
             f"Es fehlt ein Python-Paket: {exc}",
             "Installieren mit „.venv/bin/pip install -e .“, für ein Extra wie in der README, etwa '.[evals]'.",

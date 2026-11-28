@@ -56,7 +56,9 @@ class TestExplain(unittest.TestCase):
         self.assertIn("pip install", errors.explain(ModuleNotFoundError("No module named 'pypdf'", name="pypdf")))
 
     def test_unknown_errors_stay_unknown(self) -> None:
-        for exc in (KeyError("x"), TypeError("y"), UserError("z"), sqlite3.OperationalError("no such table")):
+        self.assertIn("pip install", errors.explain(ImportError('Please install `anthropic` to use the Anthropic model')))
+        circular = ImportError("cannot import name 'x' from partially initialized module 'y'")
+        for exc in (KeyError("x"), TypeError("y"), UserError("z"), sqlite3.OperationalError("no such table"), circular):
             self.assertIsNone(errors.explain(exc), exc)
 
     def test_problem_separates_text_and_remedy(self) -> None:
