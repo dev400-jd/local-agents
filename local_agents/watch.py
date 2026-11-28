@@ -72,6 +72,7 @@ from local_agents.asana_source import AsanaAccessError, asana_token, http_transp
 from local_agents.calendar_events import (
     CalendarAccessError,
     Event,
+    access_problem,
     access_status,
     fetch_events,
     pump,
@@ -244,6 +245,17 @@ class Calendar:
         if events:
             self.succeeded()
         return events
+
+    def check(self) -> None:
+        """Prueft die Freigabe, ohne Termine zu lesen; ``CalendarAccessError``, wenn sie fehlt.
+
+        Fuer einen Abgleich, der den Kalender nicht fragen musste (nichts
+        geplant): So zeigt die Frische eine fehlende Freigabe trotzdem.
+        """
+        status = self.status()
+        problem = access_problem(status) if status is not None else ""
+        if problem:
+            raise CalendarAccessError(problem)
 
     def succeeded(self) -> None:
         """Der Kalender hat geliefert: Fehlschlaege vergessen."""
@@ -484,10 +496,12 @@ class Reporter:
         speak: Callable[[str, Profile], object] = voice.speak_with_profile,
         log: Callable[[str], None] = print,
         now: Callable[[], datetime] = datetime.now,
+        check: Callable[[], None] | None = None,
     ) -> None:
         self.profile = profile
         self.open_store = open_store
         self.fetch = fetch
+        self.check = check  # Freigabe pruefen, wenn der Abgleich den Kalender nicht fragen musste
         self.notify = notify
         self.speak = speak
         self.log = log
@@ -522,6 +536,7 @@ class Reporter:
                     fetch=fetch,
                     out=lambda text: lines.extend(text.splitlines()),
                     producer=freshness.SERVICE,
+                    check=self.check,
                 )
             finally:
                 store.close()
@@ -599,7 +614,7 @@ class Service:
         self.wake = Wake(wall, clock)
         self.beat_at: float | None = None  # Wanduhr beim letzten Herzschlag
         calendar.on_change = self.watcher.changed
-        reporter.fetch = calendar.fetch
+        reporter.fetch, reporter.check = calendar.fetch, calendar.check
         if asana.open_store is None:
             asana.open_store = self.open_store
         # Im Hauptthread, wo der Kalender lesbar ist; gleiche Uhr wie der Kalenderabgleich.

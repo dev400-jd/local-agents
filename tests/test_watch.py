@@ -614,14 +614,16 @@ class TestService(unittest.TestCase):
             return {"data": {"gid": "111", "workspaces": [{"gid": "ws"}]}}
         return {"data": []}
 
-    def service(self, profile: Profile = PROFILE, as_service: bool = True) -> watch.Service:
+    def service(
+        self, profile: Profile = PROFILE, as_service: bool = True, status: int = calendar_events.FULL_ACCESS
+    ) -> watch.Service:
         clock = lambda: self.time  # noqa: E731
         calendar = watch.Calendar(
             watch=self.fake.watch,
             unwatch=self.fake.closed.append,
             read=self.fake.read,
             clock=clock,
-            status=lambda: calendar_events.FULL_ACCESS,  # nie das echte EventKit
+            status=lambda: status,  # nie das echte EventKit
         )
         reporter = watch.Reporter(
             profile,
@@ -881,6 +883,23 @@ class TestService(unittest.TestCase):
         self.run_until(service, 30)
         self.assertEqual(freshness.find(self.rows(), freshness.CALENDAR, freshness.SERVICE).error_kind, "aus")
 
+    def test_missing_access_shows_even_when_nothing_is_planned(self) -> None:
+        # Frisch eingerichtet, nichts geplant: Der Abgleich fragt den Kalender nicht, die Freigabe schon.
+        with self.shared.db:
+            self.shared.db.execute("DELETE FROM tasks")
+            self.shared.db.execute("DELETE FROM events")
+            self.shared.db.execute("DELETE FROM planned_days")
+        service = self.service(dataclasses.replace(PROFILE, plan_auto=False), status=calendar_events.DENIED)
+        service.start()
+        self.run_until(service, 30)
+        calendar = freshness.find(self.rows(), freshness.CALENDAR, freshness.SERVICE)
+        self.assertEqual((calendar.error_kind, self.fake.reads), ("zugang", 0))
+        service = self.service(dataclasses.replace(PROFILE, plan_auto=False))
+        service.start()
+        self.run_until(service, 60)
+        calendar = freshness.find(self.rows(), freshness.CALENDAR, freshness.SERVICE)
+        self.assertEqual((calendar.ok, calendar.detail, self.fake.reads), (True, "nicht gelesen, noch nichts geplant", 0))
+
     def test_pre_plans_next_week_on_friday_in_the_main_loop(self) -> None:
         self.fake.events = [meeting(17, "10:00", "Review", uid="r"), meeting(24, "10:00", "Planung Kunde", uid="p")]
         service = self.service()
@@ -1073,7 +1092,7 @@ class TestStatus(unittest.TestCase):
         self.assertIn("Dienstbeschreibung: aktuell.", lines)
         self.assertIn("Neustarts wegen Kalenderzugriff in den letzten 6 Std: keine (höchstens 3).", lines)
         self.assertIn("Lebenszeichen: vor <1 Min, PID 4711.", lines)
-        self.assertIn("Kalender (Dienst): ok, abgeglichen vor 8 Min – keine Änderungen", lines)
+        self.assertIn("Kalender (Dienst): ok, Stand vor 8 Min – keine Änderungen", lines)
         self.assertNotIn("Zu tun", self.text())
         self.assertTrue(self.text().endswith("Zeile 5\n  Zeile 6\n  Zeile 7\n  Zeile 8\n  Zeile 9"))
         self.assertEqual(self.calls, [("print", "gui/501/local-agents.watch")])

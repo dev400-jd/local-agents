@@ -230,7 +230,7 @@ class TestHealthLines(FreshCase):
         lines, code = self.health()
         self.assertEqual(code, 0)
         self.assertEqual(lines[0], "Lebenszeichen: vor <1 Min, PID 4711.")
-        self.assertIn("Kalender (Dienst): ok, abgeglichen vor 12 Min – keine Änderungen", lines)
+        self.assertIn("Kalender (Dienst): ok, Stand vor 12 Min – keine Änderungen", lines)
         self.assertFalse(any(line.startswith("Zu tun") for line in lines))
 
     def test_index_and_terminal_rows_are_only_information(self) -> None:
@@ -239,7 +239,7 @@ class TestHealthLines(FreshCase):
         freshness.record_error(self.store, CALENDAR, TERMINAL, CalendarAccessError("Kein Zugriff."), now=NOW)
         lines, code = self.health()
         self.assertEqual(code, 0)
-        self.assertIn("Index (Terminal): ok, abgeglichen vor 30 Tagen (nur zur Information)", lines)
+        self.assertIn("Index (Terminal): ok, Stand vor 30 Tagen (nur zur Information)", lines)
 
     def test_terminal_does_not_hide_a_failing_service(self) -> None:
         self.healthy()
@@ -313,6 +313,57 @@ class TestRecorders(FreshCase):
         self.assertEqual(self.state(CALENDAR, SERVICE).error_kind, "zugang")
         sync.refresh(self.store, PROFILE, self.now, fetch=lambda s, e: [], out=lambda text: None, producer=SERVICE)
         self.assertEqual(self.state(CALENDAR, SERVICE).error, "Der Kalender liefert keine Termine.")
+
+    def test_nothing_planned_is_not_read_and_the_check_shows_missing_access(self) -> None:
+        empty = Store(":memory:")
+        self.addCleanup(empty.close)
+
+        def denied() -> None:
+            raise CalendarAccessError("Kein Zugriff auf den Kalender.")
+
+        sync.refresh(empty, PROFILE, self.now, fetch=lambda s, e: self.fail("nicht lesen"), out=lambda text: None)
+        state = freshness.find(freshness.read_all(empty), CALENDAR, TERMINAL)
+        self.assertEqual((state.ok, state.detail), (True, "nicht gelesen, noch nichts geplant"))
+        lines, _ = freshness.health_lines(freshness.read_all(empty), self.now.astimezone() + timedelta(minutes=5))
+        self.assertIn("Kalender (Terminal): ok, Stand vor 5 Min – nicht gelesen, noch nichts geplant (nur zur Information)", lines)
+        sync.refresh(empty, PROFILE, self.now, fetch=lambda s, e: self.fail("nicht lesen"), out=lambda text: None,
+                     producer=SERVICE, check=denied)
+        state = freshness.find(freshness.read_all(empty), CALENDAR, SERVICE)
+        self.assertEqual((state.ok, state.error_kind, state.last_ok), (False, "zugang", None))
+        sync.refresh(empty, PROFILE, self.now, fetch=lambda s, e: self.fail("nicht lesen"), out=lambda text: None,
+                     producer=SERVICE, check=lambda: None)
+        self.assertTrue(freshness.find(freshness.read_all(empty), CALENDAR, SERVICE).ok)
+
+    def test_sync_by_hand_records_as_terminal(self) -> None:
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        environment = {"LOCAL_AGENTS_DB": str(folder / "agents.db"), "LOCAL_AGENTS_PROFILE": str(folder / "fehlt.toml")}
+        store = Store(folder / "agents.db")
+        store.mark_planned(date.today(), date.today() + timedelta(days=6))
+        store.close()
+
+        def denied(start: date, end: date) -> list[Event]:
+            raise CalendarAccessError("Kein Zugriff auf den Kalender.")
+
+        def rows() -> list[freshness.State]:
+            opened = Store(folder / "agents.db")
+            try:
+                return freshness.read_all(opened)
+            finally:
+                opened.close()
+
+        printed: list[str] = []
+        with (
+            mock.patch.dict(os.environ, environment),
+            mock.patch("builtins.print", lambda *args, **kwargs: printed.append(" ".join(map(str, args)))),
+        ):
+            with mock.patch.object(sync, "fetch_events", denied):
+                self.assertEqual(sync.main(["sync"]), 1)
+            self.assertEqual(freshness.find(rows(), CALENDAR, TERMINAL).error_kind, "zugang")
+            with mock.patch.object(sync, "fetch_events", lambda start, end: []):
+                self.assertEqual(sync.main(["sync"]), 0)
+        state = freshness.find(rows(), CALENDAR, TERMINAL)
+        self.assertEqual((state.ok, state.detail), (True, "keine Änderungen"))
+        self.assertEqual(printed[-1], "Kalender abgeglichen: keine Änderungen.")
 
     def test_refresh_records_switched_off(self) -> None:
         profile = Profile(sync_enabled=False)

@@ -427,7 +427,8 @@ def _state_text(state: State, now: datetime) -> str:
         return f"aus – {state.error}"
     last = f"vor {age_text(now - state.last_ok, dative=True)}" if state.last_ok else "nie"
     if state.ok:
-        return f"ok, abgeglichen {last}" + (f" – {state.detail}" if state.detail else "")
+        # "Stand", nicht "abgeglichen": Ohne geplante Tage fragt der Abgleich den Kalender gar nicht.
+        return f"ok, Stand {last}" + (f" – {state.detail}" if state.detail else "")
     times = f", {state.failures}-mal in Folge" if state.failures > 1 else ""
     kind = KIND_TEXTS.get(state.error_kind, state.error_kind)
     return f"{kind}{times}, zuletzt ok {last} – {state.error}"
@@ -447,7 +448,7 @@ def _todo(state: State, now: datetime, asana_minutes: int, plan_auto: bool = Tru
         limit = max(timedelta(minutes=2 * asana_minutes), limit or timedelta(0))
     age = now - state.last_ok if state.last_ok else None
     stale = limit is not None and (age is None or age > limit)
-    since = f"seit {age_text(age, dative=True)}" if age is not None else "noch nie"
+    since = f"seit {age_text(age, dative=True)}" if age is not None else "bisher"
     if state.error_kind == OFFLINE:
         if age is None or age > OFFLINE_ACTION_AFTER:
             return f"{label}: {since} nicht erreichbar – Netz oder VPN prüfen."

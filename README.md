@@ -632,10 +632,10 @@ nicht geladen), bleibt die Datenbank unverändert und eine Zeile weist darauf
 hin. Von Hand: `.venv/bin/python -m local_agents.sync`. Abschalten: `sync =
 false` unter `[planning]` im Profil; dann gleicht nur der Planungs-Agent ab.
 
-Jeder Abgleich vor dem Lesen trägt seinen Stand in die Tabelle `freshness`
-ein, auch wenn sich nichts geändert hat: ok, `zugang` (keine
-Kalenderfreigabe), `fehler` (leerer Kalender) oder `aus` (`sync = false`).
-Schreiber ist `terminal`, beim Hintergrunddienst `dienst`
+Jeder Abgleich vor dem Lesen und jeder von Hand trägt seinen Stand in die
+Tabelle `freshness` ein, auch wenn sich nichts geändert hat: ok, `zugang`
+(keine Kalenderfreigabe), `fehler` (leerer Kalender) oder `aus` (`sync =
+false`). Schreiber ist `terminal`, beim Hintergrunddienst `dienst`
 ([Frische je Quelle](#frische-je-quelle)).
 
 ### Hintergrunddienst (Kalenderwache)
@@ -879,7 +879,7 @@ verdeckt, dass der Dienst seit Tagen scheitert.
 
 | Quelle | Wer trägt ein |
 |---|---|
-| `kalender` | die Wache bei jedem Abgleich als `dienst`; jeder Kalenderabgleich vor dem Lesen (`sync.refresh`: Status-Agent, Orchestrierung, `tasks`, Planungs-Agent beim Absegnen) als `terminal` |
+| `kalender` | die Wache bei jedem Abgleich als `dienst`; jeder Kalenderabgleich vor dem Lesen (`sync.refresh`: Status-Agent, Orchestrierung, `tasks`, Planungs-Agent beim Absegnen) und `python -m local_agents.sync` als `terminal` |
 | `asana` | die Wache bei jedem Abgleich des Spiegels als `dienst`; `python -m local_agents.asana_mirror` als `terminal` |
 | `index` | jeder Abgleich des Suchindex (`search`, Gesprächs-Agent, Asana steuern) als `terminal`, nur zur Information: Den Index pflegt der Dienst noch nicht |
 | `plan` | die Vorplanung im Dienst als `dienst` |
@@ -887,7 +887,9 @@ verdeckt, dass der Dienst seit Tagen scheitert.
 
 Eingetragen wird jeder Versuch: ein Erfolg mit Zeitpunkt und einer
 Kurzangabe nur aus Zahlen (`1 Termin verschoben, 1 Aufgabe angepasst.`), ein
-Fehlschlag mit Art und Text. Die Arten: `offline` (Netz oder Gegenstelle
+Fehlschlag mit Art und Text. Ist noch nichts geplant, fragt der Abgleich den
+Kalender gar nicht; dann steht `nicht gelesen, noch nichts geplant` da, und
+der Dienst prüft wenigstens die Kalenderfreigabe (ohne sie: `zugang`). Die Arten: `offline` (Netz oder Gegenstelle
 nicht erreichbar, ein späterer Versuch kann gelingen), `zugang` (Freigabe
 oder Token fehlt, Asana lehnt das Token ab oder verweigert den Zugriff, HTTP
 401 und 403: du musst handeln), `wartet` (Datenbank gerade belegt), `fehler`
@@ -920,9 +922,9 @@ Hintergrunddienst: läuft unter launchd, PID 4711.
 Dienstbeschreibung: aktuell.
 Neustarts wegen Kalenderzugriff in den letzten 6 Std: keine (höchstens 3).
 Lebenszeichen: vor <1 Min, PID 4711.
-Kalender (Dienst): ok, abgeglichen vor 8 Min – keine Änderungen
+Kalender (Dienst): ok, Stand vor 8 Min – keine Änderungen
 Asana (Dienst): kein Zugang, zuletzt ok vor 14 Min – Asana lehnt das Token ab (abgelaufen oder falsch). (HTTP 401 bei /users/me)
-Index (Terminal): ok, abgeglichen vor 9 Tagen – 3 neu, 0 geändert, 0 entfernt (nur zur Information)
+Index (Terminal): ok, Stand vor 9 Tagen – 3 neu, 0 geändert, 0 entfernt (nur zur Information)
 Zu tun: Asana: Asana-Token prüfen und neu ablegen (README, Abschnitt „Asana-Token einrichten“).
 Protokoll (~/Library/Logs/local-agents/watch.log):
   …
