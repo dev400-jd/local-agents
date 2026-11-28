@@ -117,6 +117,9 @@ def _words(text: str) -> list[str]:
 
 # Schreibende Anfrage: Methode, Pfad, Nutzlast (der Inhalt von "data") -> Antwort.
 Writer = Callable[[str, str, dict], dict]
+# Die Rueckfragen an ``confirm``; die Sitzung (session.py) erkennt sie daran.
+EXECUTE_QUESTION = "Ausführen? (j/n) "
+ATTACH_QUESTION = "Welche anhängen? (Nummern wie 1,3 · alle · n) "
 
 
 class Clarify(ValueError):
@@ -1040,7 +1043,7 @@ def act(
             out("Nicht ausgeführt: Ohne Terminal gibt es keine Freigabe.")
             return "nicht_freigegeben"
         try:
-            answer = confirm("Welche anhängen? (Nummern wie 1,3 · alle · n) ")
+            answer = confirm(ATTACH_QUESTION)
         except EOFError:
             answer = ""
         numbers = asana_attach.chosen(answer, len(candidates))
@@ -1054,7 +1057,7 @@ def act(
             out("Nicht ausgeführt: Ohne Terminal gibt es keine Freigabe.")
             return "nicht_freigegeben"
         try:
-            answer = confirm("Ausführen? (j/n) ").strip().casefold()
+            answer = confirm(EXECUTE_QUESTION).strip().casefold()
         except EOFError:
             answer = ""
         if answer not in ("j", "ja"):
@@ -1107,7 +1110,7 @@ def undo_last(
         out("Nicht ausgeführt: Ohne Terminal gibt es keine Freigabe.")
         return "nicht_freigegeben"
     try:
-        answer = confirm("Ausführen? (j/n) ").strip().casefold()
+        answer = confirm(EXECUTE_QUESTION).strip().casefold()
     except EOFError:
         answer = ""
     if answer not in ("j", "ja"):

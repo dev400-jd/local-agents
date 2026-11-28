@@ -22,8 +22,9 @@ NO_TERMINAL = "Ohne Terminal nur die Tagesansicht; „Mein Tag“ mit Rückfrage
 
 
 def _session(argv: list[str]) -> int:
-    # Vorerst die Ansicht; die Sitzung mit Rueckfragen folgt.
-    return _today([argv[0], TODAY])
+    from local_agents import session
+
+    return session.main(argv[:1])
 
 
 def _today(argv: list[str]) -> int:

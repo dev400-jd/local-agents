@@ -1,0 +1,415 @@
+"""Tests fuer die Sitzung „Mein Tag“: geskriptete Eingaben, geskriptete Modelle, eigene Datenbank."""
+
+import os
+import tempfile
+import unittest
+from contextlib import nullcontext
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from unittest import mock
+
+os.environ["LOCAL_AGENTS_ASANA_DB"] = "/gibt/es/nicht/asana.db"  # nie den echten Spiegel lesen
+
+from pydantic_ai import models  # noqa: E402
+from pydantic_ai.exceptions import ModelConnectionError  # noqa: E402
+from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart  # noqa: E402
+from pydantic_ai.models.function import AgentInfo, FunctionModel  # noqa: E402
+
+from local_agents import agent as defaults  # noqa: E402
+from local_agents import ask, session  # noqa: E402
+from local_agents.asana_actions import ATTACH_QUESTION, EXECUTE_QUESTION, Journal  # noqa: E402
+from local_agents.calendar_events import CalendarAccessError, Event  # noqa: E402
+from local_agents.planner_agent import MOVE, PREPARATION, plan_range, span_text  # noqa: E402
+from local_agents.profile import Context, Profile  # noqa: E402
+from local_agents.store import DONE, IN_PROGRESS, OPEN, REJECTED, Store  # noqa: E402
+from local_agents.stories import Story  # noqa: E402
+from local_agents.testing import structured_reply  # noqa: E402
+from tests.test_asana_actions import PROJECT, FakeAsana, wishing  # noqa: E402
+from tests.test_asana_attach import AttachCase, AttachingAsana  # noqa: E402
+
+models.ALLOW_MODEL_REQUESTS = False
+
+MONDAY, SUNDAY = date(2026, 11, 30), date(2026, 12, 6)
+NOW = datetime(2026, 11, 30, 8, 0)
+PROFILE = Profile(
+    name="Alex Beispiel",
+    contexts=(
+        Context("intern", "intern", "Intern", domains=frozenset({"beispiel.de"})),
+        Context("kunde-acme", "kunde", "Kunde ACME", domains=frozenset({"acme.example"}), onsite_days=frozenset({2})),
+    ),
+    asana_write_projects=(PROJECT,),
+)
+
+
+def meeting(when: datetime, title: str, who: str = "beispiel.de") -> Event:
+    return Event(
+        when, when + timedelta(minutes=30), title, organizer_domain=who, attendee_domains=(who, who),
+        organizer="Muster, Erika", uid=title,
+    )
+
+
+# Mittwoch ist Kundentag: Der interne Termin bekommt eine Nachricht (heute faellig) und eine Vorbereitung (morgen).
+STEERING = meeting(datetime(2026, 12, 2, 14, 0), "Steuerkreis intern")
+# Dienstag kein Kundentag: nur eine Vorbereitung, heute faellig.
+REVIEW = meeting(datetime(2026, 12, 1, 11, 0), "Review Lager")
+GOOD = (
+    "Hallo Erika,\n\nden Steuerkreis intern am Mi 02.12. um 14:00 Uhr schaffe ich leider nicht, "
+    "ich bin an dem Tag beim Kunden vor Ort. Könntest du ihn auf einen anderen Tag legen?\n\n"
+    "Viele Grüße\nAlex"
+)
+
+
+def writing(text: str) -> FunctionModel:
+    return FunctionModel(lambda messages, info: ModelResponse(parts=[TextPart(text)]))
+
+
+def failing() -> FunctionModel:
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        raise ModelConnectionError("gpt-oss:20b", "Connection error.")
+
+    return FunctionModel(respond)
+
+
+def replying(payload: dict) -> FunctionModel:
+    return FunctionModel(lambda messages, info: structured_reply(info, payload))
+
+
+class Script:
+    """Geskriptete Eingaben; danach Ende der Eingabe (wie Strg+D)."""
+
+    def __init__(self, *answers: str) -> None:
+        self.answers = list(answers)
+        self.prompts: list[str] = []
+
+    def __call__(self, prompt: str) -> str:
+        self.prompts.append(prompt)
+        if not self.answers:
+            raise EOFError
+        return self.answers.pop(0)
+
+
+class SessionCase(unittest.TestCase):
+    def setUp(self) -> None:
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        # Freigabe-Datei und Protokoll der Modellschicht: nie die echten.
+        self.enterContext(mock.patch.dict(os.environ, {"LOCAL_AGENTS_DB": str(folder / "agents.db")}))
+        self.enterContext(mock.patch.object(defaults, "OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1"))
+        self.store = Store(":memory:")
+        self.addCleanup(self.store.close)
+        self.calendar: list[Event] = []
+        self.printed: list[str] = []
+        self.copied: list[str] = []
+        self.calls: list[str] = []
+        self.models: dict[str, object] = {}
+        self.options: list[dict] = []
+        self.profile = PROFILE
+        self.tools = nullcontext(None)
+
+    def fetch(self, start: date, end: date) -> list[Event]:
+        return [event for event in self.calendar if start <= event.start.date() <= end]
+
+    def plan(self, *events: Event) -> None:
+        self.calendar = list(events)
+        plan_range(self.store, self.profile, MONDAY, SUNDAY, NOW - timedelta(hours=1), fetch=self.fetch)
+        self.store.finish_run(self.store.start_run("freigabe"), "ok", f"{span_text([(MONDAY, SUNDAY)])}: 0 herausgenommen")
+
+    def model_for(self, profile: Profile, agent: str, **options):
+        self.calls.append(agent)
+        self.options.append(options)
+        return self.models[agent]
+
+    def session(self, script: Script, interactive: bool = True, **extra) -> session.Session:
+        channel = session.TerminalChannel(script, self.printed.append, interactive, discard=lambda: None)
+        extra.setdefault("conversation", lambda s: self.fail("kein Gespräch erwartet"))
+        extra.setdefault("stories", lambda profile: [])
+        return session.Session(
+            channel, lambda: NOW, self.store, self.profile, self.model_for,
+            fetch=self.fetch, mirror=None, copy=lambda text: self.copied.append(text) or True,
+            asana=lambda profile: self.tools, **extra,
+        )
+
+    def run_session(self, *answers: str, interactive: bool = True, **extra) -> Script:
+        script = Script(*answers)
+        self.assertEqual(self.session(script, interactive, **extra).run(), 0)
+        return script
+
+    def text(self) -> str:
+        return "\n".join(self.printed)
+
+    def task(self, kind: str):
+        return next(task for task in self.store.tasks() if task.kind == kind)
+
+    def tearDown(self) -> None:
+        self.assertNotIn("Unerwarteter Fehler", self.text())
+
+
+class TestMessageCard(SessionCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.plan(STEERING)
+        self.models["nachricht"] = writing(GOOD)
+
+    def test_enter_shows_the_draft_and_enter_takes_it(self) -> None:
+        script = self.run_session("", "", "/ende")
+        move = self.task(MOVE)
+        self.assertEqual((move.status, move.result), (DONE, GOOD))
+        self.assertEqual(self.copied, [GOOD])
+        self.assertEqual(self.calls, ["nachricht"])
+        self.assertIn(session.message_agent.QUESTION, script.prompts)
+        self.assertIn(f"#{move.id} Nachricht an Muster, Erika", self.text())
+        self.assertIn("Übernommen: Der Text liegt in der Zwischenablage", self.text())
+
+    def test_n_drops_the_draft_and_leaves_the_task_open(self) -> None:
+        self.run_session("", "n", "/ende")
+        move = self.task(MOVE)
+        self.assertEqual((move.status, move.result, self.copied), (OPEN, "", []))
+        self.assertIn("Entwurf verworfen", self.text())
+
+    def test_a_change_wish_redrafts(self) -> None:
+        self.run_session("", "kürzer bitte", "", "n", "/ende")
+        move = self.task(MOVE)
+        self.assertEqual(move.status, DONE)
+        self.assertEqual(self.calls, ["nachricht"])  # ein Modell, zwei Entwuerfe
+        self.assertEqual(self.store.preferences("nachricht"), [])  # "merken?" mit n beantwortet
+
+    def test_model_down_gives_a_hint_and_the_session_goes_on(self) -> None:
+        self.models["nachricht"] = failing()
+        self.run_session("", "/aufgaben", "/ende")
+        text = self.text()
+        self.assertIn("Das Sprachmodell antwortet nicht", text)
+        self.assertIn("fertig bis", text)  # /aufgaben lief danach
+        self.assertEqual(self.task(MOVE).status, OPEN)
+        self.assertEqual(self.store.runs_of(("nachricht",))[0]["status"], "fehler")
+        self.assertEqual(self.store.runs_of(("einstieg",))[0]["status"], "ok")
+
+    def test_the_cloud_notice_goes_through_the_channel(self) -> None:
+        test = self
+
+        def model_for(profile: Profile, agent: str, **options):
+            options["notice"]("Hinweis: nachricht läuft über Ollama Cloud (gpt-oss:120b-cloud).")
+            test.calls.append(agent)
+            return writing(GOOD)
+
+        script = Script("", "", "/ende")
+        channel = session.TerminalChannel(script, self.printed.append, discard=lambda: None)
+        session.Session(channel, lambda: NOW, self.store, self.profile, model_for, fetch=self.fetch, mirror=None,
+                        copy=lambda text: True).run()
+        self.assertIn("Hinweis: nachricht läuft über Ollama Cloud (gpt-oss:120b-cloud).", self.printed)
+
+    def test_without_terminal_nothing_is_approved(self) -> None:
+        self.run_session("", "/plan", "/ende", interactive=False)
+        move = self.task(MOVE)
+        self.assertEqual((move.status, move.result), (IN_PROGRESS, GOOD))  # Entwurf gespeichert, nicht uebernommen
+        self.assertEqual(self.copied, [])
+        self.assertEqual(self.text().count(session.REFUSED), 2)
+        self.assertEqual(len(self.store.runs_of(("freigabe",))), 1)  # nur die aus setUp
+
+
+class TestOtherCards(SessionCase):
+    def test_preparation_card_with_e_is_done(self) -> None:
+        self.plan(REVIEW)
+        self.models["termin"] = replying(
+            {"type": "sonstiges", "reason": "Titel nennt ein Review.", "deliverables": ["Stand des Lagers"]}
+        )
+        script = self.run_session("", "e", "/ende")
+        self.assertEqual(self.task(PREPARATION).status, DONE)
+        self.assertIn(session.CHOICE_PROMPT, script.prompts)
+        self.assertIn("- Stand des Lagers", self.text())
+
+    def test_later_holds_only_for_this_session(self) -> None:
+        number = self.store.add_task("manuell", "Reisekosten abrechnen", "intern", MONDAY, "test")
+        self.run_session("/weiter", "s", "", "/ende")
+        self.assertEqual(self.task("manuell").status, OPEN)
+        self.assertIn("Keine offene Aufgabe mehr. 1 für später zurückgelegt", self.text())
+        self.printed.clear()
+        self.run_session("", "a", "/ende")
+        self.assertEqual(self.task("manuell").status, REJECTED)
+        self.assertIn(f"#{number} Reisekosten abrechnen", self.text())
+        self.assertEqual(self.calls, [])
+
+    def test_every_session_leaves_a_run(self) -> None:
+        self.run_session("/ende")
+        self.run_session()  # Ende der Eingabe
+        runs = self.store.runs_of(("einstieg",))
+        self.assertEqual([(run["status"], run["summary"]) for run in runs], [("ok", "0 Karten, 0 später")] * 2)
+        self.assertEqual(self.calls, [])  # ohne Tastendruck kein Modell
+
+
+class TestPlan(SessionCase):
+    def test_plan_and_passt_approve_without_a_model(self) -> None:
+        self.calendar = [STEERING, REVIEW]
+        script = self.run_session("/plan", "passt", "/ende")
+        self.assertEqual(self.calls, [])
+        approval = self.store.runs_of(("freigabe",))[0]
+        self.assertEqual((approval["status"], approval["summary"]), ("ok", "2026-11-30 bis 2026-12-06: 0 herausgenommen, 0 ergänzt"))
+        self.assertIn(session.PLAN_CARD.question, script.prompts)
+        text = self.text()
+        self.assertIn("Aufgaben für 30.11.–06.12.2026", text)
+        self.assertIn("Kurzfassung", text)
+        self.assertIn("Alles klar, der Plan bleibt so.", text)
+        self.assertIn("! Woche 30.11.–06.12. nicht geplant (/plan)", text)  # die Ansicht vorher
+
+    def test_a_waiting_plan_is_shown_not_planned_again(self) -> None:
+        self.calendar = [STEERING]
+        plan_range(self.store, self.profile, MONDAY, SUNDAY, NOW, fetch=self.fetch)
+        self.calendar = [STEERING, REVIEW]  # neu im Kalender: zeigt der Abgleich, nicht ein neuer Plan
+        self.run_session("/plan", "", "/ende")
+        self.assertEqual(len(self.store.runs_of(("planner",))), 1)
+        self.assertEqual(self.store.runs_of(("freigabe",))[0]["status"], "ok")
+
+    def test_a_change_goes_to_the_feedback_model(self) -> None:
+        self.calendar = [STEERING]
+        self.models["rueckmeldung"] = replying({"remove": [1], "add": [], "unclear": ""})
+        self.run_session("/plan", "nimm #1 raus", "/ende")
+        self.assertEqual(self.calls, ["rueckmeldung"])
+        self.assertEqual(next(task for task in self.store.tasks() if task.id == 1).status, REJECTED)
+        self.assertIn("- raus: #1", self.text())
+
+    def test_unreadable_calendar_is_a_hint(self) -> None:
+        def refuse(start: date, end: date) -> list[Event]:
+            raise CalendarAccessError("Kein Zugriff auf den Kalender.")
+
+        self.fetch = refuse
+        self.run_session("/plan", "/aufgaben", "/ende")
+        self.assertIn("Kein Zugriff auf den Kalender.", self.text())
+        self.assertIn("Keine Aufgaben.", self.text())
+
+
+class TestAsana(SessionCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.asana = FakeAsana()
+        self.journal = Journal(":memory:")
+        self.addCleanup(self.journal.close)
+        self.synced: list[datetime] = []
+        self.tools = nullcontext(session.AsanaTools(self.asana.read, self.asana.write, self.journal, after=self.synced.append))
+        self.models["asana_aktion"] = wishing({"aktion": "abschliessen", "aufgabe": "Angebot prüfen"})
+
+    def test_nothing_happens_without_j(self) -> None:
+        for answer in ("", "n", "a", "ja bitte"):
+            script = Script(answer)
+            self.session(script).execute("/asana Schließe Angebot prüfen ab")
+            self.assertEqual(script.prompts, [EXECUTE_QUESTION])
+        self.assertEqual(self.asana.written, [])
+        self.assertEqual(self.synced, [])
+        self.assertIn("Abgebrochen, nichts geändert.", self.text())
+
+    def test_j_executes_and_the_mirror_follows(self) -> None:
+        self.session(Script("j")).execute("/asana Schließe Angebot prüfen ab")
+        self.assertEqual(self.asana.written, [("PUT", "/tasks/t1", {"completed": True})])
+        self.assertEqual(len(self.synced), 1)
+        self.printed.clear()
+        self.session(Script("j")).execute("/asana rueckgaengig")
+        self.assertEqual(self.asana.written[-1], ("PUT", "/tasks/t1", {"completed": False}))
+        self.assertIn("Zurückgenommen.", self.text())
+
+    def test_without_terminal_nothing_is_executed(self) -> None:
+        self.session(Script("j"), interactive=False).execute("/asana Schließe Angebot prüfen ab")
+        self.assertEqual(self.asana.written, [])
+        self.assertIn(session.REFUSED, self.text())
+
+    def test_without_sentence_a_hint(self) -> None:
+        self.session(Script()).execute("/asana")
+        self.assertIn("Was soll in Asana geschehen?", self.text())
+        self.assertEqual(self.calls, [])
+
+
+class TestAttachGuard(AttachCase):
+    """Anhaenge: "a" heisst hier nicht "alle"; ausgefuehrt wird nur mit Auswahl und j."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.asana = AttachingAsana()
+        self.asana.tasks["t2"].update(name="Schulung Lieferketten", notes="Kanban und Zugsteuerung erklären.")
+        self.journal = Journal(":memory:")
+        self.addCleanup(self.journal.close)
+        self.store = Store(":memory:")
+        self.addCleanup(self.store.close)
+        self.printed: list[str] = []
+
+    def attach(self, *answers: str) -> Script:
+        script = Script(*answers)
+        finder = lambda task, notes, preferred: self.find(task, notes, preferred)  # noqa: E731
+        tools = session.AsanaTools(self.asana.read, self.asana.write, self.journal, finder=finder)
+        channel = session.TerminalChannel(script, self.printed.append, discard=lambda: None)
+        model = wishing({"aktion": "anhaenge", "aufgabe": "Schulung Lieferketten"})
+        meeting = session.Session(
+            channel, lambda: NOW, self.store, self.profile, lambda profile, agent, **options: model,
+            fetch=lambda start, end: [], mirror=None, asana=lambda profile: nullcontext(tools),
+        )
+        meeting.execute("/asana Häng die passenden Dateien an")
+        return script
+
+    def test_a_and_j_choose_nothing(self) -> None:
+        for answer in ("a", "j", "ja", ""):
+            script = self.attach(answer)
+            self.assertEqual(script.prompts, [ATTACH_QUESTION])
+        self.assertEqual(self.asana.attachments, {})
+        self.assertIn("Bitte „alle“ oder Nummern wie 1,3 eintippen", "\n".join(self.printed))
+
+    def test_a_choice_still_needs_j(self) -> None:
+        script = self.attach("alle", "")
+        self.assertEqual(script.prompts[1], "Anhängen (alle)? Ausführen? (j/n) ")
+        self.assertEqual(self.asana.attachments, {})
+        self.attach("1", "j")
+        self.assertEqual([a["name"] for a in self.asana.attachments.values()], ["Folien Lieferketten.pptx"])
+
+    def test_unknown_question_counts_as_a_choice(self) -> None:
+        said: list[str] = []
+        channel = session.TerminalChannel(Script("j"), said.append, discard=lambda: None)
+        self.assertEqual(session.asana_confirm(channel)("Wirklich? (j/n) "), "n")
+
+
+class TestCommands(SessionCase):
+    def test_help_unknown_and_simple_commands(self) -> None:
+        self.store.add_task("manuell", "Reisekosten abrechnen", "intern", MONDAY, "test")
+        self.run_session("/hilfe", "/gibtsnicht", "/erledigt 1", "/erledigt x", "/notizen", "/modell", "/ende")
+        text = self.text()
+        for command in session.COMMANDS:
+            self.assertIn(f"/{command.name}", text)
+        self.assertIn("Unbekannter Befehl „/gibtsnicht“", text)
+        self.assertIn("Aufgabe #1: erledigt.", text)
+        self.assertIn("Welche Aufgabe? Etwa: /erledigt 12", text)
+        self.assertIn("Keine Bemerkungen.", text)
+        self.assertIn("Modell je Agent", text)
+        self.assertEqual(self.calls, [])
+
+    def test_a_note_goes_the_scrum_master_way(self) -> None:
+        story = Story("QG-3", "Login", "Anmeldung")
+        self.models["scrum_master"] = replying({"remarks": [{"story": "QG-3", "text": "QG-3 ist abgenommen"}]})
+        script = Script("/notizen QG-3 ist abgenommen", "/ende")
+        self.session(script, stories=lambda profile: [("intern", story)]).run()
+        notes = self.store.story_notes()
+        self.assertEqual([(note.story, note.text, note.source) for note in notes], [("QG-3: Login", "QG-3 ist abgenommen", "einstieg")])
+        self.assertIn("Vermerkt:", self.text())
+        self.assertEqual(self.store.runs_of(("scrum_master",))[0]["status"], "ok")
+
+    def test_free_text_is_a_read_only_question_with_history(self) -> None:
+        built: list[object] = []
+
+        class Chat:
+            def __init__(self) -> None:
+                self.asked: list[str] = []
+
+            def ask(self, question: str) -> ask.Answer:
+                self.asked.append(question)
+                return ask.Answer(f"Antwort {len(self.asked)}", ask.CODE, ask.Selection())
+
+        def conversation(meeting: session.Session) -> Chat:
+            built.append(Chat())
+            return built[-1]
+
+        self.run_session("Was ist QG-3?", "und warum?", "/ende", conversation=conversation)
+        self.assertEqual(len(built), 1)
+        self.assertEqual(built[0].asked, ["Was ist QG-3?", "und warum?"])
+        self.assertEqual(self.text().count(session.QUESTION_HINT), 2)
+        self.assertIn("Antwort 2", self.text())
+
+    def test_terminal_output_has_no_control_characters(self) -> None:
+        said: list[str] = []
+        session.TerminalChannel(Script(), said.append).say("Hallo\x1b[2J Welt\nzweite Zeile\x07")
+        self.assertEqual(said, ["Hallo Welt\nzweite Zeile"])
+
+
+if __name__ == "__main__":
+    unittest.main()
