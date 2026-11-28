@@ -1040,7 +1040,10 @@ class TestStatus(unittest.TestCase):
         if not self.loaded:
             return subprocess.CompletedProcess(args, 113, "", "Could not find service")
         state = "running" if self.running else "not running"
-        output = f"gui/501/local-agents.watch = {{\n\tstate = {state}\n\tpid = 4711\n\tlast exit code = 0\n}}"
+        output = (
+            f"gui/501/local-agents.watch = {{\n\tstate = {state}\n\tpid = 4711\n\tlast exit code = 0\n"
+            "\tendpoints = {\n\t\tstate = active\n\t}\n}"
+        )
         return subprocess.CompletedProcess(args, 0, output, "")
 
     def record(self, *entries) -> None:

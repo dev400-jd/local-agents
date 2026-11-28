@@ -873,7 +873,10 @@ def launchd_state(
     result = launchctl("print", f"{target}/{LABEL}")
     if result.returncode != 0:
         return Launchd(installed, False, differs=differs)
-    fields = dict(line.strip().partition(" = ")[::2] for line in result.stdout.splitlines() if " = " in line)
+    fields: dict[str, str] = {}
+    for line in result.stdout.splitlines():
+        name, _, value = line.strip().partition(" = ")
+        fields.setdefault(name, value)  # die erste Angabe gilt, spaetere stehen in Unterbloecken
     return Launchd(installed, True, fields.get("state") == "running", fields.get("pid", ""), differs)
 
 
