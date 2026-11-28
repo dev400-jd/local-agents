@@ -14,6 +14,7 @@ Umgebungsvariable ASANA_ACCESS_TOKEN oder aus dem macOS-Schluesselbund.
 """
 
 import html
+import http.client
 import json
 import os
 import re
@@ -39,7 +40,15 @@ Transport = Callable[[str, dict[str, str]], dict]
 
 
 class AsanaAccessError(RuntimeError):
-    """Asana ist nicht erreichbar oder der Zugriff ist nicht eingerichtet."""
+    """Asana ist nicht erreichbar oder der Zugriff ist nicht eingerichtet.
+
+    ``transient``: voruebergehend (Netz, Zeitueberschreitung, Stoerung bei
+    Asana); ein spaeterer Versuch kann gelingen. Ein abgelehntes Token nicht.
+    """
+
+    def __init__(self, message: str = "", transient: bool = False) -> None:
+        super().__init__(message)
+        self.transient = transient
 
 
 @dataclass(frozen=True)
@@ -79,24 +88,40 @@ def asana_token() -> str:
     )
 
 
-def http_transport(token: str) -> Transport:
-    """Transport, der die Asana-API mit dem Token abfragt."""
+def http_transport(
+    token: str,
+    urlopen: Callable[..., object] = urllib.request.urlopen,
+    sleep: Callable[[float], None] = time.sleep,
+) -> Transport:
+    """Transport, der die Asana-API mit dem Token abfragt.
+
+    Jeder Fehler kommt als ``AsanaAccessError`` heraus, auch einer, der erst
+    beim Lesen der Antwort auftritt: Verbindung abgebrochen, Zeit abgelaufen,
+    TLS-Fehler, unvollstaendige oder kaputte Antwort. Die Wache laeuft so
+    weiter und versucht es spaeter wieder.
+    """
 
     def get(path: str, params: dict[str, str]) -> dict:
         url = f"{API_URL}{path}?{urllib.parse.urlencode(params)}"
         request = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
         for attempt in range(3):
+            # Reihenfolge zaehlt: HTTPError ist ein URLError, URLError ein OSError.
             try:
-                with urllib.request.urlopen(request, timeout=30) as response:
+                with urlopen(request, timeout=30) as response:
                     return json.load(response)
             except urllib.error.HTTPError as exc:
                 if exc.code == 429 and attempt < 2:
-                    time.sleep(min(int(exc.headers.get("Retry-After", "5")), 60))
+                    sleep(min(int(exc.headers.get("Retry-After", "5")), 60))
                     continue
-                raise AsanaAccessError(_explain(exc.code, path)) from exc
+                raise AsanaAccessError(_explain(exc.code, path), transient=exc.code == 429 or exc.code >= 500) from exc
             except urllib.error.URLError as exc:
-                raise AsanaAccessError(f"Asana nicht erreichbar: {exc.reason}") from exc
-        raise AsanaAccessError("Asana drosselt die Anfragen; spaeter erneut versuchen.")
+                raise AsanaAccessError(f"Asana nicht erreichbar: {exc.reason}", transient=True) from exc
+            except (OSError, http.client.HTTPException) as exc:
+                reason = str(exc) or type(exc).__name__
+                raise AsanaAccessError(f"Asana nicht erreichbar: {reason}", transient=True) from exc
+            except ValueError as exc:
+                raise AsanaAccessError(f"Asana lieferte keine lesbare Antwort (bei {path}).", transient=True) from exc
+        raise AsanaAccessError("Asana drosselt die Anfragen; spaeter erneut versuchen.", transient=True)
 
     return get
 
@@ -108,7 +133,8 @@ def _explain(status: int, path: str) -> str:
         403: "Das Token darf darauf nicht zugreifen.",
         429: "Asana drosselt die Anfragen; spaeter erneut versuchen.",
     }
-    return f"{reasons.get(status, 'Asana meldet einen Fehler.')} (HTTP {status} bei {path})"
+    fallback = "Asana ist gerade gestört." if status >= 500 else "Asana meldet einen Fehler."
+    return f"{reasons.get(status, fallback)} (HTTP {status} bei {path})"
 
 
 def fetch_mentions(since: datetime, transport: Transport) -> list[Mention]:

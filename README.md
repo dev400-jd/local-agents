@@ -599,6 +599,17 @@ Was dabei zu beachten ist:
 - **Asana-Token im Hintergrund:** Der Dienst liest das Token aus dem
   Schlüsselbund. Ob macOS dabei einmal nachfragt, ist nicht erprobt; scheitert
   es, steht `Asana nicht abgeglichen: …` im Protokoll.
+- **Netzfehler beenden die Wache nicht:** Bricht die Verbindung zu Asana ab
+  (auch mitten in der Antwort), läuft die Zeit ab, scheitert TLS, kommt eine
+  kaputte Antwort oder meldet Asana eine Störung (HTTP 5xx, Drosselung 429),
+  steht eine Zeile `Asana nicht abgeglichen: …` im Protokoll, dieselbe
+  Störung nur einmal. Der nächste Versuch kommt nach 5, dann 10, dann 20
+  Minuten, nie später als nach `sync_minutes`; nach einem Erfolg gilt wieder
+  `sync_minutes`. Ein abgelehntes Token (HTTP 401, 403) wartet gleich den
+  vollen Abstand, denn hier musst du handeln. Bis zu dieser Änderung hat ein
+  abgebrochener Abruf die ganze Wache beendet, auch den Kalenderteil.
+- **Unerwartete Fehler** in einem Abgleich landen mit Traceback im Protokoll,
+  dieselbe Meldung danach nur noch als eine Zeile. Die Wache läuft weiter.
 - **Ohne Kalenderwache kein Asana-Abgleich:** Ist der Kalenderabgleich
   abgeschaltet oder fehlt die Kalenderfreigabe, beendet sich die Wache, und
   der Spiegel wird nur von Hand aktualisiert.

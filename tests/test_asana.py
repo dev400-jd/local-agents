@@ -1,12 +1,18 @@
 """Tests fuer Asana-Quelle und Asana-Agent, ohne Netz und ohne Ollama."""
 
+import email.message
+import http.client
+import io
+import ssl
 import unittest
+import urllib.error
 from datetime import datetime, timedelta, timezone
 
 from pydantic_ai import models
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
+from local_agents import asana_source
 from local_agents.agent import answer_with_notes
 from local_agents.asana_agent import MAX_DAYS, AsanaDeps, asana_agent
 from local_agents.asana_source import Mention, fetch_mentions, mentions_user, plain_text
@@ -79,6 +85,85 @@ class TestRichText(unittest.TestCase):
     def test_plain_text_strips_tags_and_shortens(self) -> None:
         self.assertEqual(plain_text("<body>Hallo <b>du</b> &amp;\n ich</body>"), "Hallo du & ich")
         self.assertEqual(len(plain_text("x" * 500)), 240)
+
+
+class FakeResponse(io.BytesIO):
+    """Antwort von urlopen; ``fail`` wirft beim Lesen, wie ein abgebrochener TLS-Strom."""
+
+    def __init__(self, body: bytes = b'{"data": []}', fail: BaseException | None = None) -> None:
+        super().__init__(body)
+        self.fail = fail
+
+    def read(self, *args) -> bytes:
+        if self.fail is not None:
+            raise self.fail
+        return super().read(*args)
+
+
+class TestHttpTransport(unittest.TestCase):
+    """Jeder Fehler beim Abfragen wird zu AsanaAccessError, vorübergehende mit transient=True."""
+
+    def get(self, outcome, sleeps: list[float] | None = None) -> dict:
+        def urlopen(request, timeout: float):
+            self.assertEqual(request.headers["Authorization"], "Bearer geheim")
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return outcome
+
+        waits = [] if sleeps is None else sleeps
+        transport = asana_source.http_transport("geheim", urlopen=urlopen, sleep=waits.append)
+        return transport("/tasks", {"limit": "1"})
+
+    def failure(self, outcome) -> asana_source.AsanaAccessError:
+        with self.assertRaises(asana_source.AsanaAccessError) as caught:
+            self.get(outcome)
+        return caught.exception
+
+    def http_error(self, code: int) -> urllib.error.HTTPError:
+        return urllib.error.HTTPError("https://app.asana.com", code, "x", email.message.Message(), None)
+
+    def test_answer_is_parsed(self) -> None:
+        self.assertEqual(self.get(FakeResponse(b'{"data": [1]}')), {"data": [1]})
+
+    def test_errors_while_reading_are_transient(self) -> None:
+        for error in (
+            ConnectionResetError(54, "Connection reset by peer"),
+            http.client.RemoteDisconnected("Remote end closed connection without response"),
+            TimeoutError("The read operation timed out"),
+            ssl.SSLError("record layer failure"),
+            http.client.IncompleteRead(b"{"),
+        ):
+            with self.subTest(error=type(error).__name__):
+                exc = self.failure(FakeResponse(fail=error))
+                self.assertTrue(exc.transient)
+                self.assertTrue(str(exc).startswith("Asana nicht erreichbar: "))
+
+    def test_broken_json_is_transient(self) -> None:
+        exc = self.failure(FakeResponse(b'{"data": ['))
+        self.assertTrue(exc.transient)
+        self.assertIn("keine lesbare Antwort", str(exc))
+
+    def test_no_network_is_transient(self) -> None:
+        exc = self.failure(urllib.error.URLError("nodename nor servname provided"))
+        self.assertTrue(exc.transient)
+        self.assertEqual(str(exc), "Asana nicht erreichbar: nodename nor servname provided")
+
+    def test_rejected_token_is_not_transient(self) -> None:
+        for code in (401, 403):
+            with self.subTest(code=code):
+                self.assertFalse(self.failure(self.http_error(code)).transient)
+
+    def test_server_trouble_is_transient(self) -> None:
+        exc = self.failure(self.http_error(503))
+        self.assertTrue(exc.transient)
+        self.assertEqual(str(exc), "Asana ist gerade gestört. (HTTP 503 bei /tasks)")
+
+    def test_throttling_waits_twice_then_gives_up_transiently(self) -> None:
+        sleeps: list[float] = []
+        with self.assertRaises(asana_source.AsanaAccessError) as caught:
+            self.get(self.http_error(429), sleeps)
+        self.assertEqual(sleeps, [5, 5])
+        self.assertTrue(caught.exception.transient)
 
 
 class TestFetchMentions(unittest.TestCase):

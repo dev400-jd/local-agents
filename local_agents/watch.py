@@ -15,7 +15,10 @@ nicht.
 Nebenbei haelt die Wache den Asana-Spiegel aktuell (asana_mirror.py): alle 30
 Minuten, wenn es den Spiegel schon gibt. Einstellen oder abschalten mit
 ``sync_minutes`` unter ``[asana]`` im Profil (0 = aus). Das steht nur im
-Protokoll, eine Mitteilung gibt es dafuer nicht.
+Protokoll, eine Mitteilung gibt es dafuer nicht. Ein Netzfehler beendet die
+Wache nicht: eine Zeile im Protokoll, neuer Versuch nach 5, 10, 20 Minuten.
+Auch jede andere unerwartete Ausnahme in einem Abgleich landet mit Traceback
+im Protokoll, und die Wache laeuft weiter.
 
 Hat sich im Kalender etwas geaendert, erscheint eine macOS-Mitteilung; mit ``speak = true``
 unter ``[watch]`` im Profil wird sie auch vorgelesen. Alles bleibt auf dem Rechner.
@@ -24,12 +27,14 @@ Der Hintergrunddienst ist ein LaunchAgent des angemeldeten Nutzers: Er startet
 mit der Anmeldung und wird neu gestartet, falls er abstuerzt.
 """
 
+import http.client
 import os
 import plistlib
 import sqlite3
 import subprocess
 import sys
 import time
+import traceback
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
@@ -48,6 +53,9 @@ LOG_PATH = Path.home() / "Library" / "Logs" / "local-agents" / "watch.log"
 QUIET_SECONDS = 5.0
 # Abgleich ohne Meldung, als Netz fuer verlorene Meldungen.
 FALLBACK_SECONDS = 30 * 60.0
+# Erste Wartezeit nach einem voruebergehenden Asana-Fehler; sie verdoppelt sich
+# bis ``sync_minutes``.
+ASANA_RETRY_MINUTES = 5
 # Durchgereichte Umgebungsvariablen (abweichende Pfade fuer Profil, Datenbank, Stimmen).
 ENVIRONMENT = ("LOCAL_AGENTS_PROFILE", "LOCAL_AGENTS_DB", "LOCAL_AGENTS_VOICES", "LOCAL_AGENTS_ASANA_DB")
 
@@ -88,11 +96,24 @@ class Watcher:
         return True
 
 
+def retry_minutes(failures: int, minutes: int) -> int:
+    """Wartezeit bis zum naechsten Asana-Abgleich nach ``failures`` voruebergehenden Fehlschlaegen in Folge.
+
+    5, 10, 20 Minuten und so weiter, hoechstens ``minutes`` (``sync_minutes``).
+    Ohne Fehlschlag gilt ``minutes``.
+    """
+    if failures <= 0:
+        return minutes
+    return min(ASANA_RETRY_MINUTES * 2 ** (failures - 1), minutes)
+
+
 class AsanaSync:
     """Gleicht den Asana-Spiegel in festen Abstaenden ab (``sync_minutes`` unter ``[asana]``).
 
     Nur wenn es den Spiegel schon gibt: Wer ihn nie angelegt hat, bekommt auch
-    im Hintergrund keinen. Geschrieben wird nach Asana nichts.
+    im Hintergrund keinen. Geschrieben wird nach Asana nichts. Ein Netzfehler
+    beendet den Abgleich mit einer Zeile im Protokoll; der naechste Versuch
+    kommt dann frueher (``retry_minutes``).
     """
 
     def __init__(
@@ -110,33 +131,75 @@ class AsanaSync:
         self.connect, self.clock, self.now, self.exists, self.open_mirror = connect, clock, now, exists, open_mirror
         self.synced_at: float | None = None
         self.last_error = ""
+        self.failures = 0  # voruebergehende Fehlschlaege in Folge
 
     def tick(self) -> bool:
         """Gleicht ab, wenn es an der Zeit ist; True, wenn ein Abgleich versucht wurde."""
         minutes = self.profile.asana_sync_minutes
         moment = self.clock()
-        if minutes <= 0 or (self.synced_at is not None and moment - self.synced_at < minutes * 60):
+        wait = retry_minutes(self.failures, minutes) * 60
+        if minutes <= 0 or (self.synced_at is not None and moment - self.synced_at < wait):
             return False
         self.synced_at = moment
         if not self.exists():
             return False
-        stamp = f"{datetime.now():%d.%m. %H:%M}"
+        stamp = f"{self.now():%d.%m. %H:%M}"
         try:
             mirror = self.open_mirror()
             try:
                 result = asana_mirror.sync(mirror, self.connect(), self.now())
             finally:
                 mirror.close()
-        except (AsanaAccessError, sqlite3.Error) as exc:
-            # Dieselbe Stoerung (kein Netz, Token abgelaufen) nicht alle paar Minuten wiederholen.
-            if str(exc) != self.last_error:
-                self.log(f"{stamp} Asana nicht abgeglichen: {exc}")
-            self.last_error = str(exc)
+        except AsanaAccessError as exc:
+            self._failed(stamp, str(exc), exc.transient)
             return True
-        self.last_error = ""
+        except (OSError, http.client.HTTPException) as exc:
+            # Der Transport wandelt Netzfehler schon um; das hier ist das Netz darunter.
+            self._failed(stamp, f"Asana nicht erreichbar: {str(exc) or type(exc).__name__}", transient=True)
+            return True
+        except sqlite3.Error as exc:
+            self._failed(stamp, str(exc), transient=False)
+            return True
+        self.last_error, self.failures = "", 0
         if result.new or result.changed or result.removed:
             self.log(f"{stamp} Asana: {asana_mirror.result_line(result)}")
         return True
+
+    def _failed(self, stamp: str, text: str, transient: bool) -> None:
+        # Dieselbe Stoerung (kein Netz, Token abgelaufen) nicht bei jedem Versuch wiederholen.
+        if text != self.last_error:
+            self.log(f"{stamp} Asana nicht abgeglichen: {text}")
+        self.last_error = text
+        self.failures = self.failures + 1 if transient else 0
+
+
+class Guard:
+    """Grenze um einen Job der Wache: Eine unerwartete Ausnahme beendet den Dienst nicht.
+
+    Den Traceback gibt es je Meldung einmal, danach nur noch eine Zeile. Nur
+    Strg+C (``KeyboardInterrupt``) und ``SystemExit`` gehen durch.
+    """
+
+    MAX_REMEMBERED = 100
+
+    def __init__(self, log: Callable[[str], None], now: Callable[[], datetime] = datetime.now) -> None:
+        self.log = log
+        self.now = now
+        self.seen: set[str] = set()
+
+    def __call__(self, name: str, job: Callable[[], object]) -> None:
+        try:
+            job()
+        except Exception as exc:
+            message = f"{type(exc).__name__}: {exc}"
+            stamp = f"{self.now():%d.%m. %H:%M}"
+            if message in self.seen:
+                self.log(f"{stamp} {name} fehlgeschlagen: {message}")
+                return
+            if len(self.seen) >= self.MAX_REMEMBERED:
+                self.seen.clear()
+            self.seen.add(message)
+            self.log(f"{stamp} {name} fehlgeschlagen, die Wache läuft weiter:\n{traceback.format_exc().rstrip()}")
 
 
 def notify(text: str, title: str = "Kalender abgeglichen") -> None:
@@ -256,11 +319,12 @@ def serve(profile: Profile) -> int:
         notify(str(exc), "Kalenderwache")
         return 0
     print(f"{datetime.now():%d.%m. %H:%M} Kalenderwache läuft.", flush=True)
+    guard = Guard(log)
     try:
         while True:
             pump(1.0)
-            watcher.tick()
-            asana.tick()
+            guard("Kalenderabgleich", watcher.tick)
+            guard("Asana-Abgleich", asana.tick)
     except KeyboardInterrupt:
         return 0
     finally:

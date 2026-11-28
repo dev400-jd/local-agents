@@ -176,6 +176,8 @@ class TestAsanaSync(unittest.TestCase):
 
     def transport(self, path: str, params: dict) -> dict:
         self.calls += 1
+        if isinstance(self.fail, BaseException):
+            raise self.fail
         if self.fail:
             raise AsanaAccessError(self.fail)
         if path == "/users/me":
@@ -217,6 +219,65 @@ class TestAsanaSync(unittest.TestCase):
         self.fail = ""
         self.assertTrue(self.at(3600))
         self.assertEqual(len(self.logged), 2)
+
+    def test_network_errors_are_retried_sooner_up_to_the_interval(self) -> None:
+        self.fail = AsanaAccessError("Asana nicht erreichbar: [Errno 54] Connection reset by peer", transient=True)
+        attempts = [moment for moment in range(0, 6000, 60) if self.at(moment)]
+        # 5, 10, 20 Minuten, dann nicht laenger als sync_minutes (30)
+        self.assertEqual(attempts, [0, 300, 900, 2100, 3900, 5700])
+        self.assertEqual(len(self.logged), 1)
+        self.fail = ""
+        self.assertTrue(self.at(7500))
+        self.assertFalse(self.at(7500 + 1799))  # nach Erfolg wieder der normale Abstand
+        self.assertTrue(self.at(7500 + 1800))
+
+    def test_rejected_token_waits_the_full_interval(self) -> None:
+        self.fail = AsanaAccessError("Asana lehnt das Token ab (abgelaufen oder falsch). (HTTP 401 bei /users/me)")
+        self.assertTrue(self.at(0))
+        self.assertFalse(self.at(300))
+        self.assertTrue(self.at(1800))
+
+    def test_raw_connection_reset_does_not_end_the_tick(self) -> None:
+        self.fail = ConnectionResetError(54, "Connection reset by peer")
+        self.assertTrue(self.at(0))
+        self.assertTrue(self.logged[0].endswith("Asana nicht abgeglichen: Asana nicht erreichbar: [Errno 54] Connection reset by peer"))
+        self.assertTrue(self.at(300))
+        self.assertEqual(len(self.logged), 1)
+
+
+class TestRetryMinutes(unittest.TestCase):
+    def test_doubles_and_stops_at_the_interval(self) -> None:
+        self.assertEqual([watch.retry_minutes(n, 30) for n in range(6)], [30, 5, 10, 20, 30, 30])
+        self.assertEqual(watch.retry_minutes(1, 3), 3)
+
+
+class TestGuard(unittest.TestCase):
+    def setUp(self) -> None:
+        self.logged: list[str] = []
+        self.guard = watch.Guard(self.logged.append, now=lambda: NOW)
+
+    def test_unexpected_error_is_logged_with_traceback_once(self) -> None:
+        def broken() -> None:
+            raise RuntimeError("kaputt")
+
+        self.guard("Kalenderabgleich", broken)
+        self.guard("Kalenderabgleich", broken)
+        self.assertEqual(len(self.logged), 2)
+        self.assertTrue(self.logged[0].startswith("16.11. 08:00 Kalenderabgleich fehlgeschlagen, die Wache läuft weiter:\n"))
+        self.assertIn("Traceback (most recent call last)", self.logged[0])
+        self.assertIn("RuntimeError: kaputt", self.logged[0])
+        self.assertEqual(self.logged[1], "16.11. 08:00 Kalenderabgleich fehlgeschlagen: RuntimeError: kaputt")
+
+    def test_job_runs_normally_and_ctrl_c_still_stops(self) -> None:
+        ran: list[int] = []
+        self.guard("Asana-Abgleich", lambda: ran.append(1))
+        self.assertEqual((ran, self.logged), ([1], []))
+
+        def interrupted() -> None:
+            raise KeyboardInterrupt
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.guard("Asana-Abgleich", interrupted)
 
 
 class TestLaunchAgent(unittest.TestCase):
