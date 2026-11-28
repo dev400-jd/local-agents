@@ -479,14 +479,28 @@ def _plan(deps: PlannerDeps, start: date, end: date) -> str:
 def run(question: str, deps: PlannerDeps, model) -> str:
     """Laesst das Modell den Zeitraum waehlen und das Ergebnis kommentieren.
 
-    Geplant und protokolliert wird je Zeitraum in ``plan_range``.
+    Geplant und protokolliert wird je Zeitraum in ``plan_range``. Scheitert der
+    Aufruf, bevor ein Planungslauf im Protokoll steht (etwa weil das Modell
+    nicht erreichbar ist), steht dort ein Lauf ``planner`` mit ``fehler``, ohne
+    Zeitraum.
     """
-    output = answer_with_notes(planner_agent, question, deps, model)
+    before = _last_planner_run(deps.store)
+    try:
+        output = answer_with_notes(planner_agent, question, deps, model)
+    except BaseException:
+        if _last_planner_run(deps.store) == before:
+            deps.store.finish_run(deps.store.start_run(AGENT_NAME), "fehler")
+        raise
     if not deps.plans:
         # Das Modell hat das Werkzeug nicht aufgerufen: trotzdem planen.
         _plan(deps, *default_range(deps.today, deps.store))
         output += format_notes(deps.notes)
     return output
+
+
+def _last_planner_run(store: Store) -> int | None:
+    rows = store.runs_of((AGENT_NAME,), 1)
+    return rows[0]["id"] if rows else None
 
 
 def default_range(today: date, store: Store) -> tuple[date, date]:

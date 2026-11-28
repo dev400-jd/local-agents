@@ -308,7 +308,33 @@ class TestPlannerAgent(unittest.TestCase):
         self.deps.fetch = broken
         with self.assertRaises(RuntimeError):
             run("Frage", self.deps, scripted_model())
-        self.assertEqual(self.store.runs()[0]["status"], "fehler")
+        # Genau ein Eintrag, den plan_range mit dem Zeitraum geschrieben hat.
+        self.assertEqual(
+            [(logged["agent"], logged["status"], logged["summary"]) for logged in self.store.runs()],
+            [("planner", "fehler", "2026-11-16 bis 2026-11-22")],
+        )
+
+    def test_logs_failed_model_before_planning(self) -> None:
+        def unreachable(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            raise ConnectionError("Ollama nicht erreichbar")
+
+        with self.assertRaises(ConnectionError):
+            run("Frage", self.deps, FunctionModel(unreachable))
+        self.assertEqual(
+            [(logged["agent"], logged["status"], logged["summary"]) for logged in self.store.runs()],
+            [("planner", "fehler", "")],
+        )
+        self.assertEqual(self.store.tasks(), [])
+
+    def test_failed_model_after_planning_keeps_the_planning_run(self) -> None:
+        def broken_after_tool(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            if any(part.part_kind == "tool-return" for part in messages[-1].parts):
+                raise ConnectionError("Ollama weg")
+            return ModelResponse(parts=[ToolCallPart("plan_week", {"start": "2026-11-16", "end": "2026-11-22"})])
+
+        with self.assertRaises(ConnectionError):
+            run("Frage", self.deps, FunctionModel(broken_after_tool))
+        self.assertEqual([(logged["agent"], logged["status"]) for logged in self.store.runs()], [("planner", "ok")])
 
 
 class TestPlanRange(unittest.TestCase):
