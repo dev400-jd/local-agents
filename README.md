@@ -875,9 +875,9 @@ verdeckt, dass der Dienst seit Tagen scheitert.
 | Quelle | Wer trägt ein |
 |---|---|
 | `kalender` | die Wache bei jedem Abgleich als `dienst`; jeder Kalenderabgleich vor dem Lesen (`sync.refresh`: Status-Agent, Orchestrierung, `tasks`, Planungs-Agent beim Absegnen) als `terminal` |
-| `plan` | die Vorplanung im Dienst als `dienst` |
 | `asana` | die Wache bei jedem Abgleich des Spiegels als `dienst`; `python -m local_agents.asana_mirror` als `terminal` |
 | `index` | jeder Abgleich des Suchindex (`search`, Gesprächs-Agent, Asana steuern) als `terminal`, nur zur Information: Den Index pflegt der Dienst noch nicht |
+| `plan` | die Vorplanung im Dienst als `dienst` |
 | `dienst` | Herzschlag der Wache, jede Minute, mit PID (und „im Vordergrund", wenn sie nicht unter launchd läuft) |
 
 Eingetragen wird jeder Versuch: ein Erfolg mit Zeitpunkt und einer
