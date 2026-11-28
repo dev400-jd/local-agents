@@ -2636,10 +2636,18 @@ Felder der Datei:
 | `[[contexts]]` `onsite_days` | nur Kunden: Tage beim Kunden, z. B. `["Mi"]` oder `["Mittwoch", "Fr"]` |
 | `[planning]` `lead_days` | Planungs-Agent: Aufgaben sind so viele Tage vor dem Termin fertig (Standard 1) |
 | `[planning]` `move_lead_days` | Planungs-Agent: Vorlauf der Aufgaben „Nachricht an …, Termin verschieben" (Standard 3) |
+| `[planning]` `sync` | Kalenderabgleich vor jedem Lesen der Aufgaben (Standard `true`; `false`: nur beim Planen), siehe [Kalenderabgleich](#kalenderabgleich) |
+| `[planning]` `auto`, `auto_at` | Vorplanung der nächsten Woche im Hintergrunddienst, ohne Modell (Standard `true`, `"fr 13:00"`; Wochentag Dienstag bis Sonntag), siehe [Vorplanung der Woche](#vorplanung-der-woche) |
+| `[watch]` `notify`, `speak` | Hintergrunddienst: Mitteilung nur mit Zahlen, zusätzlich vorlesen, siehe [Hintergrunddienst](#hintergrunddienst-kalenderwache) |
+| `[asana]` `sync_minutes` | Abstand der Abgleiche des Asana-Spiegels im Hintergrunddienst (Standard 30, `0` = nur von Hand), siehe [Asana-Spiegel](#asana-spiegel) |
+| `[asana]` `write_projects` | Projekte, in die [Asana steuern](#asana-steuern) schreiben darf; ohne Eintrag schreibt es nichts |
+| `[documents]` `folders`, `exclude` | Dokumentordner für die Suche, siehe [Dokumentordner](#dokumentordner-sharepoint-und-onedrive) |
+| `[search]` `embeddings` | Embedding-Modell für die Suche nach Bedeutung, siehe [Suche](#suche) |
+| `[messages]` `form` | Anrede in den Entwürfen des [Nachrichten-Agenten](#nachrichten-agent), `du` oder `Sie` |
 | `[voice]` `enabled`, `model`, `speed`, `speaker`, `voice` | Sprachausgabe, siehe [Stimme anpassen](#stimme-anpassen) |
 | `[listen]` `enabled`, `model`, `language` | Spracheingabe, siehe [Gesprochene Antwort](#gesprochene-antwort) |
 | `[telegram]` `enabled`, `chat_id`, `ask_at` | Telegram-Kanal des Scrum Masters, siehe [Telegram (freiwillig)](#telegram-freiwillig); ohne Eintrag aus |
-| `[models]` `<agent>` | Ollama-Modell für einen Agenten, siehe [Modell je Agent](#modell-je-agent) |
+| `[models]` `<agent>` | Modell je Agent: Ollama-Name (mit Vorsilbe `ollama:NAME`, wenn er wie ein Anbieter aussieht) oder ein Modell außerhalb des Rechners (`openai:…`, `claude-abo:…`, `chatgpt-abo:…`, Name mit `-cloud`), Letzteres erst nach Freigabe; siehe [Modell je Agent](#modell-je-agent) und [Cloud-Modelle und Abos](#cloud-modelle-und-abos-freiwillig) |
 | `[planning]` `skip` | Planungs-Agent: Stichwörter im Titel, für die keine Aufgabe entsteht |
 
 Eine fehlerhafte Datei (unbekanntes Bundesland, falsches `kind`, doppelte `id`)
