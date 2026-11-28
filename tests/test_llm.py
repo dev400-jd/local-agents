@@ -224,6 +224,13 @@ class TestConsent(LlmCase):
     def test_broken_file_is_no_consent(self) -> None:
         self.consent_file.write_text("{kaputt", encoding="utf-8")
         self.assertIn("nicht lesbar", self.refused(self.CLOUD, "status"))
+        data = consent("ollama-cloud", [])
+        data["konten"]["ollama-cloud"]["agenten"] = "status, fragen"  # Text statt Liste
+        self.consent_file.write_text(json.dumps(data), encoding="utf-8")
+        self.assertIn("nicht freigegeben", self.refused(self.CLOUD, "status"))
+        data["konten"] = ["ollama-cloud"]
+        self.consent_file.write_text(json.dumps(data), encoding="utf-8")
+        self.assertIn("nicht freigegeben", self.refused(self.CLOUD, "status"))
 
     def test_unattended_needs_consent_for_the_background(self) -> None:
         self.grant("ollama-cloud", ["status"])

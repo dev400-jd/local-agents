@@ -459,8 +459,10 @@ def consent_problem(consent: dict, account: str, agent: str, unattended: bool = 
         return f"die Freigabe-Datei ist nicht lesbar ({consent['kaputt']})."
     if consent.get("fassung") != NOTICE_VERSION or consent.get("fingerabdruck") != fingerprint():
         return "die Hinweise haben sich seit der Freigabe geändert; sie ist neu fällig."
-    entry = consent.get("konten", {}).get(account)
-    if not isinstance(entry, dict) or agent not in entry.get("agenten", []):
+    accounts = consent.get("konten")
+    entry = accounts.get(account) if isinstance(accounts, dict) else None
+    agents = entry.get("agenten") if isinstance(entry, dict) else None
+    if not isinstance(agents, list) or agent not in agents:
         return "das ist nicht freigegeben."
     if unattended and not entry.get("hintergrund", False):
         return "ohne dich am Rechner ist das nicht freigegeben."
@@ -881,7 +883,7 @@ def pick(answer: str, offered: list[str]) -> list[str] | None:
 def grant(consent: dict, account: str, agents: list[str], when: datetime, text_name: str) -> dict:
     """Die Freigabe mit diesem Konto: genau diese Agenten. Andere Konten bleiben, wenn die Fassung stimmt."""
     current = consent.get("fassung") == NOTICE_VERSION and consent.get("fingerabdruck") == fingerprint()
-    accounts = dict(consent.get("konten", {})) if current else {}
+    accounts = dict(consent["konten"]) if current and isinstance(consent.get("konten"), dict) else {}
     accounts[account] = {
         "agenten": sorted(agents),
         "datum": when.isoformat(timespec="seconds"),
@@ -976,7 +978,7 @@ def revoke(account_id: str = "", consent_file: Path | None = None) -> str:
     if not account_id:
         consent_file.unlink()
         return "Freigabe zurückgenommen: Ab jetzt läuft kein Modell außerhalb des Rechners, bis du neu freigibst."
-    if account_id not in consent.get("konten", {}):
+    if not isinstance(consent.get("konten"), dict) or account_id not in consent["konten"]:
         return f"Für {account_id} gibt es keine Freigabe."
     consent["konten"].pop(account_id)
     _write(consent_file, json.dumps(consent, ensure_ascii=False, indent=2) + "\n")
