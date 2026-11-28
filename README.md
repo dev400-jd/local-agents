@@ -148,7 +148,10 @@ Die Tagesansicht (`local_agents/day.py`) stellt der Code zusammen, ohne Modell:
 - **Entwürfe warten auf Freigabe:** Nachrichten, die der Nachrichten-Agent
   geschrieben hat und deren Termin noch bevorsteht.
 - **Asana, dir zugewiesen:** überfällig und heute fällig, aus dem
-  [Asana-Spiegel](#asana-spiegel); ohne Spiegel entfällt der Abschnitt.
+  [Asana-Spiegel](#asana-spiegel); ohne Spiegel entfällt der Abschnitt. Ist
+  der Spiegel noch nie gelungen abgeglichen (etwa nach einem ersten Versuch
+  ohne gültiges Token), steht dort statt einer Entwarnung der Aufruf zum
+  Abgleich.
 - **Für das Daily heute:** offene Bemerkungen des Scrum Masters für heute,
   wenn heute ein Daily im Kalender steht.
 
@@ -1573,7 +1576,10 @@ Asana-Spiegel: 3 Aufgaben (2 offen; 2 dir zugewiesen, 1 gefolgt) aus 1 Projekten
 ```
 
 Das Token ist dasselbe wie beim Asana-Agenten
-([Asana-Token einrichten](#asana-token-einrichten)).
+([Asana-Token einrichten](#asana-token-einrichten)). Die Datei des Spiegels
+entsteht erst beim ersten Abgleich mit Token; `status` und ein Aufruf ohne
+Token legen keine an. Ihr Dasein schaltet den Abschnitt in „Mein Tag“ und den
+Abgleich im Hintergrunddienst ein.
 
 Gespiegelt wird:
 

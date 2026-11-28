@@ -1,5 +1,7 @@
 """Tests fuer den Asana-Spiegel gegen ein nachgebautes Asana, ohne Netz."""
 
+import contextlib
+import io
 import os
 import tempfile
 import unittest
@@ -187,6 +189,28 @@ class TestSync(MirrorCase):
         asana_mirror.refresh_after_action(refused, NOW + timedelta(minutes=5), store)  # wirft nicht
         state = freshness.find(freshness.read_all(store), freshness.ASANA, freshness.TERMINAL)
         self.assertEqual(state.error_kind, freshness.ACCESS)
+
+    def test_without_token_or_for_status_no_mirror_file_appears(self) -> None:
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.dict(os.environ, {
+            "LOCAL_AGENTS_ASANA_DB": str(folder / "asana.db"), "LOCAL_AGENTS_DB": str(folder / "agents.db"),
+        }))
+
+        def no_token() -> str:
+            raise AsanaAccessError("Kein Asana-Token gefunden. (Test)")
+
+        self.enterContext(mock.patch.object(asana_mirror, "asana_token", no_token))
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(asana_mirror.main(["asana_mirror"]), 1)
+            self.assertEqual(asana_mirror.main(["asana_mirror", "status"]), 0)
+        self.assertIn("Kein Asana-Token gefunden.", err.getvalue())
+        self.assertEqual(out.getvalue().strip(), asana_mirror.NEVER_SYNCED)
+        self.assertFalse((folder / "asana.db").exists())  # schaltet weder Mein Tag noch den Dienst ein
+        store = Store(folder / "agents.db")
+        self.addCleanup(store.close)
+        state = freshness.find(freshness.read_all(store), freshness.ASANA, freshness.TERMINAL)
+        self.assertEqual(state.error_kind, freshness.ACCESS)  # der Versuch steht trotzdem in der Frische
 
     def test_age(self) -> None:
         self.assertEqual(asana_mirror.age_text(None, NOW), "noch nie abgeglichen")

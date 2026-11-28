@@ -244,6 +244,14 @@ class TestAsana(DayCase):
         self.assertNotIn("Fremde Aufgabe", text)
         self.assertNotIn("Morgen fällig", text)
 
+    def test_a_mirror_never_synced_gives_no_all_clear(self) -> None:
+        mirror = Mirror(self.folder / "asana.db")  # etwa nach einem ersten Abgleich ohne Token
+        self.addCleanup(mirror.close)
+        text = self.text(self.build(mirror=mirror))
+        self.assertIn("Asana, dir zugewiesen (Spiegel noch nie abgeglichen)", text)
+        self.assertIn(f"  noch nichts gelesen; abgleichen mit: {day.MIRROR_HINT}", text)
+        self.assertNotIn("nichts überfällig", text)
+
     def test_without_mirror_there_is_no_section(self) -> None:
         view = self.build(mirror=None)
         self.assertIsNone(view.asana)

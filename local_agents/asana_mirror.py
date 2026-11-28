@@ -465,20 +465,35 @@ def refresh_after_action(transport: Transport, now: datetime, store: freshness.T
         mirror.close()
 
 
+NEVER_SYNCED = "Asana-Spiegel: noch nie abgeglichen."
+
+
 def main(argv: list[str]) -> int:
+    """Abgleich oder Stand des Spiegels.
+
+    Die Datei entsteht erst, wenn ein Token da ist: Ihr Dasein schaltet den
+    Abschnitt in „Mein Tag“ und den Abgleich im Hintergrunddienst ein.
+    ``status`` liest nur und legt keine an.
+    """
     args = argv[1:]
     if len(args) > 1 or (args and args[0] not in ("voll", "status")):
         print(__doc__, file=sys.stderr)
         return 2
-    mirror = Mirror()
     now = datetime.now().astimezone()
+    if args == ["status"] and not mirror_path().is_file():
+        print(NEVER_SYNCED)
+        return 0
+    mirror: Mirror | None = None
     try:
         if args == ["status"]:
+            mirror = Mirror()
             print(status_line(mirror, now))
             return 0
         try:
             with freshness.recording(Store, freshness.ASANA, freshness.TERMINAL) as attempt:
-                result = sync(mirror, http_transport(asana_token()), now, full=args == ["voll"], out=print)
+                transport = http_transport(asana_token())
+                mirror = Mirror()
+                result = sync(mirror, transport, now, full=args == ["voll"], out=print)
                 attempt.detail = result_line(result)
         except AsanaAccessError as exc:
             print(exc, file=sys.stderr)
@@ -489,7 +504,8 @@ def main(argv: list[str]) -> int:
         print(status_line(mirror, now))
         return 0
     finally:
-        mirror.close()
+        if mirror is not None:
+            mirror.close()
 
 
 if __name__ == "__main__":

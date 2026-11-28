@@ -17,7 +17,8 @@ Die Ansicht zeigt:
 - was jetzt dran ist, in der Reihenfolge des Status-Agenten, ohne dessen Satz,
 - Nachrichtenentwuerfe, die auf Freigabe warten (Termin steht noch bevor),
 - eigene Asana-Aufgaben, die heute faellig oder ueberfaellig sind, als eigener
-  Abschnitt aus dem Spiegel; ohne Spiegel entfaellt er,
+  Abschnitt aus dem Spiegel; ohne Spiegel entfaellt er, ein nie abgeglichener
+  nennt nur den Aufruf zum Abgleich,
 - die offenen Bemerkungen fuer das Daily, wenn heute eines im Kalender steht,
 - Hinweise, wenn die Woche nicht geplant ist oder ein Plan auf Freigabe wartet,
 - eine Zeile zum Stand der Daten und eine zum Modell je Agent.
@@ -53,6 +54,7 @@ MAX_DUE = 5
 MAX_ASANA = 8
 STORED_HINT = "gespeicherter Stand, nur Termine mit Aufgabe"
 UNAPPROVED = " (nicht freigegeben)"
+MIRROR_HINT = "python -m local_agents.asana_mirror"
 # Der Spiegel wird aus seiner Datei geoeffnet, wenn es sie gibt (Standard von ``build``).
 MIRROR_FILE = object()
 
@@ -361,7 +363,10 @@ def lines(view: DayView, commands: bool = True) -> list[str]:
             out += [f"    {task_lines(task, now.date())[0]}" for task in tasks[:MAX_ASANA]]
             if len(tasks) > MAX_ASANA:
                 out.append(f"    … und {len(tasks) - MAX_ASANA} weitere")
-        if not section.overdue and not section.today:
+        if section.synced is None:
+            # Nichts gelesen, etwa nach einem gescheiterten ersten Abgleich: keine Entwarnung.
+            out.append(f"  noch nichts gelesen; abgleichen mit: {MIRROR_HINT}")
+        elif not section.overdue and not section.today:
             out.append("  nichts überfällig, nichts heute fällig")
 
     if view.daily_notes:
