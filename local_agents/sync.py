@@ -20,7 +20,8 @@ Jeder Abgleich ueber ``refresh`` oder von Hand traegt seinen Stand in die
 Tabelle ``freshness`` ein (``freshness.py``), auch ohne Aenderung: als
 ``dienst``, wenn der Hintergrunddienst ihn ausloest, sonst als ``terminal``.
 Ist noch nichts geplant, fragt der Abgleich den Kalender gar nicht; das steht
-dann so da („nicht gelesen“), und der Dienst prueft wenigstens die Freigabe.
+dann so da („nicht gelesen“), und der Dienst prueft wenigstens die Freigabe;
+die Tagesansicht prueft sie, indem sie die Termine von heute liest.
 """
 
 import sys

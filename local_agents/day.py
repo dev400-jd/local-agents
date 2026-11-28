@@ -281,7 +281,13 @@ def build(
 def _build(now, store, profile, calendar, mirror, status_line, models) -> DayView:
     today = now.date()
     synced: list[str] = []
-    sync.refresh(store, profile, now, fetch=calendar, out=synced.append)
+
+    def check() -> None:
+        # Ist noch nichts geplant, liest der Abgleich nicht; die Ansicht braucht heute ohnehin.
+        # So steht eine fehlende Freigabe auch in der Fusszeile, und gelesen wird nur einmal.
+        calendar.day(today)
+
+    sync.refresh(store, profile, now, fetch=calendar, out=synced.append, check=check)
     try:
         agenda, problem = live_agenda(calendar.day(today), profile), ""
     except CalendarAccessError as exc:

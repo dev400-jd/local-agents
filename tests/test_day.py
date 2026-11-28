@@ -137,11 +137,21 @@ class TestAgenda(DayCase):
 
     def test_unreadable_calendar_without_sync_still_says_why(self) -> None:
         def refuse(start: date, end: date) -> list[Event]:
+            self.fetched.append((start, end))
             raise CalendarAccessError("Kein Zugriff auf den Kalender.")
 
+        # Noch nichts geplant: Der Abgleich liest nicht, die Ansicht prueft trotzdem.
         view = day.build(NOW, self.store, PROFILE, fetch=refuse, mirror=None)
         self.assertEqual(view.agenda, ())
-        self.assertIn("  Kein Zugriff auf den Kalender.", day.lines(view))
+        self.assertEqual(len(self.fetched), 1)  # nicht noch einmal gefragt
+        self.assertEqual(self.text(view).count("Kein Zugriff auf den Kalender."), 1)
+        self.assertIn("Kalender nie (zugang)", view.status)  # die Fusszeile sagt es auch
+
+    def test_nothing_planned_reads_today_only_once(self) -> None:
+        view = self.build()
+        self.assertEqual([m.title for m in view.agenda if not m.all_day], ["Daily", "Jour fixe", "Firmenrunde"])
+        self.assertEqual(self.fetched, [(NOW.date(), NOW.date())])
+        self.assertIn("Kalender <1 Min", view.status)
 
     def test_empty_calendar_with_known_meetings_shows_the_stored_state(self) -> None:
         self.plan()

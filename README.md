@@ -1029,7 +1029,7 @@ verdeckt, dass der Dienst seit Tagen scheitert.
 
 | Quelle | Wer trägt ein |
 |---|---|
-| `kalender` | die Wache bei jedem Abgleich als `dienst`; jeder Kalenderabgleich vor dem Lesen (`sync.refresh`: Status-Agent, Orchestrierung, `tasks`, Planungs-Agent beim Absegnen) und `python -m local_agents.sync` als `terminal` |
+| `kalender` | die Wache bei jedem Abgleich als `dienst`; jeder Kalenderabgleich vor dem Lesen (`sync.refresh`: „Mein Tag“, Status-Agent, Orchestrierung, `tasks`, Planungs-Agent beim Absegnen) und `python -m local_agents.sync` als `terminal` |
 | `asana` | die Wache bei jedem Abgleich des Spiegels als `dienst`; `python -m local_agents.asana_mirror` als `terminal` |
 | `index` | jeder Abgleich des Suchindex (`search`, Gesprächs-Agent, Asana steuern) als `terminal`, nur zur Information: Den Index pflegt der Dienst noch nicht |
 | `plan` | die Vorplanung im Dienst als `dienst` |
@@ -1039,7 +1039,10 @@ Eingetragen wird jeder Versuch: ein Erfolg mit Zeitpunkt und einer Kurzangabe
 nur aus Zahlen (`1 Termin verschoben, 1 Aufgabe angepasst.`), ein Fehlschlag
 mit Art und Text. Ist noch nichts geplant, fragt der Abgleich den Kalender
 gar nicht; dann steht `nicht gelesen, noch nichts geplant` da, und der Dienst
-prüft wenigstens die Kalenderfreigabe (ohne sie: `zugang`). Die Arten:
+prüft wenigstens die Kalenderfreigabe (ohne sie: `zugang`). Ebenso „Mein Tag“:
+Die Ansicht liest die Termine von heute ohnehin und tut das dann als Prüfung,
+so steht eine fehlende Freigabe auch ohne laufenden Dienst in der Fußzeile.
+Die Arten:
 `offline` (Netz oder Gegenstelle nicht erreichbar, ein späterer Versuch kann
 gelingen), `zugang` (Freigabe oder Token fehlt, Asana lehnt das Token ab oder
 verweigert den Zugriff, HTTP 401 und 403: du musst handeln), `wartet`
