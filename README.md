@@ -25,6 +25,7 @@ Was die Messung der Agenten ergeben hat, steht in
 | Planungs-Agent | `local_agents/planner_agent.py` | leitet aus Terminen Aufgaben mit Fertig-bis-Datum ab |
 | Agenten-Datenbank | `local_agents/store.py` | SQLite-Datei mit Terminen, Aufgaben und Läufen |
 | SQLite-Verbindung | `local_agents/db.py` | öffnet alle Datenbanken im WAL-Modus, damit Dienst und Terminal gleichzeitig zugreifen |
+| Frische | `local_agents/freshness.py` | wann Kalender, Asana, Index und Vorplanung zuletzt abgeglichen wurden, von wem, mit welchem Ergebnis |
 | Aufgaben-Befehl | `local_agents/tasks.py` | Aufgaben ansehen und abhaken |
 | Kalenderabgleich | `local_agents/sync.py` | bringt die Datenbank vor jedem Lesen auf den Stand des Kalenders |
 | Kalenderwache | `local_agents/watch.py` | Hintergrunddienst: gleicht ab, sobald sich der Kalender ändert |
@@ -630,6 +631,12 @@ nicht geladen), bleibt die Datenbank unverändert und eine Zeile weist darauf
 hin. Von Hand: `.venv/bin/python -m local_agents.sync`. Abschalten: `sync =
 false` unter `[planning]` im Profil; dann gleicht nur der Planungs-Agent ab.
 
+Jeder Abgleich vor dem Lesen trägt seinen Stand in die Tabelle `freshness`
+ein, auch wenn sich nichts geändert hat: ok, `zugang` (keine
+Kalenderfreigabe), `fehler` (leerer Kalender) oder `aus` (`sync = false`).
+Schreiber ist `terminal`, beim Hintergrunddienst `dienst`
+([Frische je Quelle](#frische-je-quelle)).
+
 ### Kalenderwache: Abgleich im Hintergrund
 
 Die Kalenderwache (`watch.py`) gleicht ab, sobald sich der Kalender ändert,
@@ -793,6 +800,41 @@ Was dabei zu beachten ist:
 - **Nach einem Umzug des Repos** oder einer neuen `.venv` einmal neu
   `einrichten`, weil der Dienst den Pfad zu Python enthält.
 
+#### Frische je Quelle
+
+Wie aktuell Kalender, Asana-Spiegel und Suchindex sind, steht in der Tabelle
+`freshness` der [Datenbank](#die-datenbank), eine Zeile je Quelle und
+Schreiber. Schreiber ist `dienst` (der Hintergrunddienst) oder `terminal`
+(ein Aufruf von Hand). Getrennt, damit ein Abgleich im Terminal nicht
+verdeckt, dass der Dienst seit Tagen scheitert.
+
+| Quelle | Wer trägt ein |
+|---|---|
+| `kalender` | jeder Kalenderabgleich (`sync.refresh`): Status-Agent, Orchestrierung, `tasks`, Planungs-Agent beim Absegnen als `terminal` |
+| `asana` | `python -m local_agents.asana_mirror` als `terminal` |
+| `index` | jeder Abgleich des Suchindex (`search`, Gesprächs-Agent, Asana steuern) als `terminal`, nur zur Information |
+
+Eingetragen wird jeder Versuch: ein Erfolg mit Zeitpunkt und einer
+Kurzangabe nur aus Zahlen (`1 Termin verschoben, 1 Aufgabe angepasst.`), ein
+Fehlschlag mit Art und Text. Die Arten: `offline` (Netz oder Gegenstelle
+nicht erreichbar, ein späterer Versuch kann gelingen), `zugang` (Freigabe
+oder Token fehlt, du musst handeln), `wartet` (Datenbank gerade belegt),
+`fehler` (alles andere) und `aus` (abgeschaltet). Ein Fehler beim Eintragen
+hält keinen Abgleich auf.
+
+Für eine Fußzeile fasst `freshness.status_line(store, now)` das in höchstens
+80 Zeichen zusammen, Probleme zuerst:
+
+```text
+Asana 3 Std (offline) · Kalender 2 Min · Index 7 Tage · Plan wartet auf Freigabe
+```
+
+Das Alter ist das des jüngsten guten Stands, gleich wer abgeglichen hat; der
+Zusatz in Klammern kommt vom jüngsten Versuch. `(veraltet)` heißt: älter als
+45 Minuten (Kalender) oder 2 Stunden (Asana). Am Ende steht der Stand des
+Plans („Plan wartet auf Freigabe", „Woche nicht geplant"). Wird die Zeile zu
+lang, fallen zuerst Quellen ohne Problem weg.
+
 ### Die Datenbank
 
 Eine SQLite-Datei unter `~/.local/share/local-agents/agents.db`, außerhalb des
@@ -807,6 +849,8 @@ Repos, weil Termintitel und Kundennamen darin stehen. Anderer Pfad:
 | `briefs` | Einordnung des Termins hinter einer Aufgabe: Terminart, Begründung, Ergebnisse für den Nutzer, Rolle |
 | `story_notes` | Bemerkungen zu User Stories: Story, Feature, Text, Daily-Datum, Status, Kanal, Wortlaut |
 | `preferences` | Vorgaben des Nutzers für einzelne Agenten, aus seinen Korrekturen (bisher: Nachrichten-Agent) |
+| `freshness` | Stand je Quelle (`kalender`, `asana`, `index`, `plan`, Herzschlag `dienst`) und Schreiber (`dienst` oder `terminal`): letzter Versuch, letzter Erfolg, Fehlerart (`offline`, `zugang`, `fehler`, `wartet`, `aus`), Fehlschläge in Folge, Kurzangabe nur mit Zahlen, Dauer. Siehe [Frische je Quelle](#frische-je-quelle) |
+| `triggers` | Auslöser des Hintergrunddienstes, die schon gefeuert haben, je Name und Schlüssel einmal: `woche_planen` je Kalenderwoche (`2026-W49`), `neustart` je Zeitpunkt |
 | `runs` | Protokoll: welcher Agent wann lief, mit Status und Kurzfassung. Einträge: `planner` (Planungslauf, je Zeitraum; die Kurzfassung beginnt mit dem Zeitraum, etwa `2026-11-30 bis 2026-12-06: 5 neu, …`), `rueckmeldung` (Antwort mit Änderungen ausgewertet), `freigabe` (Plan abgesegnet; die Kurzfassung beginnt mit den abgesegneten Zeiträumen), `termin` (Termin eingeordnet), `scrum_master` (Nachfrage-Runde), `abgleich` (Kalenderabgleich, nur wenn sich etwas geändert hat), `nachricht` (Entwurf geschrieben) |
 
 Status einer Aufgabe: `offen`, `in_arbeit`, `erledigt`, `verworfen` (Termin

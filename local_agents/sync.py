@@ -15,6 +15,10 @@ Was er tut, fuer Termine ab heute:
   verworfen, denn Vorbereitung oder Nachricht kaemen zu spaet.
 - neue Termine an schon geplanten Tagen: Sie bekommen Aufgaben wie beim Planen.
   Ungeplante Wochen bleiben dem Planungs-Agenten ueberlassen.
+
+Jeder Abgleich ueber ``refresh`` traegt seinen Stand in die Tabelle
+``freshness`` ein (``freshness.py``), auch ohne Aenderung: als ``dienst``, wenn
+der Hintergrunddienst ihn ausloest, sonst als ``terminal``.
 """
 
 import sys
@@ -22,6 +26,7 @@ from dataclasses import replace
 from collections.abc import Callable
 from datetime import date, datetime, timedelta
 
+from local_agents import freshness
 from local_agents.calendar_events import CalendarAccessError, Event, fetch_events
 from local_agents.holidays import WEEKDAYS
 from local_agents.planner_agent import Plan, plan_events
@@ -32,6 +37,9 @@ AGENT_NAME = "abgleich"
 # So weit hinter dem letzten bekannten Termin sucht der Abgleich nach
 # Terminen, die dorthin verschoben wurden.
 LOOKAHEAD = timedelta(days=28)
+
+
+OFF_TEXT = "Kalenderabgleich im Profil abgeschaltet (sync = false unter [planning])."
 
 
 class SyncSkipped(RuntimeError):
@@ -99,19 +107,29 @@ def refresh(
     now: datetime,
     fetch: Callable[[date, date], list[Event]] = fetch_events,
     out: Callable[[str], None] = print,
+    producer: str = freshness.TERMINAL,
 ) -> Plan | None:
     """Abgleich vor dem Lesen: meldet Aenderungen und scheitert nie.
 
-    Ist der Kalender nicht lesbar, arbeiten die Agenten mit dem gespeicherten Stand.
+    Ist der Kalender nicht lesbar, arbeiten die Agenten mit dem gespeicherten
+    Stand. Das Ergebnis steht immer in der Frische (Quelle ``kalender``,
+    Schreiber ``producer``): ok auch ohne Aenderung, ``zugang`` ohne
+    Kalenderfreigabe, ``fehler`` bei leerem Kalender, ``aus`` mit ``sync = false``.
     """
     if not profile.sync_enabled:
+        freshness.record_error(store, freshness.CALENDAR, producer, OFF_TEXT, freshness.OFF, now)
         return None
-    try:
-        plan = sync(store, profile, now, fetch)
-    except (CalendarAccessError, SyncSkipped) as exc:
-        out(f"Kalender nicht abgeglichen, Aufgaben auf dem gespeicherten Stand: {exc}")
-        return None
-    lines = sync_lines(plan)
+    with freshness.recording(store, freshness.CALENDAR, producer, now=lambda: now) as attempt:
+        try:
+            plan = sync(store, profile, now, fetch)
+        except (CalendarAccessError, SyncSkipped) as exc:
+            attempt.fail(exc)
+            out(f"Kalender nicht abgeglichen, Aufgaben auf dem gespeicherten Stand: {exc}")
+            return None
+        lines = sync_lines(plan)
+        attempt.detail = lines[0].removeprefix("Kalender abgeglichen: ") if lines else (
+            "keine Änderungen" if plan is not None else "noch nichts geplant"
+        )
     if lines:
         run = store.start_run(AGENT_NAME)
         store.finish_run(run, "ok", lines[0])

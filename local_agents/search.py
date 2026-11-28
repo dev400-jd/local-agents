@@ -47,7 +47,7 @@ from pathlib import Path
 
 import numpy as np
 
-from local_agents import documents, stories
+from local_agents import documents, freshness, stories
 from local_agents.asana_mirror import Mirror, mirror_path
 from local_agents.db import connect
 from local_agents.meeting_types import BY_ID
@@ -933,8 +933,15 @@ def fts_query(question: str) -> str:
 
 
 def refresh(index: Index, profile: Profile, store: Store, notes: list[str] | None = None) -> Changes:
-    """Gleicht den Index mit den Quellen ab. ``notes`` sammelt, was beim Lesen der Dokumentordner auffiel."""
-    return index.update(collect(profile, store, index=index, notes=notes))
+    """Gleicht den Index mit den Quellen ab. ``notes`` sammelt, was beim Lesen der Dokumentordner auffiel.
+
+    Der Stand steht in der Frische (Quelle ``index``, Schreiber ``terminal``):
+    Den Index gleicht bisher nur ein Aufruf von Hand ab, nicht der Dienst.
+    """
+    with freshness.recording(store, freshness.INDEX, freshness.TERMINAL) as attempt:
+        changes = index.update(collect(profile, store, index=index, notes=notes))
+        attempt.detail = f"{changes.added} neu, {changes.changed} geändert, {changes.removed} entfernt"
+    return changes
 
 
 def prepare_meaning(index: Index, profile: Profile, notes: list[str] | None = None) -> Embedder | None:

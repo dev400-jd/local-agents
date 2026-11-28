@@ -1,6 +1,6 @@
 """Agenten-Datenbank: gemeinsamer Arbeitsstand aller Agenten in einer SQLite-Datei.
 
-Sieben Tabellen:
+Neun Tabellen:
 
 - ``events``: Termine, wie der Planungs-Agent sie gesehen hat.
 - ``planned_days``: Tage, die schon geplant wurden; nur dort legt der
@@ -10,6 +10,10 @@ Sieben Tabellen:
 - ``story_notes``: Bemerkungen des Nutzers zu User Stories, je Daily (Scrum Master).
 - ``preferences``: Vorgaben des Nutzers fuer einzelne Agenten, aus seinen Korrekturen.
 - ``runs``: Protokoll, welcher Agent wann lief.
+- ``freshness``: Stand je Quelle und Schreiber (Kalender, Asana, Index,
+  Vorplanung, Herzschlag des Dienstes), siehe ``freshness.py``.
+- ``triggers``: Ausloeser des Dienstes, die schon gefeuert haben (je Name und
+  Schluessel einmal), etwa die Vorplanung einer Woche oder ein Neustart.
 
 Die Datei liegt ausserhalb des Repos (Termintitel, Kundennamen). Sie laeuft im
 WAL-Modus (``db.py``): Hintergrunddienst und Terminal greifen gleichzeitig zu.
@@ -103,6 +107,25 @@ CREATE TABLE IF NOT EXISTS runs (
     finished_at TEXT,
     status      TEXT NOT NULL DEFAULT 'laeuft',
     summary     TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS freshness (
+    source       TEXT NOT NULL,             -- kalender, asana, index, plan, dienst (Herzschlag)
+    producer     TEXT NOT NULL,             -- dienst (Hintergrunddienst) oder terminal
+    last_attempt TEXT NOT NULL DEFAULT '',  -- ISO 8601 mit Zeitzone
+    last_ok      TEXT NOT NULL DEFAULT '',
+    error        TEXT NOT NULL DEFAULT '',
+    error_kind   TEXT NOT NULL DEFAULT '',  -- offline, zugang, fehler, wartet, aus; leer = ok
+    failures     INTEGER NOT NULL DEFAULT 0,  -- Fehlschlaege in Folge
+    detail       TEXT NOT NULL DEFAULT '',  -- nur Zahlen und Zeitraeume, keine Titel
+    duration_ms  INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (source, producer)
+);
+CREATE TABLE IF NOT EXISTS triggers (
+    name     TEXT NOT NULL,                 -- etwa woche_planen, neustart
+    key      TEXT NOT NULL,                 -- wofuer, etwa die Kalenderwoche 2026-W49
+    fired_at TEXT NOT NULL,                 -- ISO 8601 mit Zeitzone
+    outcome  TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (name, key)
 );
 """
 
