@@ -138,9 +138,12 @@ class TestRegistry(unittest.TestCase):
             self.assertNotEqual(prefix, "ollama")
 
 
+WHERE = {"openai": "OpenAI", "ollama-cloud": "Ollama Cloud", "ollama-fern": "gpu-server.example"}
+
+
 def consent(account: str, agents: list[str], **extra) -> dict:
     """Eine gueltige Freigabe, wie ``einrichten`` sie schreibt."""
-    entry = {"agenten": agents, "datum": "2026-11-28T10:00:00", "hintergrund": False, **extra}
+    entry = {"agenten": agents, "datum": "2026-11-28T10:00:00", "hintergrund": False, "wo": WHERE[account], **extra}
     return {"fassung": llm.NOTICE_VERSION, "fingerabdruck": llm.fingerprint(), "konten": {account: entry}}
 
 
@@ -251,6 +254,9 @@ class TestConsent(LlmCase):
             model = self.build(Profile(), "status")
         self.assertTrue(llm.is_cloud(model))
         self.assertEqual(str(model.wrapped.client.base_url).rstrip("/"), ELSEWHERE)
+        # Die Freigabe gilt fuer diesen einen Rechner, nicht fuer jeden fremden.
+        with mock.patch.object(llm.defaults, "OLLAMA_BASE_URL", "http://anderer-server.example:11434/v1"):
+            self.assertIn("nur für gpu-server.example", self.refused(Profile(), "status"))
 
     def test_measuring_needs_the_key_but_no_consent(self) -> None:
         profile = Profile(models={"status": "openai:gpt-5-mini"})
@@ -495,6 +501,7 @@ class TestSetup(LlmCase):
         self.assertEqual(data["fingerabdruck"], llm.fingerprint())
         self.assertEqual(data["konten"]["openai"]["agenten"], ["asana_aktion", "fragen", "status"])
         self.assertFalse(data["konten"]["openai"]["hintergrund"])
+        self.assertEqual(data["konten"]["openai"]["wo"], "OpenAI")
         copy = self.folder / data["konten"]["openai"]["text"]
         self.assertEqual(copy.name, f"cloud-freigabe-20261128-140312-openai-f{llm.NOTICE_VERSION}.txt")
         self.assertIn("Was den Rechner verlässt, wenn diese Agenten über OpenAI laufen", copy.read_text(encoding="utf-8"))

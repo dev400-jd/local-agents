@@ -451,8 +451,12 @@ def load_consent(path: Path | None = None) -> dict:
     return data if isinstance(data, dict) else {"kaputt": "kein JSON-Objekt"}
 
 
-def consent_problem(consent: dict, account: str, agent: str, unattended: bool = False) -> str:
-    """Warum die Freigabe fuer Konto und Agent nicht gilt; leer, wenn sie gilt."""
+def consent_problem(consent: dict, account: str, agent: str, unattended: bool = False, where: str = "") -> str:
+    """Warum die Freigabe fuer Konto und Agent nicht gilt; leer, wenn sie gilt.
+
+    ``where`` ist der Ort der Anfragen (``Choice.where``); bei einem fremden Ollama
+    gilt die Freigabe nur fuer den Rechner, fuer den sie erteilt wurde.
+    """
     if not consent:
         return "das ist nicht freigegeben."
     if "kaputt" in consent:
@@ -464,6 +468,8 @@ def consent_problem(consent: dict, account: str, agent: str, unattended: bool = 
     agents = entry.get("agenten") if isinstance(entry, dict) else None
     if not isinstance(agents, list) or agent not in agents:
         return "das ist nicht freigegeben."
+    if where and entry.get("wo") != where:
+        return f"freigegeben ist das nur für {entry.get('wo') or 'einen anderen Ort'}."
     if unattended and not entry.get("hintergrund", False):
         return "ohne dich am Rechner ist das nicht freigegeben."
     return ""
@@ -630,7 +636,7 @@ def model_for(
     if only_local():
         raise CloudNotAllowed(f"{where}, aber {ONLY_LOCAL_ENV}=1 lässt nur lokale Modelle zu.")
     if not measuring:
-        reason = consent_problem(load_consent(consent_file), choice.account, agent, unattended)
+        reason = consent_problem(load_consent(consent_file), choice.account, agent, unattended, choice.where)
         if reason:
             raise CloudNotAllowed(
                 f"{where}, {reason}\n"
@@ -733,7 +739,11 @@ def overview(
             keys[account.id] = bool((secret or keychain.secret)(account.key_env, account.key_service))
         rows.append(
             AgentState(
-                agent, spec, choice, key=keys.get(account.id), consent=consent_problem(consent, choice.account, agent)
+                agent,
+                spec,
+                choice,
+                key=keys.get(account.id),
+                consent=consent_problem(consent, choice.account, agent, where=choice.where),
             )
         )
     return rows
@@ -844,7 +854,9 @@ def notice_text(account_id: str, agents: list[str], rows: list[AgentState], tele
     """Der Hinweis vor der Freigabe: je Agent, was hinausgeht, dazu der Absatz zum Anbieter."""
     account = ACCOUNTS[account_id]
     models = {row.agent: row.choice.name for row in rows if row.choice is not None}
-    lines = [f"Was den Rechner verlässt, wenn diese Agenten über {account.label} laufen:", ""]
+    where = _where(account_id, rows)
+    place = account.label + (f" ({where})" if where != account.label else "")
+    lines = [f"Was den Rechner verlässt, wenn diese Agenten über {place} laufen:", ""]
     for agent in agents:
         data = AGENT_CLASSES[agent]
         lines.append(f"{agent} ({data.label}), Modell {models.get(agent, '?')}")
@@ -880,7 +892,17 @@ def pick(answer: str, offered: list[str]) -> list[str] | None:
     return [agent for index, agent in enumerate(offered) if index in chosen]
 
 
-def grant(consent: dict, account: str, agents: list[str], when: datetime, text_name: str) -> dict:
+def _where(account_id: str, rows: list[AgentState]) -> str:
+    """Wohin die Anfragen dieses Kontos gehen (bei einem fremden Ollama der Rechner)."""
+    return next(
+        (row.choice.where for row in rows if row.choice is not None and row.choice.account == account_id),
+        ACCOUNTS[account_id].label,
+    )
+
+
+def grant(
+    consent: dict, account: str, agents: list[str], when: datetime, text_name: str, where: str = ""
+) -> dict:
     """Die Freigabe mit diesem Konto: genau diese Agenten. Andere Konten bleiben, wenn die Fassung stimmt."""
     current = consent.get("fassung") == NOTICE_VERSION and consent.get("fingerabdruck") == fingerprint()
     accounts = dict(consent["konten"]) if current and isinstance(consent.get("konten"), dict) else {}
@@ -888,6 +910,7 @@ def grant(consent: dict, account: str, agents: list[str], when: datetime, text_n
         "agenten": sorted(agents),
         "datum": when.isoformat(timespec="seconds"),
         "hintergrund": False,
+        "wo": where or ACCOUNTS[account].label,
         "text": text_name,
     }
     return {
@@ -962,7 +985,7 @@ def setup(
         when = now()
         text_file = consent_file.with_name(f"cloud-freigabe-{when:%Y%m%d-%H%M%S}-{account_id}-f{NOTICE_VERSION}.txt")
         _write(text_file, text + f"\n\nFreigegeben am {when:%d.%m.%Y %H:%M} für: {', '.join(chosen)}\n")
-        consent = grant(consent, account_id, chosen, when, text_file.name)
+        consent = grant(consent, account_id, chosen, when, text_file.name, _where(account_id, rows))
         _write(consent_file, json.dumps(consent, ensure_ascii=False, indent=2) + "\n")
         out(f"Freigegeben für {account.label}: {', '.join(chosen)}.")
         out(f"Gespeichert in {consent_file}, der gezeigte Hinweis in {text_file.name}.")

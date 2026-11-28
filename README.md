@@ -1807,7 +1807,8 @@ Was der Code dabei erzwingt:
 
 Die Freigabe steht in `cloud-freigabe.json` neben der Agenten-Datenbank
 (`~/.local/share/local-agents/`). Sie gilt für eine Fassung der Hinweistexte;
-ändert sich ein Text, ist sie neu fällig.
+ändert sich ein Text, ist sie neu fällig. Bei einem fremden Ollama gilt sie nur
+für den Rechner, für den du sie erteilt hast.
 
 ### Einrichten und freigeben
 
