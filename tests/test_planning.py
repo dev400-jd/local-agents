@@ -1,12 +1,13 @@
-"""Tests fuer die Verschiebevorschlaege."""
+"""Tests fuer die Verschiebevorschlaege und den Zeitraum zum Planen."""
 
 import dataclasses
 import unittest
-from datetime import datetime
+from datetime import date, datetime
 
 from local_agents.calendar_events import Event
-from local_agents.planning import move_suggestions
+from local_agents.planning import move_suggestions, planning_range, week_to_plan
 from local_agents.profile import Context, Profile
+from local_agents.store import Store
 
 
 def profile(stress: str = "", onsite_days: frozenset[int] = frozenset()) -> Profile:
@@ -102,6 +103,40 @@ class TestMoveSuggestions(unittest.TestCase):
     def test_without_customer_no_suggestions(self) -> None:
         only_internal = dataclasses.replace(profile(), contexts=profile().contexts[:1])
         self.assertEqual(self.suggest(only_internal), [])
+
+
+# Mo 30.11. bis So 06.12.2026; davor die Woche vom 23.11.
+MONDAY, SUNDAY = date(2026, 11, 30), date(2026, 12, 6)
+
+
+class TestWeekToPlan(unittest.TestCase):
+    def setUp(self) -> None:
+        self.store = Store(":memory:")
+        self.addCleanup(self.store.close)
+
+    def test_friday_to_sunday_look_at_next_week(self) -> None:
+        for day in (27, 28, 29):  # Fr, Sa, So
+            self.assertEqual(week_to_plan(date(2026, 11, day), self.store), (MONDAY, SUNDAY), day)
+
+    def test_monday_to_thursday_plan_the_rest_of_this_week(self) -> None:
+        self.assertEqual(week_to_plan(MONDAY, self.store), (MONDAY, SUNDAY))
+        thursday = date(2026, 12, 3)
+        self.assertEqual(week_to_plan(thursday, self.store), (thursday, SUNDAY))
+
+    def test_planned_range_needs_nothing(self) -> None:
+        self.store.mark_planned(MONDAY, SUNDAY)
+        self.assertIsNone(week_to_plan(date(2026, 11, 27), self.store))
+        self.assertIsNone(week_to_plan(date(2026, 12, 2), self.store))
+        # Am Freitag geht es um die Woche danach.
+        self.assertEqual(week_to_plan(date(2026, 12, 4), self.store), (date(2026, 12, 7), date(2026, 12, 13)))
+
+    def test_one_missing_day_is_enough_to_plan_again(self) -> None:
+        self.store.mark_planned(MONDAY, date(2026, 12, 5))  # Sonntag fehlt
+        self.assertEqual(week_to_plan(date(2026, 12, 1), self.store), (date(2026, 12, 1), SUNDAY))
+
+    def test_planning_range_does_not_depend_on_the_store(self) -> None:
+        self.assertEqual(planning_range(date(2026, 12, 2)), (date(2026, 12, 2), SUNDAY))
+        self.assertEqual(planning_range(date(2026, 11, 29)), (MONDAY, SUNDAY))
 
 
 if __name__ == "__main__":

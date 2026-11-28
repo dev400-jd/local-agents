@@ -15,6 +15,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from local_agents.testing import structured_reply
 from local_agents import feedback, llm
 from local_agents.feedback import is_named, resolve_due, Feedback, NewTask, apply, handle, is_approval
+from local_agents.planner_agent import settle
 from local_agents.profile import Context, Profile
 from local_agents.store import OPEN, REJECTED, Store, StoredEvent
 from datetime import datetime
@@ -28,6 +29,7 @@ PROFILE = Profile(
     )
 )
 TODAY = date(2026, 11, 15)
+WEEK = (date(2026, 11, 16), date(2026, 11, 22))  # der Zeitraum des Plans
 
 
 def answering(*outputs: dict, seen: list | None = None) -> FunctionModel:
@@ -126,6 +128,39 @@ class TestFeedback(unittest.TestCase):
         self.assertIn("Heute ist So 2026-11-15. Die naechsten Tage: So 2026-11-15, Mo 2026-11-16", instructions)
         self.assertEqual(prompt, "Die Nachricht an Erika raus, dazu Folien bis Dienstag")
         self.assertEqual(self.store.runs()[0]["summary"], "1 herausgenommen, 1 ergänzt")
+
+    def test_settle_hands_changes_to_the_model_and_approves_afterwards(self) -> None:
+        shown: list[str] = []
+        model = answering({"remove": [2]})
+        outcome = settle(
+            self.store, PROFILE, TODAY, model, lambda prompt: "die Nachricht an Erika raus", shown.append, spans=[WEEK]
+        )
+        self.assertEqual(outcome.removed, 1)
+        self.assertEqual(
+            shown,
+            [
+                "- raus: #2 Nachricht an Erika Muster: Daily verschieben\n"
+                "Alles klar, ich habe eine Aufgabe herausgenommen."
+            ],
+        )
+        self.assertEqual(self.statuses(), {1: OPEN, 2: REJECTED})
+        # Erst die ausgewertete Rueckmeldung, dann die Freigabe des Plans.
+        self.assertEqual(
+            [(logged["agent"], logged["summary"]) for logged in reversed(self.store.runs())],
+            [
+                ("rueckmeldung", "1 herausgenommen, 0 ergänzt"),
+                ("freigabe", "2026-11-16 bis 2026-11-22: 1 herausgenommen, 0 ergänzt"),
+            ],
+        )
+
+    def test_settle_with_failing_model_approves_nothing(self) -> None:
+        def broken(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            raise RuntimeError("Modell aus")
+
+        with self.assertRaises(RuntimeError):
+            settle(self.store, PROFILE, TODAY, FunctionModel(broken), lambda prompt: "das Daily raus", print, spans=[WEEK])
+        self.assertEqual([(logged["agent"], logged["status"]) for logged in self.store.runs()], [("rueckmeldung", "fehler")])
+        self.assertEqual(self.statuses(), {1: OPEN, 2: OPEN})
 
     def test_unknown_task_number_is_sent_back_to_the_model(self) -> None:
         model = answering({"remove": [99]}, {"remove": [1]})

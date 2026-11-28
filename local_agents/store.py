@@ -525,6 +525,13 @@ class Store:
     def runs(self, limit: int = 20) -> list[sqlite3.Row]:
         return self.db.execute("SELECT * FROM runs ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
 
+    def runs_of(self, agents: tuple[str, ...], limit: int = 20) -> list[sqlite3.Row]:
+        """Die juengsten Laeufe dieser Agenten, gleich wie viele andere dazwischen liefen."""
+        marks = ", ".join("?" for _ in agents)
+        return self.db.execute(
+            f"SELECT * FROM runs WHERE agent IN ({marks}) ORDER BY id DESC LIMIT ?", (*agents, limit)
+        ).fetchall()
+
 
 def _now() -> str:
     return datetime.now().isoformat(timespec="seconds")

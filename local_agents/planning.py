@@ -10,15 +10,19 @@ Zwei Regeln, beide aus dem Profil gesteuert:
 
 Der Code formuliert die Vorschlaege fertig; sie werden unveraendert unter die
 Antwort des Modells gedruckt.
+
+Ausserdem waehlt der Code hier den Zeitraum, der als Naechstes geplant werden
+soll (``week_to_plan``), ohne Modell.
 """
 
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, timedelta
 
-from local_agents.calendar_events import Event
+from local_agents.calendar_events import Event, next_week
 from local_agents.holidays import WEEKDAYS
 from local_agents.profile import CUSTOMER, INTERNAL, STRESS_LEVELS, Profile
+from local_agents.store import Store
 
 # Stresslevel -> (Mindestdauer des Blocks in Minuten, Mindestzahl der Termine).
 # "niedrig" fehlt: Dann gibt es nur die Vorschlaege fuer Kundentage.
@@ -27,6 +31,8 @@ BLOCK_RULES = {"mittel": (120, 2), "hoch": (60, 1)}
 MAX_GAP = timedelta(minutes=30)
 # Ab so vielen Eingeladenen kann der Nutzer den Termin kaum selbst verschieben.
 LARGE_ROUND = 10
+# Ab diesem Wochentag (Freitag) geht es beim Planen um die naechste Woche.
+PLAN_AHEAD_FROM = 4
 
 
 @dataclass(frozen=True)
@@ -36,6 +42,28 @@ class MoveGroup:
     headline: str  # Listenpunkt fuer die Uebersicht, ohne die einzelnen Termine
     reason: str  # kurze Begruendung fuer eine Aufgabe je Termin
     meetings: list[Event]
+
+
+def planning_range(today: date) -> tuple[date, date]:
+    """Der Zeitraum, um den es beim Planen gerade geht.
+
+    Freitag bis Sonntag ist das die naechste Woche von Montag bis Sonntag,
+    Montag bis Donnerstag der Rest der laufenden Woche ab heute. So holt ein
+    Montag nach, was am Freitag nicht geplant wurde.
+    """
+    if today.weekday() >= PLAN_AHEAD_FROM:
+        return next_week(today)
+    return today, today + timedelta(days=6 - today.weekday())
+
+
+def week_to_plan(today: date, store: Store) -> tuple[date, date] | None:
+    """Der Zeitraum, der geplant werden sollte; None, wenn jeder seiner Tage geplant ist."""
+    start, end = planning_range(today)
+    planned = store.planned_days(start)
+    days = (start + timedelta(days=offset) for offset in range((end - start).days + 1))
+    if all(day in planned for day in days):
+        return None
+    return start, end
 
 
 def move_suggestions(

@@ -11,8 +11,19 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from local_agents import tasks as tasks_cli
 from local_agents.calendar_events import Event
-from local_agents.planner_agent import PlannerDeps, briefing, plan_events, run
+from local_agents.planner_agent import (
+    PlannerDeps,
+    briefing,
+    main,
+    plan_events,
+    plan_range,
+    run,
+    run_ranges,
+    settle,
+    waiting_ranges,
+)
 from local_agents.profile import Context, Profile
+from local_agents.status_agent import plan_state
 from local_agents.store import CHANGED, DISCARDED, DONE, NEW, OPEN, UNCHANGED, Store
 
 models.ALLOW_MODEL_REQUESTS = False
@@ -297,7 +308,321 @@ class TestPlannerAgent(unittest.TestCase):
         self.deps.fetch = broken
         with self.assertRaises(RuntimeError):
             run("Frage", self.deps, scripted_model())
-        self.assertEqual(self.store.runs()[0]["status"], "fehler")
+        # Genau ein Eintrag, den plan_range mit dem Zeitraum geschrieben hat.
+        self.assertEqual(
+            [(logged["agent"], logged["status"], logged["summary"]) for logged in self.store.runs()],
+            [("planner", "fehler", "2026-11-16 bis 2026-11-22")],
+        )
+
+    def test_logs_failed_model_before_planning(self) -> None:
+        def unreachable(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            raise ConnectionError("Ollama nicht erreichbar")
+
+        with self.assertRaises(ConnectionError):
+            run("Frage", self.deps, FunctionModel(unreachable))
+        self.assertEqual(
+            [(logged["agent"], logged["status"], logged["summary"]) for logged in self.store.runs()],
+            [("planner", "fehler", "")],
+        )
+        self.assertEqual(self.store.tasks(), [])
+
+    def test_failed_model_after_planning_keeps_the_planning_run(self) -> None:
+        def broken_after_tool(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            if any(part.part_kind == "tool-return" for part in messages[-1].parts):
+                raise ConnectionError("Ollama weg")
+            return ModelResponse(parts=[ToolCallPart("plan_week", {"start": "2026-11-16", "end": "2026-11-22"})])
+
+        with self.assertRaises(ConnectionError):
+            run("Frage", self.deps, FunctionModel(broken_after_tool))
+        self.assertEqual([(logged["agent"], logged["status"]) for logged in self.store.runs()], [("planner", "ok")])
+
+
+class TestPlanRange(unittest.TestCase):
+    """Planen ohne Modell: Den Zeitraum gibt der Aufrufer vor, nicht das Modell."""
+
+    def setUp(self) -> None:
+        self.store = Store(":memory:")
+        self.addCleanup(self.store.close)
+        self.fetched: list[tuple[date, date]] = []
+
+    def fetch(self, start: date, end: date) -> list[Event]:
+        self.fetched.append((start, end))
+        return WEEK
+
+    def plan(self, now: datetime = datetime(2026, 11, 14, 10)):
+        return plan_range(self.store, PROFILE, START, END, now, fetch=self.fetch)
+
+    def test_creates_tasks_marks_days_and_logs_the_run(self) -> None:
+        plan = self.plan()
+        self.assertEqual(self.fetched, [(START, END)])
+        self.assertEqual((plan.counts[NEW], len(self.store.tasks())), (2, 2))
+        self.assertEqual([event.title for event in plan.events], ["Daily", "Jour fixe"])
+        self.assertEqual(self.store.planned_days(START), {START + timedelta(days=n) for n in range(7)})
+        (logged,) = self.store.runs()
+        self.assertEqual(
+            (logged["agent"], logged["status"], logged["summary"]),
+            ("planner", "ok", "2026-11-16 bis 2026-11-22: 2 neu, 0 geändert, 0 unverändert, 0 verworfen"),
+        )
+        self.assertEqual(run_ranges(logged["summary"]), [(START, END)])
+
+    def test_planning_twice_creates_nothing_twice(self) -> None:
+        self.plan()
+        plan = self.plan()
+        self.assertEqual((plan.counts[NEW], plan.counts[UNCHANGED]), (0, 2))
+        self.assertEqual(len(self.store.tasks()), 2)
+        self.assertEqual([logged["agent"] for logged in self.store.runs()], ["planner", "planner"])
+
+    def test_meeting_that_has_started_gets_no_task(self) -> None:
+        # Montag 11 Uhr: Das Daily um 9 Uhr ist vorbei, der Jour fixe am Mittwoch nicht.
+        plan = self.plan(now=datetime(2026, 11, 16, 11))
+        self.assertEqual([task.title for task in plan.tasks], ["Vorbereitung: Jour fixe (Mi 18.11. 10:00)"])
+        self.assertEqual([event.title for event in self.store.events(START, END)], ["Jour fixe"])
+
+    def test_failed_calendar_logs_the_range(self) -> None:
+        def broken(start: date, end: date) -> list[Event]:
+            raise RuntimeError("kaputt")
+
+        with self.assertRaises(RuntimeError):
+            plan_range(self.store, PROFILE, START, END, datetime(2026, 11, 14), fetch=broken)
+        self.assertEqual((self.store.runs()[0]["status"], self.store.runs()[0]["summary"]), ("fehler", "2026-11-16 bis 2026-11-22"))
+        self.assertEqual(self.store.planned_days(START), set())
+
+    def test_older_runs_have_no_range(self) -> None:
+        for summary in ("2 neu, 0 geändert, 0 unverändert, 0 verworfen", "", None):
+            self.assertEqual(run_ranges(summary), [], summary)
+
+    def test_an_approval_can_name_several_ranges(self) -> None:
+        self.assertEqual(
+            run_ranges("2026-11-16 bis 2026-11-22, 2026-11-23 bis 2026-11-29: 0 herausgenommen, 0 ergänzt"),
+            [(START, END), (date(2026, 11, 23), date(2026, 11, 29))],
+        )
+
+
+class TestWaitingRanges(unittest.TestCase):
+    """Welche Plaene auf Freigabe warten: je Zeitraum, nicht je Woche oder Antwort."""
+
+    def setUp(self) -> None:
+        self.store = Store(":memory:")
+        self.addCleanup(self.store.close)
+
+    def log(self, agent: str, summary: str) -> None:
+        self.store.finish_run(self.store.start_run(agent), "ok", summary)
+
+    def waiting(self, today: date = date(2026, 11, 14)) -> list[tuple[date, date]]:
+        return waiting_ranges(self.store, today)
+
+    def test_a_plan_waits_until_an_overlapping_approval(self) -> None:
+        plan_range(self.store, PROFILE, START, END, datetime(2026, 11, 13, 13), fetch=lambda start, end: WEEK)
+        self.assertEqual(self.waiting(), [(START, END)])
+        self.log("freigabe", "2026-11-23 bis 2026-11-29: 0 herausgenommen, 0 ergänzt")
+        self.assertEqual(self.waiting(), [(START, END)])
+        self.log("freigabe", "2026-11-18 bis 2026-11-22: 0 herausgenommen, 0 ergänzt")
+        self.assertEqual(self.waiting(), [])
+        # Neu geplant heisst wieder: absegnen.
+        self.log("planner", "2026-11-16 bis 2026-11-22: 0 neu, 0 geändert, 2 unverändert, 0 verworfen")
+        self.assertEqual(self.waiting(), [(START, END)])
+
+    def test_earliest_first_and_past_plans_no_longer_wait(self) -> None:
+        self.log("planner", "2026-11-23 bis 2026-11-29: 1 neu, 0 geändert, 0 unverändert, 0 verworfen")
+        self.log("planner", "2026-11-16 bis 2026-11-22: 2 neu, 0 geändert, 0 unverändert, 0 verworfen")
+        self.assertEqual(self.waiting(), [(START, END), (date(2026, 11, 23), date(2026, 11, 29))])
+        self.assertEqual(self.waiting(date(2026, 11, 23)), [(date(2026, 11, 23), date(2026, 11, 29))])
+
+    def test_older_runs_without_range(self) -> None:
+        # Ein Planungslauf ohne Zeitraum stammt aus der Zeit davor und wartet nicht.
+        self.log("planner", "2 neu, 0 geändert, 0 unverändert, 0 verworfen")
+        self.assertEqual(self.waiting(), [])
+        # Eine Freigabe ohne Zeitraum gilt fuer alles davor.
+        self.log("planner", "2026-11-16 bis 2026-11-22: 2 neu, 0 geändert, 0 unverändert, 0 verworfen")
+        self.log("freigabe", "0 herausgenommen, 0 ergänzt")
+        self.assertEqual(self.waiting(), [])
+
+
+class TestSettle(unittest.TestCase):
+    """Absegnen: ein Ja kostet keinen Modellaufruf und protokolliert die Freigabe."""
+
+    def setUp(self) -> None:
+        self.store = Store(":memory:")
+        self.addCleanup(self.store.close)
+        plan_range(self.store, PROFILE, START, END, datetime(2026, 11, 14, 10), fetch=lambda start, end: WEEK)
+        self.shown: list[str] = []
+        self.asked: list[str] = []
+
+    def settle(self, answer: str | BaseException):
+        def ask(prompt: str) -> str:
+            self.asked.append(prompt)
+            if isinstance(answer, BaseException):
+                raise answer
+            return answer
+
+        # Ohne Modell: Ein Ja darf es nicht brauchen (ALLOW_MODEL_REQUESTS ist aus).
+        return settle(self.store, PROFILE, date(2026, 11, 14), None, ask, self.shown.append, spans=[(START, END)])
+
+    def test_yes_keeps_the_plan_and_logs_the_approval(self) -> None:
+        outcome = self.settle("passt")
+        self.assertEqual((outcome.removed, outcome.added), (0, 0))
+        self.assertEqual(self.asked, ["\nDeine Antwort (Enter = passt so): "])
+        self.assertEqual(self.shown, ["Alles klar, der Plan bleibt so."])
+        self.assertEqual({task.status for task in self.store.tasks()}, {OPEN})
+        approval = self.store.runs()[0]
+        self.assertEqual(
+            (approval["agent"], approval["status"], approval["summary"]),
+            ("freigabe", "ok", "2026-11-16 bis 2026-11-22: 0 herausgenommen, 0 ergänzt"),
+        )
+        self.assertEqual(waiting_ranges(self.store, date(2026, 11, 14)), [])
+
+    def test_only_the_ranges_shown_are_approved(self) -> None:
+        next_week = (date(2026, 11, 23), date(2026, 11, 29))
+        plan_range(self.store, PROFILE, *next_week, datetime(2026, 11, 14, 10), fetch=lambda start, end: [])
+        self.settle("passt")
+        self.assertEqual(waiting_ranges(self.store, date(2026, 11, 14)), [next_week])
+
+    def test_enter_counts_as_yes(self) -> None:
+        self.settle("")
+        self.assertEqual(self.store.runs()[0]["agent"], "freigabe")
+
+    def test_aborted_answer_approves_nothing(self) -> None:
+        for interruption in (EOFError(), KeyboardInterrupt()):
+            self.assertIsNone(self.settle(interruption))
+        self.assertEqual([logged["agent"] for logged in self.store.runs()], ["planner"])
+        self.assertEqual(waiting_ranges(self.store, date(2026, 11, 14)), [(START, END)])
+
+
+class TestPlannerCommand(unittest.TestCase):
+    """python -m local_agents.planner_agent, mit geskripteter Antwort statt Terminal."""
+
+    def setUp(self) -> None:
+        self.store = Store(":memory:")
+        self.addCleanup(self.store.close)
+        self.fetched: list[tuple[date, date]] = []
+        self.answers: list[str] = []
+        self.calendar = list(WEEK)
+
+    def fetch(self, start: date, end: date) -> list[Event]:
+        self.fetched.append((start, end))
+        return [event for event in self.calendar if start <= event.start.date() <= end]
+
+    def call(
+        self, *args: str, now: datetime = datetime(2026, 11, 14, 10), answer: str | BaseException = "passt"
+    ) -> tuple[int, str]:
+        deps = PlannerDeps(today=now.date(), store=self.store, profile=PROFILE, fetch=self.fetch, now=now)
+
+        def ask(prompt: str) -> str:
+            if isinstance(answer, BaseException):
+                raise answer
+            self.answers.append(answer)
+            return answer
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = main(["planner_agent", "--stumm", *args], deps=deps, ask=ask)
+        return code, out.getvalue()
+
+    def agents(self) -> list[str]:
+        return [logged["agent"] for logged in reversed(self.store.runs())]
+
+    def test_without_question_the_code_plans_and_no_model_runs(self) -> None:
+        code, text = self.call()
+        self.assertEqual(code, 0)
+        self.assertEqual(self.fetched, [(START, END)])  # Samstag: die naechste Woche
+        self.assertTrue(
+            text.startswith(
+                "**Aufgaben für 16.11.–22.11.2026 (2 neu, 0 geändert, 0 unverändert, 0 verworfen)**\n"
+                "- fertig bis So 15.11.2026:\n  - #1 Vorbereitung: Daily (Mo 16.11. 09:00) [Kunde ACME]\n"
+            ),
+            text,
+        )
+        self.assertIn("\n\n**Kurzfassung**\n", text)
+        self.assertTrue(text.endswith("Alles klar, der Plan bleibt so.\n"), text)
+        self.assertEqual(self.agents(), ["planner", "freigabe"])
+
+    def test_monday_catches_up_on_the_unplanned_week(self) -> None:
+        code, text = self.call(now=datetime(2026, 11, 16, 11))
+        self.assertEqual(self.fetched, [(START, END)])
+        # Das Daily um 9 Uhr hat schon begonnen und bekommt keine Aufgabe mehr.
+        self.assertIn("**Aufgaben für 16.11.–22.11.2026 (1 neu,", text)
+        self.assertNotIn("Daily", text.split("**Kurzfassung**")[0])
+
+    def test_planned_week_falls_back_to_next_week(self) -> None:
+        self.store.mark_planned(START, END)
+        code, text = self.call(now=datetime(2026, 11, 17, 8))
+        self.assertEqual((code, self.fetched), (0, [(date(2026, 11, 23), date(2026, 11, 29))]))
+        self.assertIn("**Aufgaben für 23.11.–29.11.2026 (0 neu,", text)
+
+    def test_approving_shows_the_stored_plan_without_planning_again(self) -> None:
+        # Vorgeplant, etwa im Hintergrund: Der Plan wartet auf Freigabe.
+        plan_range(self.store, PROFILE, START, END, datetime(2026, 11, 13, 13), fetch=lambda start, end: WEEK)
+
+        def untouched(start: date, end: date) -> list[Event]:
+            raise AssertionError("absegnen liest den Kalender nicht")
+
+        self.fetch = untouched
+        code, text = self.call("absegnen")
+        self.assertEqual(code, 0)
+        self.assertTrue(
+            text.startswith(
+                "**Aufgaben für 16.11.–22.11.2026**\n- fertig bis So 15.11.2026:\n"
+                "  - #1 Vorbereitung: Daily (Mo 16.11. 09:00) [Kunde ACME]\n"
+            ),
+            text,
+        )
+        self.assertIn("**Kurzfassung**\nFür heute", text)
+        self.assertEqual((self.answers, self.agents()), (["passt"], ["planner", "freigabe"]))
+
+    def test_answer_on_monday_leaves_the_preplanned_week_waiting(self) -> None:
+        # Freitag 13 Uhr im Hintergrund vorgeplant, am Wochenende nicht abgesegnet.
+        plan_range(self.store, PROFILE, START, END, datetime(2026, 11, 13, 13), fetch=self.fetch)
+        monday = datetime(2026, 11, 16, 8)
+        self.assertEqual(plan_state(self.store, monday.date()).state, "wartet")
+        # Ein Planungsaufruf am Montag plant die naechste Woche; ihr Ja gilt nur ihr.
+        code, text = self.call(now=monday)
+        self.assertIn("**Aufgaben für 23.11.–29.11.2026 (0 neu,", text)
+        self.assertTrue(
+            text.endswith(
+                "\nDer Plan für 16.11.–22.11.2026 wartet noch auf Freigabe. "
+                "Absegnen mit: python -m local_agents.planner_agent absegnen\n"
+            ),
+            text,
+        )
+        state = plan_state(self.store, monday.date())
+        self.assertEqual((state.state, state.start, state.end), ("wartet", START, END))
+        # absegnen zeigt genau diesen Plan; danach wartet nichts mehr.
+        code, text = self.call("absegnen", now=monday)
+        self.assertTrue(text.startswith("**Aufgaben für 16.11.–22.11.2026**\n"), text)
+        self.assertEqual(plan_state(self.store, monday.date()).state, "ok")
+        self.assertNotIn("wartet noch", text)
+
+    def test_waiting_plan_for_next_week_is_shown_on_thursday(self) -> None:
+        self.calendar.append(meeting(24, "10:00", "Review"))
+        self.call(now=datetime(2026, 11, 16, 7))  # Montag: die laufende Woche, abgesegnet
+        thursday = datetime(2026, 11, 19, 8)
+        # Donnerstag: Die naechste Woche wird geplant, die Rueckfrage bricht ab.
+        code, text = self.call(now=thursday, answer=EOFError())
+        self.assertEqual(self.fetched[-1], (date(2026, 11, 23), date(2026, 11, 29)))
+        self.assertIn("Der Plan für 23.11.–29.11.2026 wartet noch auf Freigabe.", text)
+        state = plan_state(self.store, thursday.date())
+        self.assertEqual((state.state, state.start, state.end, state.count), ("wartet", date(2026, 11, 23), date(2026, 11, 29), 1))
+        code, text = self.call("absegnen", now=thursday)
+        self.assertTrue(
+            text.startswith(
+                "**Aufgaben für 23.11.–29.11.2026**\n- fertig bis Mo 23.11.2026:\n"
+                "  - #3 Vorbereitung: Review (Di 24.11. 10:00) [Intern]\n"
+            ),
+            text,
+        )
+        self.assertEqual(plan_state(self.store, thursday.date()).state, "ok")
+
+    def test_approving_without_a_plan_says_how_to_plan(self) -> None:
+        code, text = self.call("absegnen")
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            text,
+            "Für 16.11.–22.11.2026 gibt es noch keinen Plan. Planen mit: python -m local_agents.planner_agent\n",
+        )
+        self.assertEqual((self.answers, self.store.runs()), ([], []))
+
+    def test_too_many_arguments(self) -> None:
+        self.assertEqual(self.call("absegnen", "jetzt")[0], 2)
 
 
 class TestTasksCommand(unittest.TestCase):

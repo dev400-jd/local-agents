@@ -9,11 +9,15 @@ der Reihenfolge ihrer Dringlichkeit). Die Dringlichkeit rechnet der Code aus
 Fertig-bis-Datum und Terminbeginn; das Modell formuliert nur ein, zwei Saetze
 dazu. Darunter druckt der Code die eine Aufgabe, nicht den ganzen Plan; den
 zeigt ``python -m local_agents.tasks``.
+
+Ob der Plan fuer die anstehende Woche fehlt oder ein Plan auf Freigabe
+wartet, rechnet ``plan_state`` ohne Modell, als Hinweis fuer andere Ansichten
+(``PlanState.banner``). Ein wartender Plan steht auch in der Ueberschrift.
 """
 
 import sys
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from pydantic_ai import Agent, RunContext
 
@@ -21,6 +25,8 @@ from local_agents import llm, sync
 from local_agents.agent import MODEL_SETTINGS, answer_with_notes
 from local_agents.errors import guarded
 from local_agents.holidays import WEEKDAYS
+from local_agents.planner_agent import RUN_LOOKBACK, waiting_ranges
+from local_agents.planning import planning_range, week_to_plan
 from local_agents.profile import Profile, ProfileError, load_profile
 from local_agents.store import IN_PROGRESS, OPEN, Store, StoredEvent, Task
 
@@ -28,6 +34,8 @@ AGENT_NAME = "status"
 DEFAULT_QUESTION = "Was steht als Naechstes an?"
 # Laeufe, nach denen der Plan als vom Nutzer abgesegnet gilt.
 APPROVAL_AGENTS = ("freigabe", "rueckmeldung")
+# Stand des Plans: fehlt er, wartet er auf Freigabe oder steht er?
+UNPLANNED, WAITING, APPROVED = "ungeplant", "wartet", "ok"
 
 OVERDUE, TODAY, TOMORROW, LATER, OBSOLETE = "überfällig", "heute", "morgen", "später", "hinfällig"
 # Reihenfolge der Dringlichkeit; hinfaellige Aufgaben (Termin vorbei) zuletzt.
@@ -124,22 +132,75 @@ def remaining(items: list[StatusItem]) -> str:
 
 def approved_at(store: Store) -> datetime | None:
     """Wann der Nutzer den Plan zuletzt abgesegnet oder angepasst hat."""
-    for run in store.runs(limit=200):
-        if run["agent"] in APPROVAL_AGENTS and run["status"] == "ok" and run["finished_at"]:
+    for run in store.runs_of(APPROVAL_AGENTS, RUN_LOOKBACK):
+        if run["status"] == "ok" and run["finished_at"]:
             return datetime.fromisoformat(run["finished_at"])
     return None
+
+
+@dataclass(frozen=True)
+class PlanState:
+    """Ob der Plan fuer die anstehende Woche fehlt, ein Plan auf Freigabe wartet oder alles steht."""
+
+    state: str  # UNPLANNED, WAITING oder APPROVED
+    start: date
+    end: date
+    count: int  # offene Aufgaben zu Terminen des Zeitraums
+
+    def banner(self) -> str:
+        """Hinweis fuer eine Ansicht; leer, wenn der Plan steht."""
+        span = f"{self.start:%d.%m.}–{self.end:%d.%m.}"
+        if self.state == UNPLANNED:
+            return f"Woche {span} nicht geplant"
+        if self.state == WAITING:
+            tasks = "1 Aufgabe" if self.count == 1 else f"{self.count} Aufgaben"
+            return f"Plan {span} wartet auf Freigabe, {tasks}"
+        return ""
+
+
+def plan_state(store: Store, today: date) -> PlanState:
+    """Stand des Plans, ohne Modell.
+
+    ``ungeplant``: Mindestens ein Tag des Zeitraums aus ``planning.planning_range``
+    ist nicht geplant; der Kalenderabgleich legt dort keine Aufgaben an.
+    ``wartet``: Ein Plan, der noch nicht vorbei ist, wurde nach seinem
+    juengsten Planungslauf nicht abgesegnet (``planner_agent.waiting_ranges``),
+    etwa weil ohne Terminal vorgeplant wurde. Zeitraum ist dann der frueheste
+    solche Plan, auch wenn er der naechsten Woche gilt. ``ok``: sonst, mit dem
+    Zeitraum aus ``planning_range``.
+    """
+    span = week_to_plan(today, store)
+    if span:
+        state = UNPLANNED
+    elif waiting := waiting_ranges(store, today):
+        state, span = WAITING, waiting[0]
+    else:
+        state, span = APPROVED, planning_range(today)
+    start, end = span
+    ids = {event.id for event in store.events(start, end)}
+    count = sum(task.event_id in ids for task in store.tasks((OPEN, IN_PROGRESS)))
+    return PlanState(state, start, end, count)
 
 
 NO_PLAN = object()
 
 
-def status_heading(now: datetime, approved: datetime | None | object = NO_PLAN) -> str:
-    """Zeitpunkt der Abfrage; mit ``approved`` (auch None) samt Stand der Freigabe."""
+def status_heading(
+    now: datetime, approved: datetime | None | object = NO_PLAN, plan: PlanState | None = None
+) -> str:
+    """Zeitpunkt der Abfrage; mit ``approved`` (auch None) samt Stand der Freigabe.
+
+    Wartet ein Plan auf Freigabe (``plan``), steht das anstelle der letzten
+    Freigabe. Eine ungeplante Woche steht hier nicht: Die Ueberschrift geht in
+    die Messung ein (``fakten``), und deren Zahlen sollen gleich bleiben.
+    """
     stand = f"Stand {WEEKDAYS[now.weekday()]} {now:%d.%m.%Y, %H:%M} Uhr"
     if approved is NO_PLAN:
         return stand
-    plan = f"Plan abgesegnet am {approved:%d.%m. %H:%M}" if approved else "Plan noch nicht abgesegnet"
-    return f"{stand} ({plan})"
+    if plan is not None and plan.state == WAITING:
+        return f"{stand} ({plan.banner()})"
+    text = f"Plan abgesegnet am {approved:%d.%m. %H:%M}" if approved else "Plan noch nicht abgesegnet"
+    return f"{stand} ({text})"
 
 
 def _label(profile: Profile, context: str) -> str:
@@ -181,7 +242,7 @@ def instructions(ctx: RunContext[StatusDeps]) -> str:
     deps = ctx.deps
     items = next_tasks(deps.store, deps.now)
     item = deps.item = next_task(deps.store, deps.now)
-    heading = status_heading(deps.now, approved_at(deps.store))
+    heading = status_heading(deps.now, approved_at(deps.store), plan_state(deps.store, deps.now.date()))
     if item is None:
         deps.notes[heading] = ["Es steht keine Aufgabe an."]
         facts = "Es steht keine Aufgabe an."
