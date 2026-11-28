@@ -1,12 +1,15 @@
 """Tests fuer den Asana-Spiegel gegen ein nachgebautes Asana, ohne Netz."""
 
 import os
+import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest import mock
 
 os.environ["LOCAL_AGENTS_ASANA_DB"] = "/gibt/es/nicht/asana.db"  # nie den echten Spiegel lesen
 
-from local_agents import asana_mirror, search  # noqa: E402
+from local_agents import asana_mirror, freshness, search  # noqa: E402
 from local_agents.asana_mirror import Mirror, sync  # noqa: E402
 from local_agents.asana_source import AsanaAccessError  # noqa: E402
 from local_agents.profile import Context, Profile  # noqa: E402
@@ -162,6 +165,28 @@ class TestSync(MirrorCase):
         asana = FakeAsana([task("1", "Angebot prüfen")], followed=[])
         sync(self.mirror, asana, NOW)
         self.assertEqual({path.split("/")[1] for path, _ in asana.calls}, {"users", "tasks", "workspaces"})
+
+    def test_sync_after_an_action_is_recorded_as_terminal(self) -> None:
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.dict(os.environ, {"LOCAL_AGENTS_ASANA_DB": str(folder / "asana.db")}))
+        store = Store(":memory:")
+        self.addCleanup(store.close)
+        asana = FakeAsana([task("1", "Angebot prüfen")], followed=[])
+        # Ohne Spiegel-Datei: nichts, auch keine Datei.
+        asana_mirror.refresh_after_action(asana, NOW, store)
+        self.assertEqual((asana.calls, freshness.read_all(store)), ([], []))
+        self.assertFalse((folder / "asana.db").exists())
+        Mirror().close()
+        asana_mirror.refresh_after_action(asana, NOW, store)
+        state = freshness.find(freshness.read_all(store), freshness.ASANA, freshness.TERMINAL)
+        self.assertEqual((state.ok, state.detail), (True, "Voller Abgleich: 1 neu, 0 geändert, 0 unverändert, 0 entfernt."))
+
+        def refused(path: str, params: dict) -> dict:
+            raise AsanaAccessError("Asana lehnt das Token ab (abgelaufen oder falsch). (HTTP 401 bei /users/me)")
+
+        asana_mirror.refresh_after_action(refused, NOW + timedelta(minutes=5), store)  # wirft nicht
+        state = freshness.find(freshness.read_all(store), freshness.ASANA, freshness.TERMINAL)
+        self.assertEqual(state.error_kind, freshness.ACCESS)
 
     def test_age(self) -> None:
         self.assertEqual(asana_mirror.age_text(None, NOW), "noch nie abgeglichen")

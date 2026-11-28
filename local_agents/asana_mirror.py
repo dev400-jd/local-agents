@@ -446,6 +446,25 @@ def status_line(mirror: Mirror, now: datetime) -> str:
     )
 
 
+def refresh_after_action(transport: Transport, now: datetime, store: freshness.Target = Store) -> None:
+    """Gleicht den Spiegel nach einer Aktion in Asana ab, damit Abfragen die Aenderung gleich kennen.
+
+    Fuer Asana steuern (``/asana`` und ``asana_actions``). Ohne Spiegel-Datei tut
+    es nichts. Das Ergebnis steht in der Frische (``asana``, ``terminal``) wie
+    beim Abgleich von Hand; fehlt der Zugang, bleibt der Spiegel, wie er ist.
+    """
+    if not mirror_path().is_file():
+        return
+    mirror = Mirror()
+    try:
+        with freshness.recording(store, freshness.ASANA, freshness.TERMINAL, now=lambda: now) as attempt:
+            attempt.detail = result_line(sync(mirror, transport, now))
+    except AsanaAccessError:
+        pass
+    finally:
+        mirror.close()
+
+
 def main(argv: list[str]) -> int:
     args = argv[1:]
     if len(args) > 1 or (args and args[0] not in ("voll", "status")):

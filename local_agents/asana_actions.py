@@ -1220,14 +1220,8 @@ def main(argv: list[str]) -> int:
         except AsanaAccessError as exc:
             print(exc, file=sys.stderr)
             return 1
-        if result == "ausgefuehrt" and asana_mirror.mirror_path().is_file():
-            mirror = asana_mirror.Mirror()
-            try:  # damit Suche und Abfragen die Aenderung gleich kennen
-                asana_mirror.sync(mirror, transport, now)
-            except AsanaAccessError:
-                pass
-            finally:
-                mirror.close()
+        if result == "ausgefuehrt":  # damit Suche und Abfragen die Aenderung gleich kennen
+            asana_mirror.refresh_after_action(transport, now)
         return 0 if result in ("ausgefuehrt", "abgebrochen", "nicht_freigegeben") else 1
     finally:
         journal.close()

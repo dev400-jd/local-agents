@@ -62,7 +62,7 @@ from local_agents.agent import format_notes
 from local_agents.asana_actions import Journal, Writer
 from local_agents.asana_attach import Finder
 from local_agents.asana_describe import Drafter
-from local_agents.asana_source import AsanaAccessError, Transport, asana_token, http_transport
+from local_agents.asana_source import Transport, asana_token, http_transport
 from local_agents.calendar_events import Event, fetch_events
 from local_agents.errors import guarded
 from local_agents.planning import week_to_plan
@@ -318,16 +318,11 @@ class AsanaTools:
 
 
 def refresh_mirror(transport: Transport, now: datetime) -> None:
-    """Gleicht den Spiegel nach einer Aktion ab, damit Abfragen die Aenderung gleich kennen (wie asana_actions)."""
-    if not asana_mirror.mirror_path().is_file():
-        return
-    mirror = asana_mirror.Mirror()
-    try:
-        asana_mirror.sync(mirror, transport, now)
-    except AsanaAccessError:
-        pass
-    finally:
-        mirror.close()
+    """Gleicht den Spiegel nach einer Aktion ab, damit Abfragen die Aenderung gleich kennen (wie asana_actions).
+
+    Das Ergebnis steht in der Frische, sonst zeigte die Fusszeile den Spiegel als veraltet.
+    """
+    asana_mirror.refresh_after_action(transport, now)
 
 
 @contextmanager
