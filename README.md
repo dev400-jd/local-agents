@@ -2195,9 +2195,16 @@ Das Programm nutzt dafür den Weg `openai-chatgpt` von Pydantic AI
   das Programm den neuen Satz sofort zurück. Geschrieben wird über das
   Security-Framework von macOS, nicht über `security`: Dessen Nachfrage nimmt
   höchstens 128 Zeichen, sein Modus über stdin höchstens eine Zeile von rund
-  4 KB, und ein Wert in den Argumenten stünde in der Prozessliste. Vertraut
-  ist der Eintrag dem Python des venv; ein anderes Programm (auch `security`
-  im Terminal) fragt macOS erst nach.
+  4 KB, und ein Wert in den Argumenten stünde in der Prozessliste.
+- **Wer den Eintrag lesen kann:** Vertraut ist er dem Programm, das ihn
+  angelegt hat. Das ist nicht das venv, sondern das Python, auf das es zeigt
+  (etwa Homebrew `python3.14`). Ohne Rückfrage lesen kann ihn also jedes
+  Skript, das mit diesem Python läuft, auch aus anderen venvs, und mit dem
+  Refresh-Token deinen Plan nutzen. Andere Programme (auch `security` im
+  Terminal) fragt macOS erst. Nach einem Update von Python fragt macOS beim
+  nächsten Zugriff wahrscheinlich erneut, auch beim Speichern erneuerter
+  Tokens; lehnst du das ab, ist die Anmeldung verbraucht (dann neu:
+  `llm anmelden chatgpt`).
 - **Was hinausgeht:** Die Anfragen gehen an die Responses-API von OpenAI
   (`api.openai.com`) mit dem Zugangstoken statt eines Schlüssels, immer
   gestreamt und mit `store=false`; `max_tokens` und `temperature` lässt der

@@ -17,8 +17,14 @@ stdin (``security -i``) hoechstens eine Zeile von rund 4 KB, und ein Wert in den
 Argumenten stuende in der Prozessliste. Anmeldedaten mit drei Tokens sind
 laenger. Deshalb spricht ``MacKeychain`` den Schluesselbund ueber das
 Security-Framework direkt an (ctypes); der Wert verlaesst den Prozess nur in den
-Schluesselbund. Vertraut ist ein so angelegter Eintrag nur dem Programm, das ihn
-angelegt hat (hier das Python des venv); ein anderes fragt macOS erst nach.
+Schluesselbund.
+
+Einschraenkung: Vertraut ist ein so angelegter Eintrag dem Programm, das ihn
+angelegt hat. Das ist nicht das venv, sondern das Python, auf das es zeigt
+(etwa Homebrew python3.14, das als dessen Python.app laeuft). Ohne Rueckfrage
+lesen kann ihn also jedes Skript, das mit diesem Python laeuft, auch aus anderen
+venvs; andere Programme (auch ``security``) fragt macOS erst. Nach einem Update
+von Python fragt macOS beim naechsten Lesen und Schreiben wahrscheinlich erneut.
 """
 
 import ctypes
