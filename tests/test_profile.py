@@ -156,7 +156,7 @@ class TestLoadProfile(unittest.TestCase):
         profile = load_profile(self.write('[planning]\nauto = false\nauto_at = "Do 9:30"\n'))
         self.assertEqual((profile.plan_auto, profile.plan_auto_at), (False, (3, 9, 30)))
         self.assertEqual(load_profile(self.write('[planning]\nauto_at = "freitag 13:00"\n')).plan_auto_at, (4, 13, 0))
-        for bad in ('"13:00"', '"fr"', '"fr 25:00"', '"fr 13:5"', '"xy 13:00"'):
+        for bad in ('"13:00"', '"fr"', '"fr 25:00"', '"fr 13:5"', '"xy 13:00"', '"mo 8:00"', '"Montag 11:00"'):
             with self.subTest(auto_at=bad), self.assertRaises(ProfileError):
                 load_profile(self.write(f"[planning]\nauto_at = {bad}\n"))
 

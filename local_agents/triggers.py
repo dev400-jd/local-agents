@@ -93,10 +93,12 @@ def window_week(now: datetime, at: tuple[int, int, int]) -> tuple[date, date] | 
     """Die Woche, die ``now`` im Fenster der Vorplanung liegt; None ausserhalb.
 
     Das Fenster reicht vom letzten Ausloesezeitpunkt ``at`` (Wochentag,
-    Stunde, Minute; Standard Freitag 13:00) bis zum Montag 10:00 danach und
-    gilt der Woche ab diesem Montag. Am Montag selbst ist das die laufende
-    Woche: So holt der Dienst eine Vorplanung nach, die der Ruhezustand
-    verschluckt hat. ``now`` ist lokale Zeit.
+    Stunde, Minute; Standard Freitag 13:00, nie Montag, das prueft das Profil)
+    bis zum Montag 10:00 danach und gilt der Woche ab diesem Montag. Am
+    Montag selbst ist das die laufende Woche: So holt der Dienst eine
+    Vorplanung nach, die der Ruhezustand verschluckt hat. Dieselbe Woche
+    liefert montags auch ``week_to_plan``; beides fuehrt zum selben Vermerk.
+    ``now`` ist lokale Zeit.
     """
     weekday, hour, minute = at
     moment = now.replace(tzinfo=None)

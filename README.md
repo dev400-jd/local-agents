@@ -831,7 +831,8 @@ Modell und nur in der lokalen Datenbank:
   Rechner da geschlafen, holt der Dienst es nach, bis Montag 10:00 (dann für
   die laufende Woche, ohne Termine, die schon begonnen haben). Montags bis
   donnerstags plant er außerdem den Rest der laufenden Woche, wenn sie
-  ungeplant ist (wie `planner_agent` ohne Frage).
+  ungeplant ist (wie `planner_agent` ohne Frage). Am Montag fällt beides
+  zusammen: dieselbe Woche, ein Vermerk.
 - **Was:** dasselbe wie `python -m local_agents.planner_agent` ohne Frage
   (`plan_range`), für den ausdrücklich berechneten Zeitraum. Die Tage gelten
   danach als geplant, auch vor dem Absegnen; der Plan wartet auf Freigabe
@@ -863,7 +864,7 @@ Einstellen im Profil, gilt ohne Neustart:
 ```toml
 [planning]
 auto = true          # false: Vorplanung aus
-auto_at = "fr 13:00" # Wochentag und Uhrzeit
+auto_at = "fr 13:00" # Wochentag (Dienstag bis Sonntag) und Uhrzeit
 ```
 
 Ob geplant wird, hängt nur an Uhrzeit und geplanten Tagen; was in Terminen

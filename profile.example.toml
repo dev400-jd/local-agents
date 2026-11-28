@@ -59,9 +59,10 @@ skip = []
 # ab (verschobene, abgesagte, neue Termine). Mit false nur beim Planen.
 sync = true
 # Der Hintergrunddienst plant die naechste Woche ohne Modell vor, ab auto_at
-# (Wochentag und Uhrzeit); hat der Rechner geschlafen, holt er es bis Montag
-# 10:00 nach, und montags bis donnerstags plant er eine ungeplante laufende
-# Woche. Absegnen bleibt bei dir. Mit false plant nur, wer den Planer aufruft.
+# (Wochentag Dienstag bis Sonntag und Uhrzeit); hat der Rechner geschlafen,
+# holt er es bis Montag 10:00 nach, und montags bis donnerstags plant er eine
+# ungeplante laufende Woche. Absegnen bleibt bei dir. Mit false plant nur, wer
+# den Planer aufruft.
 auto = true
 auto_at = "fr 13:00"
 

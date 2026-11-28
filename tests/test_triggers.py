@@ -58,10 +58,10 @@ class TestWindow(unittest.TestCase):
                 self.assertEqual(triggers.window_week(now, at), span)
 
     def test_other_trigger_days(self) -> None:
-        # Sonntagabend: die Woche ab morgen; Montag frueh: die laufende Woche.
+        # Sonntagabend: die Woche ab morgen; Donnerstag frueh: schon die naechste Woche.
         self.assertEqual(triggers.window_week(datetime(2026, 11, 29, 19, 0), (6, 18, 0)), NEXT_WEEK)
-        self.assertEqual(triggers.window_week(datetime(2026, 11, 30, 8, 30), (0, 8, 0)), NEXT_WEEK)
-        self.assertIsNone(triggers.window_week(datetime(2026, 11, 30, 7, 59), (0, 8, 0)))
+        self.assertEqual(triggers.window_week(datetime(2026, 11, 26, 9, 30), (3, 9, 30)), NEXT_WEEK)
+        self.assertIsNone(triggers.window_week(datetime(2026, 11, 26, 9, 29), (3, 9, 30)))
 
 
 class PlannerCase(unittest.TestCase):
@@ -138,7 +138,10 @@ class TestWeekPlanner(PlannerCase):
         self.assertEqual((len(self.fetched), len(self.notes)), (1, 1))
 
     def test_monday_morning_catches_up_on_the_current_week(self) -> None:
+        # Am Montag faellt das Nachholen mit der Regel "montags bis donnerstags eine
+        # ungeplante laufende Woche" zusammen: dieselbe Woche, derselbe Vermerk.
         self.now = datetime(2026, 11, 30, 9, 0)  # der Rechner schlief seit Freitag
+        self.assertEqual(triggers.window_week(self.now, PROFILE.plan_auto_at), NEXT_WEEK)
         self.events.append(meeting(date(2026, 11, 30), "08:30", "Daily"))
         self.assertTrue(self.planner().tick())
         self.assertEqual(self.fetched, [NEXT_WEEK])

@@ -229,12 +229,22 @@ def _strings(value: object, where: str) -> tuple[str, ...]:
 
 
 def _weekly(path: Path, value: object) -> tuple[int, int, int]:
-    """Wochentag und Uhrzeit aus "fr 13:00" als (Wochentag, Stunde, Minute), 0 = Montag."""
+    """Wochentag und Uhrzeit aus "fr 13:00" als (Wochentag, Stunde, Minute), 0 = Montag.
+
+    Nicht Montag: Die Vorplanung gilt der Woche ab dem naechsten Montag, und
+    montags plant der Dienst eine ungeplante laufende Woche ohnehin.
+    """
     day, _, clock = str(value).strip().partition(" ")
     hour, _, minute = clock.strip().partition(":")
     if not (day and hour.isdigit() and minute.isdigit() and int(hour) < 24 and int(minute) < 60 and len(minute) == 2):
         raise ProfileError(f'{path}: auto_at in [planning] braucht Wochentag und Uhrzeit wie "fr 13:00".')
-    return _weekday(path, day), int(hour), int(minute)
+    weekday = _weekday(path, day)
+    if weekday == 0:
+        raise ProfileError(
+            f"{path}: auto_at in [planning] darf nicht am Montag liegen: Montags plant der Dienst eine "
+            'ungeplante laufende Woche ohnehin. Dienstag bis Sonntag wählen, etwa "fr 13:00".'
+        )
+    return weekday, int(hour), int(minute)
 
 
 def _minutes(value: object) -> int:
