@@ -24,6 +24,7 @@ Was die Messung der Agenten ergeben hat, steht in
 | Asana-Quelle | `local_agents/asana_source.py` | liest Erwähnungen über die Asana-API |
 | Planungs-Agent | `local_agents/planner_agent.py` | leitet aus Terminen Aufgaben mit Fertig-bis-Datum ab |
 | Agenten-Datenbank | `local_agents/store.py` | SQLite-Datei mit Terminen, Aufgaben und Läufen |
+| SQLite-Verbindung | `local_agents/db.py` | öffnet alle Datenbanken im WAL-Modus, damit Dienst und Terminal gleichzeitig zugreifen |
 | Aufgaben-Befehl | `local_agents/tasks.py` | Aufgaben ansehen und abhaken |
 | Kalenderabgleich | `local_agents/sync.py` | bringt die Datenbank vor jedem Lesen auf den Stand des Kalenders |
 | Kalenderwache | `local_agents/watch.py` | Hintergrunddienst: gleicht ab, sobald sich der Kalender ändert |
@@ -786,8 +787,9 @@ Was dabei zu beachten ist:
 - **Mitteilungen:** Sie laufen über `osascript`; sind Mitteilungen dafür in
   den Systemeinstellungen abgeschaltet, bleibt nur das Protokoll.
 - **Gleichzeitige Zugriffe:** Schreibt gerade ein anderer Agent in die
-  Datenbank, überspringt die Wache den Abgleich und holt ihn beim nächsten
-  Anlass nach.
+  Datenbank, wartet die Wache bis zu zehn Sekunden (WAL-Modus, siehe
+  [Die Datenbank](#die-datenbank)). Reicht das nicht, überspringt sie den
+  Abgleich und holt ihn beim nächsten Anlass nach.
 - **Nach einem Umzug des Repos** oder einer neuen `.venv` einmal neu
   `einrichten`, weil der Dienst den Pfad zu Python enthält.
 
@@ -815,9 +817,17 @@ eine Aufgabe, daran erkennt der Planungs-Agent, was schon da ist.
 
 Andere Agenten greifen über `local_agents/store.py` zu (`Store().tasks(...)`,
 `set_status`, `start_run`). Direkt hineinsehen geht mit
-`sqlite3 ~/.local/share/local-agents/agents.db "select * from tasks"`. Zum
-Zurücksetzen die Datei löschen. Die Agenten laufen nacheinander; gleichzeitige
-Schreiber sind nicht vorgesehen.
+`sqlite3 ~/.local/share/local-agents/agents.db "select * from tasks"`.
+
+Alle Dateien des Projekts (`agents.db`, `asana.db`, `search.db`) öffnet
+`local_agents/db.py` im WAL-Modus von SQLite. Hintergrunddienst und ein Agent
+im Terminal greifen so gleichzeitig zu: Wer liest, sperrt keinen Schreiber,
+und ein zweiter Schreiber wartet bis zu zehn Sekunden, statt mit „database is
+locked" abzubrechen. Im Betrieb liegen deshalb neben jeder Datei
+`<datei>-wal` und `<datei>-shm`. Zum Zurücksetzen erst den Dienst stoppen
+(`.venv/bin/python -m local_agents.watch entfernen`), dann die Datei samt
+`-wal` und `-shm` löschen. Bleiben die beiden liegen, kann SQLite sie auf die
+neue Datei anwenden.
 
 ## Status-Agent
 

@@ -11,8 +11,8 @@ Sieben Tabellen:
 - ``preferences``: Vorgaben des Nutzers fuer einzelne Agenten, aus seinen Korrekturen.
 - ``runs``: Protokoll, welcher Agent wann lief.
 
-Die Datei liegt ausserhalb des Repos (Termintitel, Kundennamen). Agenten laufen
-nacheinander; gleichzeitige Schreiber sind nicht vorgesehen.
+Die Datei liegt ausserhalb des Repos (Termintitel, Kundennamen). Sie laeuft im
+WAL-Modus (``db.py``): Hintergrunddienst und Terminal greifen gleichzeitig zu.
 """
 
 import json
@@ -21,6 +21,8 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
+
+from local_agents.db import connect
 
 DEFAULT_DB_PATH = Path.home() / ".local" / "share" / "local-agents" / "agents.db"
 
@@ -170,8 +172,7 @@ class Store:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         # Pydantic AI fuehrt Werkzeuge in einem eigenen Thread aus; die Agenten
         # laufen aber nacheinander, also greift immer nur ein Thread zu.
-        self.db = sqlite3.connect(str(path), check_same_thread=False)
-        self.db.row_factory = sqlite3.Row
+        self.db = connect(path, cross_thread=True)
         self.db.execute("PRAGMA foreign_keys = ON")
         self.db.executescript(SCHEMA)
         # Datenbanken aus der Zeit vor der Spalte nachziehen.

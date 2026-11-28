@@ -49,6 +49,7 @@ import numpy as np
 
 from local_agents import documents, stories
 from local_agents.asana_mirror import Mirror, mirror_path
+from local_agents.db import connect
 from local_agents.meeting_types import BY_ID
 from local_agents.profile import Profile, ProfileError, load_profile
 from local_agents.planner_agent import MOVE
@@ -577,8 +578,7 @@ class Index:
         path = index_path() if path is None else path
         if str(path) != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(str(path))
-        self.db.row_factory = sqlite3.Row
+        self.db = connect(path)
         if self.db.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
             self.db.executescript(DROP)
             self.db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")

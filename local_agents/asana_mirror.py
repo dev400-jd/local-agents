@@ -25,7 +25,6 @@ wie der letzte Abgleich.
 
 import json
 import os
-import sqlite3
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -40,6 +39,7 @@ from local_agents.asana_source import (  # noqa: F401  (Transport wird von watch
     http_transport,
     plain_text,
 )
+from local_agents.db import connect
 from local_agents.store import db_path
 
 COMPLETED_DAYS = 90  # so lange bleiben erledigte Aufgaben im Spiegel
@@ -141,8 +141,7 @@ class Mirror:
         path = mirror_path() if path is None else path
         if str(path) != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(str(path))
-        self.db.row_factory = sqlite3.Row
+        self.db = connect(path)
         self.db.execute("PRAGMA foreign_keys = ON")
         self.db.executescript(SCHEMA)
 
