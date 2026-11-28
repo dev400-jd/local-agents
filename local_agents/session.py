@@ -26,7 +26,8 @@ ein Lauf ``einstieg`` im Protokoll.
 Ein- und Ausgabe laufen ueber einen schmalen Kanal (``Channel``): ``say``,
 ``ask_text``, ``choose`` und ``approve``. Eine Freigabe ist eine Karte mit
 festen Woertern je Option, denn "a" heisst bei einer Nachricht "ablehnen", bei
-Anhaengen dagegen "alle". Ohne Terminal lehnt der Kanal jede Freigabe ab.
+Anhaengen dagegen "alle". Ohne Terminal (Ein- oder Ausgabe umgeleitet) lehnt
+der Kanal jede Freigabe ab, auch beim Aufruf ``python -m local_agents.session``.
 Eine spaetere Oberflaeche braucht nur einen weiteren Kanal.
 """
 
@@ -641,16 +642,36 @@ COMMANDS = (
 BY_NAME = {command.name: command for command in COMMANDS}
 
 
-def main(argv: list[str]) -> int:
+def terminal() -> bool:
+    """Ob Ein- und Ausgabe an einem Terminal haengen; nur dann gibt es Freigaben."""
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def main(
+    argv: list[str],
+    *,
+    interactive: Callable[[], bool] = terminal,
+    profile: Profile | None = None,
+    store: Store | None = None,
+    now: Callable[[], datetime] = datetime.now,
+    **options,
+) -> int:
+    """Die Sitzung im Terminal. Mit umgeleiteter Ein- oder Ausgabe (Pipe, Datei) lehnt sie jede Freigabe ab.
+
+    ``options`` gehen an ``Session`` (in Tests: Modelle, Kalender, Asana).
+    """
     if len(argv) > 1:
         print(__doc__, file=sys.stderr)
         return 2
-    profile = load_profile()
-    store = Store()
+    profile = profile or load_profile()
+    own_store = store is None
+    store = Store() if own_store else store
     try:
-        return Session(TerminalChannel(), datetime.now, store, profile).run()
+        channel = TerminalChannel(interactive=interactive())
+        return Session(channel, now, store, profile, **options).run()
     finally:
-        store.close()
+        if own_store:
+            store.close()
 
 
 if __name__ == "__main__":

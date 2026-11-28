@@ -1,5 +1,7 @@
 """Tests fuer die Sitzung „Mein Tag“: geskriptete Eingaben, geskriptete Modelle, eigene Datenbank."""
 
+import contextlib
+import io
 import os
 import tempfile
 import unittest
@@ -312,6 +314,40 @@ class TestAsana(SessionCase):
         self.session(Script()).execute("/asana")
         self.assertIn("Was soll in Asana geschehen?", self.text())
         self.assertEqual(self.calls, [])
+
+
+class TestMain(SessionCase):
+    """Der echte Aufruf ``session.main``: Mit gepipter Eingabe wird nichts freigegeben."""
+
+    def test_piped_input_approves_nothing(self) -> None:
+        self.plan(STEERING)
+        self.models["nachricht"] = writing(GOOD)
+        self.models["asana_aktion"] = wishing({"aktion": "abschliessen", "aufgabe": "Angebot prüfen"})
+        asana, journal = FakeAsana(), Journal(":memory:")
+        self.addCleanup(journal.close)
+        tools = session.AsanaTools(asana.read, asana.write, journal)
+        asked: list[str] = []
+
+        class Chat:
+            def ask(self, question: str) -> ask.Answer:
+                asked.append(question)
+                return ask.Answer("Antwort", ask.CODE, ask.Selection())
+
+        piped = io.StringIO("\n\n/asana Schließe Angebot prüfen ab\nj\n/ende\n")
+        out = io.StringIO()
+        with mock.patch("sys.stdin", piped), contextlib.redirect_stdout(out):
+            code = session.main(
+                ["local_agents.session"], profile=self.profile, store=self.store, now=lambda: NOW,
+                model_for=self.model_for, fetch=self.fetch, mirror=None,
+                copy=lambda text: self.copied.append(text) or True,
+                asana=lambda profile: nullcontext(tools), conversation=lambda meeting: Chat(),
+            )
+        self.assertEqual(code, 0)
+        move = self.task(MOVE)
+        self.assertEqual((move.status, move.result, self.copied), (IN_PROGRESS, GOOD, []))  # Entwurf nur gespeichert
+        self.assertEqual(asana.written, [])
+        self.assertEqual(out.getvalue().count(session.REFUSED), 2)
+        self.assertEqual(asked, ["j"])  # das j aus der Pipe ist keine Freigabe, nur Text
 
 
 class TestAttachGuard(AttachCase):

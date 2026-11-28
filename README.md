@@ -186,9 +186,12 @@ Was der Code dabei festhält:
   `j` aus, Enter und `n` brechen ab. Bei Anhängen gilt als Auswahl nur „alle“
   oder Nummern wie `1,3`, danach noch einmal `j`: Ein eingeübtes `a` (bei
   Nachrichten „ablehnen“) hängt so nie alle Dateien an.
-- **Keine Freigabe ohne Terminal:** Ohne Terminal steht „Nicht ausgeführt:
-  Ohne Terminal gibt es keine Freigabe.“ da. `python -m local_agents` ohne
-  Terminal zeigt deshalb nur die Tagesansicht.
+- **Keine Freigabe ohne Terminal:** `python -m local_agents` ohne Terminal
+  zeigt nur die Tagesansicht. Wird die Sitzung direkt mit umgeleiteter Ein-
+  oder Ausgabe gestartet (etwa `… | python -m local_agents.session`), lehnt sie
+  jede Freigabe ab („Nicht ausgeführt: Ohne Terminal gibt es keine
+  Freigabe.“): Ein `j` aus der Pipe führt in Asana nichts aus, ein Enter
+  übernimmt keinen Entwurf.
 - **Vorgetippte Tasten zählen nicht:** Vor jeder Freigabe verwirft die Sitzung,
   was getippt wurde, während etwa das Modell noch schrieb; ein zweites Enter
   übernimmt also keinen Entwurf, den du noch nicht gesehen hast.
