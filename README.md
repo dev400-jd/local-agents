@@ -886,17 +886,18 @@ verdeckt, dass der Dienst seit Tagen scheitert.
 | `plan` | die Vorplanung im Dienst als `dienst` |
 | `dienst` | Herzschlag der Wache, jede Minute, mit PID (und „im Vordergrund", wenn sie nicht unter launchd läuft) |
 
-Eingetragen wird jeder Versuch: ein Erfolg mit Zeitpunkt und einer
-Kurzangabe nur aus Zahlen (`1 Termin verschoben, 1 Aufgabe angepasst.`), ein
-Fehlschlag mit Art und Text. Ist noch nichts geplant, fragt der Abgleich den
-Kalender gar nicht; dann steht `nicht gelesen, noch nichts geplant` da, und
-der Dienst prüft wenigstens die Kalenderfreigabe (ohne sie: `zugang`). Die Arten: `offline` (Netz oder Gegenstelle
-nicht erreichbar, ein späterer Versuch kann gelingen), `zugang` (Freigabe
-oder Token fehlt, Asana lehnt das Token ab oder verweigert den Zugriff, HTTP
-401 und 403: du musst handeln), `wartet` (Datenbank gerade belegt), `fehler`
-(alles andere, auch eine andere Antwort von Asana wie HTTP 404; Handeln ist
-erst nötig, wenn die Quelle dadurch veraltet) und `aus` (abgeschaltet). Ein Fehler beim Eintragen
-hält keinen Abgleich auf.
+Eingetragen wird jeder Versuch: ein Erfolg mit Zeitpunkt und einer Kurzangabe
+nur aus Zahlen (`1 Termin verschoben, 1 Aufgabe angepasst.`), ein Fehlschlag
+mit Art und Text. Ist noch nichts geplant, fragt der Abgleich den Kalender
+gar nicht; dann steht `nicht gelesen, noch nichts geplant` da, und der Dienst
+prüft wenigstens die Kalenderfreigabe (ohne sie: `zugang`). Die Arten:
+`offline` (Netz oder Gegenstelle nicht erreichbar, ein späterer Versuch kann
+gelingen), `zugang` (Freigabe oder Token fehlt, Asana lehnt das Token ab oder
+verweigert den Zugriff, HTTP 401 und 403: du musst handeln), `wartet`
+(Datenbank gerade belegt), `fehler` (alles andere, auch eine andere Antwort
+von Asana wie HTTP 404; Handeln ist erst nötig, wenn die Quelle dadurch
+veraltet) und `aus` (abgeschaltet). Ein Fehler beim Eintragen hält keinen
+Abgleich auf.
 
 Für eine Fußzeile fasst `freshness.status_line(store, now)` das in höchstens
 80 Zeichen zusammen, Probleme zuerst:
@@ -910,10 +911,10 @@ Zusatz in Klammern kommt vom jüngsten Versuch. Ein Abgleich im Terminal
 verdeckt aber keinen gestörten Dienst: Fehlt dem laufenden Dienst der Zugang,
 ist sein Abgleich gestört oder ist er seit über 6 Stunden offline, steht das
 trotzdem als Problem da, etwa `Kalender 1 Min (Dienst: zugang)`. „Dienst aus"
-steht vorn, wenn seit drei Minuten kein Herzschlag kam. `(veraltet)` heißt: älter als
-45 Minuten (Kalender) oder 2 Stunden (Asana). Am Ende steht der Stand des
-Plans („Plan wartet auf Freigabe", „Woche nicht geplant"). Wird die Zeile zu
-lang, fallen zuerst Quellen ohne Problem weg.
+steht vorn, wenn seit drei Minuten kein Herzschlag kam. `(veraltet)` heißt:
+älter als 45 Minuten (Kalender) oder 2 Stunden (Asana). Am Ende steht der
+Stand des Plans („Plan wartet auf Freigabe", „Woche nicht geplant"). Wird die
+Zeile zu lang, fallen zuerst Quellen ohne Problem weg.
 
 #### Stand prüfen: `watch status`
 
@@ -948,8 +949,8 @@ Index und Terminal-Zeilen stehen nur zur Information da.
 | 2 | nicht eingerichtet, nicht geladen oder seit über 3 Minuten kein Lebenszeichen (Herzschlag) |
 
 Asana mit `sync_minutes = 0` und die Vorplanung mit `auto = false` werden
-nicht bewertet. Direkt nach dem Aufwachen
-kann für eine Minute Exit 2 stehen, bis der Dienst wieder schlägt.
+nicht bewertet. Direkt nach dem Aufwachen kann für eine Minute Exit 2 stehen,
+bis der Dienst wieder schlägt.
 
 ### Die Datenbank
 
