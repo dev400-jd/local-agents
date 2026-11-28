@@ -61,6 +61,11 @@ GOOD = (
 )
 
 
+def meeting_at(event: Event, start: datetime) -> Event:
+    """Derselbe Termin (gleiche uid) zu einer anderen Zeit."""
+    return meeting(start, event.title)
+
+
 def writing(text: str) -> FunctionModel:
     return FunctionModel(lambda messages, info: ModelResponse(parts=[TextPart(text)]))
 
@@ -503,6 +508,22 @@ class TestCommands(SessionCase):
         self.assertIn(f"Entfernt: #{second.id}", self.text())
         self.assertIn("Bemerkung #99 gibt es nicht.", self.text())
         self.assertEqual(self.calls, [])
+
+    def test_tasks_follow_the_calendar(self) -> None:
+        self.plan(STEERING)
+        clock = [NOW]
+        channel = session.TerminalChannel(Script(), self.printed.append, discard=lambda: None)
+        meeting = session.Session(channel, lambda: clock[0], self.store, self.profile, self.model_for,
+                                  fetch=self.fetch, mirror=None)
+        meeting.execute("/heute")
+        self.calendar = [meeting_at(STEERING, datetime(2026, 12, 3, 14, 0))]  # verschoben auf Donnerstag
+        clock[0] = NOW + session.REFRESH_AFTER + timedelta(minutes=1)
+        self.printed.clear()
+        meeting.execute("/aufgaben")
+        text = self.text()
+        self.assertIn("verschoben: Steuerkreis intern", text)
+        self.assertLess(text.index("Kalender abgeglichen"), text.index("Vorbereitung"))  # erst abgleichen, dann zeigen
+        self.assertIn("Do 03.12. 14:00", text)
 
     def test_free_text_is_a_read_only_question_with_history(self) -> None:
         built: list[object] = []

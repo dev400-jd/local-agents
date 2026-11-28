@@ -174,7 +174,7 @@ Danach:
 | `/weiter` | nächste Aufgabe als Karte (wie Enter) | Entwurf oder Einordnung |
 | `/heute` | Tagesansicht, gleicht vorher den Kalender ab | nie |
 | `/plan` | Ist der Zeitraum, um den es gerade geht, ungeplant, plant ihn der Code (wie `planner_agent` ohne Frage); sonst zeigt er den Plan, der auf Freigabe wartet. Dann Kurzfassung und Rückfrage: Enter, `j` oder „passt“ segnet ab, `s` lässt den Plan warten | nur bei einer Änderung |
-| `/aufgaben [alle]` | offene Aufgaben, mit `alle` auch erledigte | nie |
+| `/aufgaben [alle]` | offene Aufgaben, mit `alle` auch erledigte; gleicht vorher den Kalender ab (höchstens alle 10 Minuten) | nie |
 | `/erledigt N` | Aufgabe #N abhaken | nie |
 | `/notizen [Text]` | offene Bemerkungen; mit Text eine neue, wie beim [Scrum Master](#scrum-master-agent). Der Text wird immer vermerkt, auch mit „entfernen“ darin; `/notizen entfernen N` nimmt nur Bemerkung #N zurück | nur mit Text |
 | `/asana <Satz>` | eine Aktion in Asana wie [Asana steuern](#asana-steuern); auch `/asana rueckgaengig` und `/asana protokoll` | Satz übersetzen |

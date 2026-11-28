@@ -617,6 +617,8 @@ class Session:
             self.channel.say(f"Noch auf Freigabe wartet: {names}. Absegnen mit /plan")
 
     def show_tasks(self, argument: str = "") -> None:
+        """Die Aufgaben wie ``python -m local_agents.tasks``: vorher den Kalender abgleichen (hoechstens alle 10 Min)."""
+        self.refresh()
         statuses = None if argument == "alle" else (OPEN, IN_PROGRESS)
         self.channel.say(task_list.format_tasks(self.store.tasks(statuses), self.profile))
 
