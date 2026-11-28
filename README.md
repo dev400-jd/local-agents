@@ -174,7 +174,11 @@ dann neu.
 
 **Fehlerbilder**
 
-- „Kein Zugriff auf den Kalender": Schritt 2 fehlt.
+- „Kein Zugriff auf den Kalender": Schritt 2 fehlt. Dahinter steht, was
+  macOS meldet: „Die Freigabe ist verweigert", „Der Zugriff ist
+  eingeschränkt" (Richtlinie) oder „Freigegeben ist nur „Termine
+  hinzufügen“" (dann auf „Vollzugriff" umstellen). Lehnt macOS eine Anfrage
+  ab, folgt der Grund als „macOS meldet: …".
 - „Keine Termine im Zeitraum", obwohl Termine existieren: Schritt 1 fehlt oder
   die Synchronisierung läuft noch; in der App „Kalender" nachsehen.
 
@@ -617,6 +621,20 @@ Was dabei zu beachten ist:
   Python eine eigene Freigabe. macOS fragt beim ersten Start danach; zu sehen
   unter Systemeinstellungen → Datenschutz & Sicherheit → Kalender. Fehlt sie,
   meldet die Wache das einmal und beendet sich.
+- **Kalenderzugriff im Dauerbetrieb:** Vom 17. bis 27.11. hat die laufende
+  Wache 106-mal „Kein Zugriff auf den Kalender" gemeldet, obwohl die Freigabe
+  bestand; nach jedem Neustart ging es wieder. Gefunden und behoben ist ein
+  Speicherleck: Ein Python-Prozess ohne Cocoa-Oberfläche gibt
+  Objective-C-Objekte, die EventKit
+  „zur späteren Freigabe" zurückgibt, nie frei, auch nicht, während die Wache
+  auf Kalendermeldungen wartet (mit PyObjC 13 nachgeprüft). So blieb jeder
+  Abruf mit seinem `EKEventStore` und allen Terminen bis zum Prozessende
+  liegen, alle 30 Minuten und nach jeder Kalenderänderung ein weiterer. Jetzt
+  läuft jeder Zugriff in einem eigenen Autorelease-Pool. Außerdem fragt der
+  Abruf macOS nicht mehr jedes Mal nach der Freigabe, sondern liest nur den
+  Status; gefragt wird nur, solange noch nicht entschieden ist. Dass die
+  liegen gebliebenen Stores den Zugriff blockiert haben, ist wahrscheinlich,
+  aber nicht bewiesen.
 - **Verzögerung:** Die Meldung kommt erst, wenn macOS die Änderung vom
   Exchange-Konto geholt hat, je nach Konto Sekunden bis Minuten.
 - **Mitteilungen:** Sie laufen über `osascript`; sind Mitteilungen dafür in

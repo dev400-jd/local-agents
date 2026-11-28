@@ -1,6 +1,8 @@
 """Tests fuer die Kalenderwache: Zeitpunkt des Abgleichs, Meldungen, Dienstbeschreibung."""
 
 import dataclasses
+import gc
+import importlib.util
 import sqlite3
 import subprocess
 import tempfile
@@ -8,7 +10,7 @@ import unittest
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from local_agents import watch
+from local_agents import calendar_events, watch
 from local_agents.asana_mirror import Mirror
 from local_agents.asana_source import AsanaAccessError
 from local_agents.calendar_events import CalendarAccessError, Event
@@ -71,6 +73,114 @@ class TestWatcher(unittest.TestCase):
         self.assertTrue(self.at(100))
         self.assertFalse(self.at(150))
         self.assertTrue(self.at(200))
+
+
+class FakeKit:
+    """Ersatz fuer EventKit: Freigabestatus und Antwort von macOS auf die Anfrage."""
+
+    EKEntityTypeEvent = 0
+
+    def __init__(self, status: int, granted: bool = False, error=None, answers: bool = True) -> None:
+        kit = self
+
+        class EKEventStore:
+            @staticmethod
+            def authorizationStatusForEntityType_(entity: int) -> int:
+                return kit.status
+
+        self.EKEventStore = EKEventStore
+        self.status, self.granted, self.error, self.answers = status, granted, error, answers
+        self.requests = 0
+
+    def store(self):
+        kit = self
+
+        class Store:
+            def requestFullAccessToEventsWithCompletion_(self, handler) -> None:
+                kit.requests += 1
+                if kit.answers:
+                    handler(kit.granted, kit.error)
+
+        return Store()
+
+
+class FakeNSError:
+    def localizedDescription(self) -> str:
+        return "Zugriff abgelehnt"
+
+    def domain(self) -> str:
+        return "EKErrorDomain"
+
+    def code(self) -> int:
+        return 29
+
+
+class TestCalendarAccess(unittest.TestCase):
+    def check(self, kit: FakeKit) -> str:
+        try:
+            calendar_events._request_access(kit, kit.store(), wait=0.01)
+        except CalendarAccessError as exc:
+            return str(exc)
+        return ""
+
+    def test_granted_access_asks_macos_nothing(self) -> None:
+        kit = FakeKit(calendar_events.FULL_ACCESS)
+        self.assertEqual(self.check(kit), "")
+        self.assertEqual(kit.requests, 0)
+
+    def test_denied_access_names_the_status_without_asking(self) -> None:
+        kit = FakeKit(calendar_events.DENIED)
+        text = self.check(kit)
+        self.assertTrue(text.startswith("Kein Zugriff auf den Kalender."))
+        self.assertTrue(text.endswith("Die Freigabe ist verweigert."))
+        self.assertEqual(kit.requests, 0)
+        self.assertIn("„Vollzugriff“", self.check(FakeKit(calendar_events.WRITE_ONLY)))
+
+    def test_open_question_is_asked_once(self) -> None:
+        kit = FakeKit(calendar_events.NOT_DETERMINED, granted=True)
+        self.assertEqual(self.check(kit), "")
+        self.assertEqual(kit.requests, 1)
+
+    def test_refusal_carries_the_reason_from_macos(self) -> None:
+        text = self.check(FakeKit(calendar_events.NOT_DETERMINED, error=FakeNSError()))
+        self.assertTrue(text.startswith("Kein Zugriff auf den Kalender."))
+        self.assertTrue(text.endswith("macOS meldet: Zugriff abgelehnt (EKErrorDomain 29)."))
+        self.assertEqual(self.check(FakeKit(calendar_events.NOT_DETERMINED, answers=False)), "Keine Antwort auf die Kalenderfreigabe.")
+
+    @unittest.skipUnless(importlib.util.find_spec("objc"), "nur mit PyObjC")
+    def test_released_frees_what_the_block_autoreleases(self) -> None:
+        # Ohne eigenen Pool gibt ein Python-Prozess ohne Cocoa-Oberflaeche solche
+        # Objekte nie frei; so wuchs die Wache mit jedem Kalenderabruf.
+        from Foundation import NSArray
+
+        probe = pool_probe()
+        before = len(FREED)
+        with calendar_events.released():
+            for _ in range(3):
+                self.assertEqual(len(NSArray.arrayWithObject_(probe.alloc().init())), 1)
+        gc.collect()
+        self.assertEqual(len(FREED) - before, 3)
+
+
+FREED: list[int] = []
+
+
+def pool_probe():
+    """Objective-C-Klasse, die ihre Freigabe in FREED vermerkt (einmal je Prozess angelegt)."""
+    import objc
+    from Foundation import NSObject
+
+    try:
+        return objc.lookUpClass("LocalAgentsPoolProbe")
+    except objc.nosuchclass_error:
+        pass
+
+    class LocalAgentsPoolProbe(NSObject):
+        def dealloc(self) -> None:
+            FREED.append(1)
+            objc.super(LocalAgentsPoolProbe, self).dealloc()
+
+    return LocalAgentsPoolProbe
 
 
 class TestReporter(unittest.TestCase):
