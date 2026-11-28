@@ -676,14 +676,16 @@ Anmeldung und wird nach einem Absturz neu gestartet. launchd ruft dazu
 Wache zum Neustart, wenn der Kalenderzugriff verloren geht (unten). Das
 Protokoll steht in `~/Library/Logs/local-agents/watch.log`.
 
-Hat sich etwas geändert, zeigt die Wache eine macOS-Mitteilung mit denselben
-Zeilen wie der Abgleich im Terminal. Einstellungen im Profil, sie gelten ohne
-Neustart:
+Hat sich etwas geändert, zeigt die Wache eine macOS-Mitteilung nur mit
+Zahlen, etwa `1 Termin verschoben, 1 Aufgabe angepasst.`, nie mit
+Termintiteln: Mitteilungen stehen auch auf dem Sperrbildschirm. Welcher
+Termin wohin verschoben wurde, steht nur im Protokoll auf diesem Rechner.
+Einstellungen im Profil, sie gelten ohne Neustart:
 
 ```toml
 [watch]
 notify = true    # macOS-Mitteilung
-speak = false    # zusätzlich vorlesen (Stimme aus [voice])
+speak = false    # zusätzlich vorlesen (Stimme aus [voice]), ebenfalls nur die Zahlen
 ```
 
 Den [Asana-Spiegel](#asana-spiegel) hält die Wache beim Start und danach

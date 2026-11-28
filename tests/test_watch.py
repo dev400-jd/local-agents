@@ -256,21 +256,14 @@ class TestReporter(unittest.TestCase):
         store.close()
         self.assertEqual(self.reporter()(), watch.READ)
 
-    def test_moved_meeting_is_notified_and_logged(self) -> None:
+    def test_moved_meeting_is_notified_with_numbers_and_logged_with_the_title(self) -> None:
         self.events = [meeting(19, "14:00", "Review", uid="r")]
         self.reporter()()
-        self.assertEqual(
-            self.notes,
-            [
-                (
-                    "Kalender abgeglichen",
-                    "1 Termin verschoben, 1 Aufgabe angepasst.\n"
-                    "verschoben: Review von Di 17.11. 10:00 auf Do 19.11. 14:00",
-                )
-            ],
-        )
+        # Die Mitteilung nennt nur Zahlen (Entscheidung 4), der Titel steht nur im Protokoll.
+        self.assertEqual(self.notes, [("Kalender abgeglichen", "1 Termin verschoben, 1 Aufgabe angepasst.")])
         self.assertEqual(self.said, [])
         self.assertTrue(self.log[0].startswith("16.11. 08:00 Kalender abgeglichen: 1 Termin verschoben"))
+        self.assertIn("verschoben: Review von Di 17.11. 10:00 auf Do 19.11. 14:00", self.log[1])
         store = Store(self.path)
         self.addCleanup(store.close)
         self.assertEqual(store.tasks()[0].title, "Vorbereitung: Review (Do 19.11. 14:00)")
@@ -279,13 +272,8 @@ class TestReporter(unittest.TestCase):
         self.events = [meeting(19, "14:00", "Review", uid="r")]
         self.reporter(dataclasses.replace(PROFILE, watch_speak=True, watch_notify=False))()
         self.assertEqual(self.notes, [])
-        self.assertEqual(
-            self.said,
-            [
-                "Dein Kalender hat sich geändert: 1 Termin verschoben, 1 Aufgabe angepasst. "
-                "Verschoben: Review von Di 17.11. 10:00 auf Do 19.11. 14:00."
-            ],
-        )
+        self.assertEqual(self.said, ["Dein Kalender hat sich geändert: 1 Termin verschoben, 1 Aufgabe angepasst."])
+        self.assertNotIn("Review", " ".join(self.said))
 
     def test_empty_calendar_is_logged_and_left_to_the_service(self) -> None:
         self.events = []

@@ -68,7 +68,7 @@ auto_at = "fr 13:00"
 # Kalenderwache (python -m local_agents.watch): gleicht ab, sobald sich der
 # Kalender aendert, und meldet, was sich geaendert hat.
 [watch]
-notify = true    # macOS-Mitteilung
+notify = true    # macOS-Mitteilung, nur mit Zahlen, ohne Termintitel
 speak = false    # zusaetzlich vorlesen
 
 # Asana-Spiegel (python -m local_agents.asana_mirror): Die Wache gleicht ihn im

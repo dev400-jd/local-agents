@@ -24,8 +24,10 @@ Wache nicht: eine Zeile im Protokoll, neuer Versuch nach 5, 10, 20 Minuten.
 Auch jede andere unerwartete Ausnahme in einem Abgleich landet mit Traceback
 im Protokoll, und die Wache laeuft weiter.
 
-Hat sich im Kalender etwas geaendert, erscheint eine macOS-Mitteilung; mit ``speak = true``
-unter ``[watch]`` im Profil wird sie auch vorgelesen. Alles bleibt auf dem Rechner.
+Hat sich im Kalender etwas geaendert, erscheint eine macOS-Mitteilung nur mit
+Zahlen, ohne Termintitel; mit ``speak = true`` unter ``[watch]`` im Profil wird
+sie auch vorgelesen. Die Zeilen mit Titeln stehen nur im Protokoll. Alles
+bleibt auf dem Rechner.
 
 Der Hintergrunddienst ist ein LaunchAgent des angemeldeten Nutzers: Er startet
 mit der Anmeldung und wird neu gestartet, falls er abstuerzt.
@@ -465,11 +467,9 @@ def notify(text: str, title: str = "Kalender abgeglichen") -> None:
         pass
 
 
-def spoken(lines: list[str]) -> str:
-    """Die Meldung als Satz zum Vorlesen."""
-    text = lines[0].replace("Kalender abgeglichen: ", "Dein Kalender hat sich geändert: ")
-    details = (line.strip() for line in lines[1:])
-    return " ".join([text, *(line[:1].upper() + line[1:] + "." for line in details)])
+def spoken(line: str) -> str:
+    """Die Zeile mit den Zahlen als Satz zum Vorlesen, ohne Termintitel."""
+    return line.replace("Kalender abgeglichen: ", "Dein Kalender hat sich geändert: ")
 
 
 class Reporter:
@@ -539,12 +539,14 @@ class Reporter:
             return state[-1]  # Mitteilung und Selbstheilung uebernimmt der Service
         if not lines:
             return READ
+        # Mitteilung und Vorlesen nur mit Zahlen (erste Zeile), nie mit Termintiteln:
+        # Die Mitteilung steht auf dem Sperrbildschirm. Die Zeilen mit Titeln
+        # ("verschoben: …") stehen nur im Protokoll auf diesem Rechner.
         if self.profile.watch_notify:
-            body = lines[0].removeprefix("Kalender abgeglichen: ")
-            self.notify("\n".join([body, *(line.strip() for line in lines[1:])]), "Kalender abgeglichen")
+            self.notify(lines[0].removeprefix("Kalender abgeglichen: "), "Kalender abgeglichen")
         if self.profile.watch_speak:
             try:
-                self.speak(spoken(lines), self.profile)
+                self.speak(spoken(lines[0]), self.profile)
             except Exception as exc:  # Vorlesen darf die Wache nicht beenden
                 self.log(f"Vorlesen fehlgeschlagen: {exc}")
         return READ
