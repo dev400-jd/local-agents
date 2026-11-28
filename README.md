@@ -46,6 +46,8 @@ Was die Messung der Agenten ergeben hat, steht in
 | Scrum Master | `local_agents/scrum_master.py` | fragt nach Neuigkeiten zu User Stories und vermerkt sie, auf Wunsch für ein Daily |
 | Telegram-Kanal | `local_agents/telegram_bot.py` | Bemerkungen an den Scrum Master vom Handy aus; freiwillig, verlässt den Rechner |
 | Modellschicht | `local_agents/llm.py` | löst den Eintrag unter `[models]` auf: lokales Ollama oder ein Modell außerhalb des Rechners |
+| Claude-Abo | `local_agents/claude_abo.py` | Claude über die eigene claude-CLI (`claude -p`), nur für den eigenen Gebrauch |
+| ChatGPT-Abo | `local_agents/chatgpt_abo.py` | Anmeldung mit Sign in with ChatGPT, Ablage im Schlüsselbund |
 | Fehlertexte | `local_agents/errors.py` | Hinweis mit Abhilfe statt Traceback, etwa wenn Ollama nicht läuft |
 | Schlüsselbund | `local_agents/keychain.py` | liest Tokens und Schlüssel aus Umgebung oder macOS-Schlüsselbund und legt sie dort ab |
 
