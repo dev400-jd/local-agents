@@ -272,9 +272,11 @@ Anderes Modell: `LOCAL_AGENTS_MODEL=<name>` setzen. Alle Agenten sollten
 dasselbe Modell nutzen und nacheinander laufen; zwei geladene Modelle passen
 nicht in 24 GB.
 
-Läuft Ollama nicht, antwortet das Modell nicht rechtzeitig, fehlt das Modell
-oder fehlt die Freigabe für ein Modell außerhalb des Rechners, endet jeder
-Befehl mit einem Hinweis samt Abhilfe statt mit einem Traceback (Code 1). Den
+Läuft Ollama nicht, antwortet das Modell nicht rechtzeitig, fehlt das Modell,
+fehlt die Freigabe für ein Modell außerhalb des Rechners oder ist die
+Datenbank länger als zehn Sekunden von einem anderen Prozess gesperrt (etwa
+dem Hintergrunddienst), endet jeder Befehl `python -m local_agents.<modul>`
+mit einem Hinweis samt Abhilfe statt mit einem Traceback (Code 1). Den
 Traceback zeigt `LOCAL_AGENTS_DEBUG=1`.
 
 `-h`, `--help`, `--hilfe` oder `hilfe` als erstes Argument zeigt bei jedem

@@ -163,4 +163,6 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    from local_agents.errors import guarded  # erst hier: errors laedt pydantic_ai
+
+    sys.exit(guarded(main, sys.argv))

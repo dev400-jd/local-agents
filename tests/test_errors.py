@@ -6,7 +6,9 @@ import json
 import os
 import sqlite3
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from pydantic_ai.exceptions import (
@@ -24,7 +26,7 @@ from pydantic_ai.exceptions import (
 )
 
 from local_agents import errors
-from local_agents.profile import ProfileError
+from local_agents.profile import Profile, ProfileError
 
 
 def via(exc: Exception, account: str) -> Exception:
@@ -232,6 +234,36 @@ class TestGuarded(unittest.TestCase):
         err = io.StringIO()
         self.assertEqual(errors.guarded(main, [], err), 130)
         self.assertIn("Abgebrochen", err.getvalue())
+
+    def test_every_entry_point_is_guarded(self) -> None:
+        """Jeder Aufruf ``python -m local_agents.<modul>`` endet bei einem bekannten Fehler mit Hinweis."""
+        folder = Path(errors.__file__).parent
+        unguarded = []
+        for path in sorted(folder.glob("*.py")):
+            text = path.read_text(encoding="utf-8")
+            _, found, block = text.partition('if __name__ == "__main__":')
+            if found and "guarded(main, sys.argv)" not in block:
+                unguarded.append(path.name)
+        self.assertEqual(unguarded, [])
+
+    def test_locked_database_becomes_a_hint(self) -> None:
+        from local_agents import db, tasks
+        from local_agents.store import Store
+
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path = folder / "agents.db"
+        Store(path).close()
+        holder = sqlite3.connect(path)
+        self.addCleanup(holder.close)
+        holder.execute("BEGIN IMMEDIATE")
+        self.enterContext(mock.patch.object(db, "TIMEOUT_SECONDS", 0.05))
+        store = Store(path)
+        self.addCleanup(store.close)
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, {errors.DEBUG_ENV: ""}):
+            code = errors.guarded(lambda argv: tasks.main(argv, store=store, profile=Profile()), ["tasks", "erledigt", "2"], err)
+        self.assertEqual(code, 1)
+        self.assertIn("Die Datenbank ist gerade gesperrt", err.getvalue())
 
 
 class TestHelp(unittest.TestCase):
