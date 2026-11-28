@@ -472,7 +472,7 @@ legt je Termin eine Aufgabe „Vorbereitung" in der Agenten-Datenbank an, fertig
 am Vortag des Termins: Das Daily am Montag, 16.11., ergibt eine Aufgabe, die am
 Sonntag, 15.11., fertig sein muss.
 
-Interne Termine, die laut den [Verschiebevorschlägen](#verschiebevorschläge)
+Interne Termine, die laut den [Verschiebevorschlägen](#stresslevel-und-kundentag-verschiebevorschläge)
 weichen sollten (Kundentag, interner Block bei Stress), bekommen zusätzlich
 eine Aufgabe mit mehr Vorlauf, damit die Bitte rechtzeitig rausgeht. Ein Jour
 fixe am Mittwoch, 18.11., ergibt bei drei Tagen Puffer eine Aufgabe für
