@@ -28,13 +28,14 @@ unter ``[watch]`` im Profil wird sie auch vorgelesen. Alles bleibt auf dem Rechn
 Der Hintergrunddienst ist ein LaunchAgent des angemeldeten Nutzers: Er startet
 mit der Anmeldung und wird neu gestartet, falls er abstuerzt.
 
-Kalenderzugriff: Scheitert ein Abruf an der Freigabe, richtet die Wache die
-Beobachtung mit einem neuen Store ein und versucht es noch einmal, danach alle
-5 Minuten. Ging der Zugriff in diesem Prozess schon und scheitert er dreimal
-ueber zehn Minuten, beendet sich die Wache mit Exit 75 und launchd startet sie
-neu (hoechstens dreimal in sechs Stunden, gemerkt in wache-neustarts.json neben
-der Datenbank). Fehlt die Freigabe von Anfang an oder ist der Abgleich
-abgeschaltet, laeuft die Wache fuer Asana weiter.
+Kalenderzugriff: Scheitert ein Abruf, richtet die Wache die Beobachtung mit
+einem neuen Store ein und versucht es noch einmal, danach alle 5 Minuten. Als
+Fehlschlag zaehlt jeder Fehler beim Lesen und ein leerer Kalender, obwohl
+Termine bekannt sind. Lieferte der Kalender in diesem Prozess schon und
+scheitert er dreimal ueber zehn Minuten, beendet sich die Wache mit Exit 75
+und launchd startet sie neu (hoechstens dreimal in sechs Stunden, gemerkt in
+wache-neustarts.json neben der Datenbank). Fehlt die Freigabe von Anfang an
+oder ist der Abgleich abgeschaltet, laeuft die Wache fuer Asana weiter.
 """
 
 import http.client
@@ -52,7 +53,16 @@ from pathlib import Path
 
 from local_agents import asana_mirror, sync, voice
 from local_agents.asana_source import AsanaAccessError, asana_token, http_transport
-from local_agents.calendar_events import CalendarAccessError, Event, fetch_events, pump, unwatch, watch_changes
+from local_agents.calendar_events import (
+    CalendarAccessError,
+    Event,
+    access_status,
+    fetch_events,
+    pump,
+    status_name,
+    unwatch,
+    watch_changes,
+)
 from local_agents.profile import Profile, ProfileError, load_profile
 from local_agents.store import Store, db_path
 
@@ -69,6 +79,11 @@ FALLBACK_SECONDS = 30 * 60.0
 ASANA_RETRY_MINUTES = 5
 # Nach einem Fehlschlag beim Kalenderzugriff schon nach so vielen Sekunden wieder versuchen.
 CALENDAR_RETRY_SECONDS = 5 * 60.0
+# Was ein Abgleich vom Kalender bekam (``Reporter`` an ``Service``); None heisst: nicht gefragt.
+READ = "gelesen"
+EMPTY = "leer"  # keine Termine, obwohl welche bekannt sind: Der Abgleich verwirft das Ergebnis.
+UNREADABLE = "nicht lesbar"
+EMPTY_PROBLEM = "Der Kalender liefert keine Termine."
 # Der Kalenderzugriff gilt als verloren nach so vielen Fehlschlaegen in Folge,
 # die mindestens so weit auseinanderliegen.
 LOST_AFTER_FAILURES = 3
@@ -134,12 +149,19 @@ class Watcher:
         return True
 
 
+def problem_of(exc: Exception) -> str:
+    """Text eines Fehlschlags beim Kalender; bei einem unerwarteten Fehler mit dessen Typ."""
+    return str(exc) if isinstance(exc, CalendarAccessError) else f"{type(exc).__name__}: {exc}"
+
+
 class Calendar:
     """Kalenderzugang der Wache: beobachtet Aenderungen, liest Termine, merkt sich Fehlschlaege.
 
-    Scheitert ein Abruf an der Freigabe, richtet ``fetch`` die Beobachtung mit
-    einem neuen Store ein, prueft die Freigabe dabei neu und versucht es ein
-    zweites Mal. ``lost`` sagt, ob der Zugriff trotzdem dauerhaft weg ist.
+    Scheitert ein Abruf, richtet ``fetch`` die Beobachtung mit einem neuen
+    Store ein, prueft die Freigabe dabei neu und versucht es ein zweites Mal.
+    Als Fehlschlag zaehlt jede Ausnahme beim Lesen, nicht nur die fehlende
+    Freigabe, und ein leerer Kalender, den der Abgleich verwirft
+    (``Service.settle``). ``lost`` sagt, ob der Zugriff trotzdem dauerhaft weg ist.
     """
 
     def __init__(
@@ -149,12 +171,13 @@ class Calendar:
         unwatch: Callable[[object], None] = unwatch,
         read: Callable[[date, date], list[Event]] = fetch_events,
         clock: Callable[[], float] = time.monotonic,
+        status: Callable[[], int | None] = access_status,
     ) -> None:
         self.on_change = on_change
-        self.watch, self.unwatch, self.read, self.clock = watch, unwatch, read, clock
+        self.watch, self.unwatch, self.read, self.clock, self.status = watch, unwatch, read, clock, status
         self.handle: object | None = None
         self.problem = ""
-        self.worked = False  # in diesem Prozess schon einmal gelesen
+        self.worked = False  # hat in diesem Prozess schon Termine geliefert
         self.failures: list[float] = []  # Zeitpunkte der Fehlschlaege seit dem letzten Erfolg
 
     def open(self) -> bool:
@@ -162,8 +185,8 @@ class Calendar:
         self.close()
         try:
             self.handle = self.watch(self.on_change)
-        except CalendarAccessError as exc:
-            self.problem = str(exc)
+        except Exception as exc:  # auch ein unerwarteter Fehler von EventKit: Die Wache laeuft weiter.
+            self.problem = problem_of(exc)
             return False
         return True
 
@@ -176,30 +199,41 @@ class Calendar:
                 pass
 
     def fetch(self, start: date, end: date) -> list[Event]:
-        """Termine wie ``fetch_events``; bei fehlender Freigabe neuer Store und zweiter Versuch."""
+        """Termine wie ``fetch_events``; scheitert der Abruf, neuer Store und zweiter Versuch.
+
+        Die Ausnahme des Abrufs geht weiter an den Aufrufer. Ein leeres Ergebnis
+        zaehlt hier weder als Erfolg noch als Fehlschlag: Ob es stimmt,
+        entscheidet der Abgleich (``Service.settle``).
+        """
         try:
             events = self.read(start, end)
-        except CalendarAccessError as exc:
-            self.problem = str(exc)
+        except Exception:
             if not self.open():
-                raise self._failed() from exc
+                self.failed(self.problem)
+                raise
             try:
                 events = self.read(start, end)
-            except CalendarAccessError as again:
-                self.problem = str(again)
-                raise self._failed() from again
+            except Exception as again:
+                self.failed(problem_of(again))
+                raise
         if self.handle is None:
             self.open()  # Freigabe kam erst nach dem Start: ab jetzt auch beobachten
-        self.worked = True
-        self.failures.clear()
+        if events:
+            self.succeeded()
         return events
 
-    def _failed(self) -> CalendarAccessError:
+    def succeeded(self) -> None:
+        """Der Kalender hat geliefert: Fehlschlaege vergessen."""
+        self.worked = True
+        self.failures.clear()
+
+    def failed(self, problem: str) -> None:
+        """Ein Abruf ist gescheitert, oder der Abgleich hat sein leeres Ergebnis verworfen."""
+        self.problem = problem
         self.failures.append(self.clock())
-        return CalendarAccessError(self.problem)
 
     def lost(self) -> bool:
-        """Zugriff dauerhaft verloren: lief in diesem Prozess schon und scheitert seither
+        """Zugriff dauerhaft verloren: lieferte in diesem Prozess schon und scheitert seither
         mindestens ``LOST_AFTER_FAILURES``-mal ueber mindestens ``LOST_AFTER_SECONDS``.
 
         Fehlte die Freigabe von Anfang an, hilft ein Neustart nicht; dann nie.
@@ -426,21 +460,29 @@ class Reporter:
         self.now = now
         self.failing = False
 
-    def __call__(self) -> None:
+    def __call__(self) -> str | None:
+        """Gleicht ab, protokolliert und meldet Aenderungen.
+
+        Gibt zurueck, was der Kalender geliefert hat: ``READ``, ``EMPTY`` (der
+        Abgleich hat das leere Ergebnis verworfen) oder ``UNREADABLE``; None,
+        wenn er nicht gefragt wurde (nichts geplant, abgeschaltet, Datenbank belegt).
+        """
         lines: list[str] = []
-        lost: list[CalendarAccessError] = []
+        state: list[str] = []
 
         def fetch(start: date, end: date) -> list[Event]:
             try:
-                return (self.fetch or fetch_events)(start, end)
-            except CalendarAccessError as exc:
-                lost.append(exc)
+                events = (self.fetch or fetch_events)(start, end)
+            except CalendarAccessError:
+                state.append(UNREADABLE)
                 raise
+            state.append(READ if events else EMPTY)
+            return events
 
         try:
             store = self.open_store()
             try:
-                sync.refresh(
+                plan = sync.refresh(
                     store,
                     self.profile,
                     self.now(),
@@ -452,22 +494,25 @@ class Reporter:
         except sqlite3.Error as exc:
             # Etwa wenn gerade ein anderer Agent schreibt; der naechste Abgleich holt es nach.
             self.log(f"{self.now():%d.%m. %H:%M} Abgleich übersprungen: {exc}")
-            return
-        failed = bool(lines) and lines[0].startswith("Kalender nicht abgeglichen")
+            return None
         for line in lines:
             self.log(f"{self.now():%d.%m. %H:%M} {line}")
-        if failed:
+        if not state:
+            return None
+        # Nach einem gelungenen Abruf liefert der Abgleich immer einen Plan;
+        # ohne Plan hat er ein leeres Ergebnis verworfen (SyncSkipped).
+        if state[-1] == UNREADABLE or plan is None:
             # Einen verlorenen Zugriff heilt die Wache selbst (Service.calendar_lost)
             # und meldet ihn nur dort. Sonst nur beim ersten Mal melden, nicht bei
             # jedem weiteren Versuch.
-            if not lost:
+            if state[-1] == EMPTY:
                 if not self.failing and self.profile.watch_notify:
                     self.notify(lines[0], "Kalenderwache")
                 self.failing = True
-            return
+            return state[-1]
         self.failing = False
         if not lines:
-            return
+            return READ
         if self.profile.watch_notify:
             body = lines[0].removeprefix("Kalender abgeglichen: ")
             self.notify("\n".join([body, *(line.strip() for line in lines[1:])]), "Kalender abgeglichen")
@@ -476,6 +521,7 @@ class Reporter:
                 self.speak(spoken(lines), self.profile)
             except Exception as exc:  # Vorlesen darf die Wache nicht beenden
                 self.log(f"Vorlesen fehlgeschlagen: {exc}")
+        return READ
 
 
 def wait(seconds: float) -> None:
@@ -535,10 +581,27 @@ class Service:
             self.profile = self.reporter.profile = self.asana.profile = self.load()
         except ProfileError as exc:
             self.log(f"Profil nicht lesbar, es gilt der letzte Stand: {exc}")
-        self.reporter()
-        if self.calendar.failures and self.calendar.worked and not self.capped:
-            # Nicht erst in 30 Minuten: Drei Versuche in zehn Minuten entscheiden ueber den Neustart.
-            self.watcher.again(CALENDAR_RETRY_SECONDS)
+        try:
+            self.settle(self.reporter())
+        finally:
+            # Auch nach einem unerwarteten Fehler beim Lesen (den protokolliert der Guard):
+            # nicht erst in 30 Minuten, drei Versuche in zehn Minuten entscheiden ueber den Neustart.
+            calendar = self.calendar
+            if calendar.failures and calendar.worked and not self.capped and not calendar.lost():
+                self.watcher.again(CALENDAR_RETRY_SECONDS)
+                self.log(
+                    f"{self.now():%d.%m. %H:%M} Kalender gestört, Fehlschlag {len(calendar.failures)} in Folge "
+                    f"(Freigabe: {status_name(calendar.status())}). Neuer Versuch in 5 Minuten."
+                )
+
+    def settle(self, state: str | None) -> None:
+        """Was der Abgleich vom Kalender bekam, als Erfolg oder Fehlschlag verbuchen."""
+        if state == READ:
+            self.calendar.succeeded()  # auch leer, wenn keine Termine bekannt waren
+        elif state == EMPTY:
+            # Leer, obwohl Termine bekannt sind: Im Dauerbetrieb kann ein gestoerter
+            # Zugriff genau so aussehen, ohne dass EventKit einen Fehler meldet.
+            self.calendar.failed(EMPTY_PROBLEM)
 
     def step(self) -> int | None:
         """Eine Runde: warten, Aufwachen erkennen, Kalender, Asana. Ein Exit-Code heisst: Wache beenden."""

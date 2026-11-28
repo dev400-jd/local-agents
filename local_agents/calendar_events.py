@@ -37,10 +37,12 @@ def released() -> Iterator[None]:
     """Gibt die Objective-C-Objekte frei, die im Block entstehen (Autorelease-Pool).
 
     Ein Python-Prozess ohne Cocoa-Oberflaeche leert den Pool von PyObjC sonst
-    nie, auch nicht, waehrend ``pump`` die Ereignisschleife laufen laesst. In
-    der Kalenderwache blieb so jeder Abruf mit Store, Terminen und
-    Datumsobjekten bis zum Prozessende im Speicher. Was als Python-Wert aus
-    dem Block herausgereicht wird (Texte, Zeiten, ``Event``), bleibt gueltig.
+    nie, auch nicht, waehrend ``pump`` die Ereignisschleife laufen laesst
+    (nachgeprueft mit Foundation-Objekten). In der Kalenderwache blieben so
+    die autoreleasten Objekte jedes Abrufs bis zum Prozessende liegen:
+    Termin-Arrays, Termine, Datums- und Praedikatobjekte. Ob sie auch den
+    ``EKEventStore`` festhielten, ist ungeprueft. Was als Python-Wert aus dem
+    Block herausgereicht wird (Texte, Zeiten, ``Event``), bleibt gueltig.
     Ohne PyObjC ein leerer Block.
     """
     try:
@@ -59,6 +61,29 @@ def access_problem(status: int) -> str:
     if status in (FULL_ACCESS, NOT_DETERMINED):
         return ""
     return f"{NO_ACCESS} {STATUS_TEXTS.get(status, f'macOS meldet Status {status}.')}"
+
+
+def status_name(status: int | None) -> str:
+    """Freigabestatus fuer das Protokoll, etwa "Vollzugriff"."""
+    names = {
+        NOT_DETERMINED: "nicht entschieden",
+        RESTRICTED: "eingeschränkt",
+        DENIED: "verweigert",
+        FULL_ACCESS: "Vollzugriff",
+        WRITE_ONLY: "nur Termine hinzufügen",
+    }
+    return "unbekannt" if status is None else names.get(status, f"Status {status}")
+
+
+def access_status() -> int | None:
+    """Freigabestatus fuer Termine, ohne macOS zu fragen; None, wenn er nicht lesbar ist."""
+    try:
+        import EventKit
+
+        with released():
+            return int(EventKit.EKEventStore.authorizationStatusForEntityType_(EventKit.EKEntityTypeEvent))
+    except Exception:  # nur fuer das Protokoll; ein Fehler hier darf nichts aufhalten
+        return None
 
 
 @dataclass(frozen=True)
@@ -128,7 +153,7 @@ def format_events(
 
 def fetch_events(start: date, end: date) -> list[Event]:
     """Liest alle Termine von ``start`` bis einschliesslich ``end`` aus EventKit."""
-    # Store, Termine und Datumsobjekte gibt der Pool danach frei; heraus gehen nur Python-Werte.
+    # Termine, Datums- und Praedikatobjekte gibt der Pool danach frei; heraus gehen nur Python-Werte.
     with released():
         return _read_events(start, end)
 
@@ -245,8 +270,11 @@ def _request_access(kit, store, wait: float = 120) -> None:
 
     Ist der Vollzugriff schon erteilt, geht keine Anfrage an macOS; die hat
     im Dauerbetrieb der Wache "nicht erteilt" geliefert, obwohl die Freigabe
-    bestand. Fehlt er, nennt die Meldung den Status bzw. den Grund von macOS.
-    ``kit`` ist das Modul EventKit (in Tests ein Ersatz).
+    bestand. Ist der Zugriff dann trotzdem gestoert, zeigt sich das nicht
+    mehr hier, sondern als Fehler oder leeres Ergebnis beim Lesen; beides
+    zaehlt die Wache (``watch.Calendar``). Fehlt die Freigabe, nennt die
+    Meldung den Status bzw. den Grund von macOS. ``kit`` ist das Modul
+    EventKit (in Tests ein Ersatz).
     """
     status = kit.EKEventStore.authorizationStatusForEntityType_(kit.EKEntityTypeEvent)
     if status == FULL_ACCESS:

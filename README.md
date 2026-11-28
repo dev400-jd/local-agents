@@ -630,27 +630,36 @@ Was dabei zu beachten ist:
   meldet die Wache das einmal per Mitteilung.
 - **Kalenderzugriff im Dauerbetrieb:** Vom 17. bis 27.11. hat die laufende
   Wache 106-mal „Kein Zugriff auf den Kalender" gemeldet, obwohl die Freigabe
-  bestand; nach jedem Neustart ging es wieder. Gefunden und behoben ist ein
-  Speicherleck: Ein Python-Prozess ohne Cocoa-Oberfläche gibt
-  Objective-C-Objekte, die EventKit „zur späteren Freigabe" zurückgibt, nie
-  frei, auch nicht, während die Wache auf Kalendermeldungen wartet (mit
-  PyObjC 13 nachgeprüft). So blieb jeder
-  Abruf mit seinem `EKEventStore` und allen Terminen bis zum Prozessende
-  liegen, alle 30 Minuten und nach jeder Kalenderänderung ein weiterer. Jetzt
-  läuft jeder Zugriff in einem eigenen Autorelease-Pool. Außerdem fragt der
-  Abruf macOS nicht mehr jedes Mal nach der Freigabe, sondern liest nur den
-  Status; gefragt wird nur, solange noch nicht entschieden ist. Dass die
-  liegen gebliebenen Stores den Zugriff blockiert haben, ist wahrscheinlich,
-  aber nicht bewiesen.
+  bestand; nach jedem Neustart ging es wieder. Die Ursache ist nicht
+  bewiesen. Gefunden und behoben ist ein Speicherleck: Ein Python-Prozess
+  ohne Cocoa-Oberfläche gibt Objective-C-Objekte, die „zur späteren
+  Freigabe" vorgemerkt sind, nie frei, auch nicht, während die Wache auf
+  Kalendermeldungen wartet (mit PyObjC 13 an Foundation-Objekten
+  nachgeprüft, nicht an EventKit). So blieben von jedem Abruf die Termine
+  samt Datums- und Suchobjekten bis zum Prozessende liegen, alle 30 Minuten
+  und nach jeder Kalenderänderung ein weiterer Satz. Ob sie auch den
+  `EKEventStore` festhielten, ist ungeprüft. Jetzt läuft jeder Zugriff in
+  einem eigenen Autorelease-Pool. Außerdem fragt der Abruf macOS nicht mehr
+  jedes Mal nach der Freigabe, sondern liest nur den Status; gefragt wird
+  nur, solange noch nicht entschieden ist. Die 106 Meldungen kamen genau aus
+  dieser Anfrage. Bleibt die Störung trotzdem, zeigt sie sich deshalb
+  anders: als Fehler beim Lesen oder als leerer Kalender („Der Kalender
+  liefert keine Termine"). Beides zählt die Wache wie eine fehlende
+  Freigabe (nächster Punkt).
 - **Verlorener Kalenderzugriff heilt sich selbst:** Weil die Ursache nicht
   bewiesen ist, sichert sich die Wache zusätzlich ab, nach dem, was im
-  Protokoll jedes Mal geholfen hat, dem Neustart:
-  1. Scheitert ein Abruf an der Freigabe, richtet sie die Beobachtung mit
-     einem neuen `EKEventStore` ein, prüft die Freigabe dabei neu und liest
-     ein zweites Mal.
+  Protokoll jedes Mal geholfen hat, dem Neustart. Als Fehlschlag zählt jeder
+  Fehler beim Lesen (fehlende Freigabe oder ein anderer Fehler von EventKit)
+  und ein leerer Kalender, obwohl Termine bekannt sind:
+  1. Scheitert ein Abruf, richtet sie die Beobachtung mit einem neuen
+     `EKEventStore` ein, prüft die Freigabe dabei neu und liest ein zweites
+     Mal.
   2. Scheitert auch das, versucht sie es nach 5 Minuten wieder, nicht erst
-     nach 30.
-  3. Ging der Kalender in diesem Prozess schon und scheitert er 3-mal über
+     nach 30. Im Protokoll steht dann `Kalender gestört, Fehlschlag 1 in
+     Folge (Freigabe: Vollzugriff).` Der Freigabestatus zeigt, ob macOS den
+     Zugriff wirklich entzogen hat oder ob der Zugriff trotz Freigabe
+     gestört ist.
+  3. Lieferte der Kalender in diesem Prozess schon und scheitert er 3-mal über
      mindestens 10 Minuten, beendet sich die Wache mit Exit-Code 75. launchd
      startet sie neu, weil der Dienst nur nach einem Ende mit 0 aus bleibt
      (`KeepAlive` mit `SuccessfulExit = false`), frühestens nach 60 Sekunden
@@ -2338,8 +2347,10 @@ gelaufen (Abbruch durch Speichermangel).
   und nachgestelltem Asana getestet, nicht am echten Dienst. Dass ein
   Python-Prozess ohne eigenen Autorelease-Pool Objective-C-Objekte nie
   freigibt, ist mit PyObjC 13 nachgeprüft; ob das den Kalenderzugriff
-  blockiert hat, zeigt erst der Dauerbetrieb nach `watch einrichten`
-  (Protokoll: Zeilen „Kalenderzugriff verloren").
+  blockiert hat, zeigt erst der Dauerbetrieb nach `watch einrichten`.
+  Im Protokoll auf Zeilen „Kalender gestört" (mit Freigabestatus) und
+  „Kalenderzugriff verloren" achten, auch mit dem Grund „Der Kalender
+  liefert keine Termine": Fehlen sie, hat das Leck die Störung verursacht.
 - Erste Messung mit `gpt-oss:20b`, erfundene Fälle, je drei Läufe (2026-11-16):
   - Scrum Master: 15 von 16 Fällen immer bestanden, 47 von 48 Läufen. Einmal
     blieb die Bitte („schreib bitte rein, dass") im Text der Bemerkung.

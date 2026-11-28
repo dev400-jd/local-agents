@@ -241,8 +241,19 @@ class TestReporter(unittest.TestCase):
         )
 
     def test_silent_without_changes(self) -> None:
-        self.reporter()()
+        self.assertEqual(self.reporter()(), watch.READ)
         self.assertEqual((self.notes, self.said, self.log), ([], [], []))
+
+    def test_says_what_the_calendar_delivered(self) -> None:
+        self.assertIsNone(self.reporter(dataclasses.replace(PROFILE, sync_enabled=False))())  # nicht gefragt
+        self.events = []
+        self.assertEqual(self.reporter()(), watch.EMPTY)  # leer, obwohl ein Termin bekannt ist
+        # Ohne bekannte Termine ist ein leerer Kalender in Ordnung.
+        self.path = self.path.with_name("leer.db")
+        store = Store(self.path)
+        store.mark_planned(START, END)
+        store.close()
+        self.assertEqual(self.reporter()(), watch.READ)
 
     def test_moved_meeting_is_notified_and_logged(self) -> None:
         self.events = [meeting(19, "14:00", "Review", uid="r")]
@@ -290,7 +301,7 @@ class TestReporter(unittest.TestCase):
             raise CalendarAccessError("Kein Zugriff auf den Kalender.")
 
         reporter = self.reporter(fetch=broken)
-        reporter()
+        self.assertEqual(reporter(), watch.UNREADABLE)
         reporter()
         self.assertEqual(self.notes, [])
         self.assertEqual(len(self.log), 2)
@@ -410,11 +421,13 @@ DENIED = "Kein Zugriff auf den Kalender. Die Freigabe ist verweigert."
 
 
 class FakeCalendar:
-    """Beobachtung und Abruf ohne EventKit; ``denied`` schaltet die Freigabe ab."""
+    """Beobachtung und Abruf ohne EventKit; ``denied`` schaltet die Freigabe ab,
+    ``failure`` laesst das Lesen mit einem anderen Fehler scheitern."""
 
     def __init__(self, events: list[Event]) -> None:
         self.events = events
         self.denied = False
+        self.failure: Exception | None = None
         self.opened: list[str] = []
         self.closed: list[str] = []
         self.reads = self.watches = 0
@@ -430,6 +443,8 @@ class FakeCalendar:
         self.reads += 1
         if self.denied:
             raise CalendarAccessError(DENIED)
+        if self.failure is not None:
+            raise self.failure
         return self.events
 
 
@@ -438,7 +453,11 @@ class TestCalendar(unittest.TestCase):
         self.time = 0.0
         self.fake = FakeCalendar([meeting(17, "10:00", "Review")])
         self.calendar = watch.Calendar(
-            watch=self.fake.watch, unwatch=self.fake.closed.append, read=self.fake.read, clock=lambda: self.time
+            watch=self.fake.watch,
+            unwatch=self.fake.closed.append,
+            read=self.fake.read,
+            clock=lambda: self.time,
+            status=lambda: calendar_events.FULL_ACCESS,
         )
 
     def fetch_at(self, moment: float) -> str:
@@ -493,6 +512,27 @@ class TestCalendar(unittest.TestCase):
         self.assertEqual(self.fetch_at(1800), "")
         self.assertEqual(self.fake.opened, ["store1"])
 
+    def test_any_error_while_reading_counts_as_a_failure(self) -> None:
+        self.calendar.open()
+        self.fetch_at(0)
+        self.fake.failure = RuntimeError("EventKit kaputt")
+        self.time = 60
+        with self.assertRaises(RuntimeError):  # geht weiter, damit der Guard den Traceback schreibt
+            self.calendar.fetch(START, END)
+        self.assertEqual(self.calendar.failures, [60])
+        self.assertEqual(self.calendar.problem, "RuntimeError: EventKit kaputt")
+        self.assertEqual(self.fake.opened, ["store1", "store2"])  # neuer Store, zweiter Versuch
+
+    def test_empty_result_is_left_to_the_sync(self) -> None:
+        self.calendar.open()
+        self.fake.denied = True
+        self.fetch_at(0)
+        self.fake.denied = False
+        self.fake.events = []
+        self.assertEqual(self.fetch_at(60), "")
+        # weder Erfolg noch Fehlschlag: Ob leer stimmt, weiss nur der Abgleich
+        self.assertEqual((self.calendar.failures, self.calendar.worked), ([0.0], False))
+
 
 class TestRestartMemory(unittest.TestCase):
     def test_round_trip_and_unreadable_file(self) -> None:
@@ -543,7 +583,13 @@ class TestService(unittest.TestCase):
 
     def service(self, profile: Profile = PROFILE) -> watch.Service:
         clock = lambda: self.time  # noqa: E731
-        calendar = watch.Calendar(watch=self.fake.watch, unwatch=self.fake.closed.append, read=self.fake.read, clock=clock)
+        calendar = watch.Calendar(
+            watch=self.fake.watch,
+            unwatch=self.fake.closed.append,
+            read=self.fake.read,
+            clock=clock,
+            status=lambda: calendar_events.FULL_ACCESS,  # nie das echte EventKit
+        )
         reporter = watch.Reporter(
             profile,
             open_store=lambda: Store(self.folder / "agents.db"),
@@ -598,6 +644,43 @@ class TestService(unittest.TestCase):
         self.assertEqual(watch.read_restarts(self.restarts), [self.now()])
         self.assertTrue(any("Kalenderzugriff verloren: " + DENIED in line for line in self.logged))
         self.assertEqual(self.fake.watches, 1 + 3)  # je Fehlschlag ein neuer Store
+
+    def test_empty_calendar_after_success_restarts_the_watch(self) -> None:
+        # So kann ein gestoerter Zugriff aussehen, seit bei erteilter Freigabe nicht mehr gefragt wird:
+        # kein Fehler, nur keine Termine.
+        service = self.service()
+        service.start()
+        self.run_until(service, 60)
+        self.fake.events = []
+        self.assertEqual(self.run_until(service, 4 * 3600), watch.EXIT_RESTART)
+        self.assertEqual(self.time, 1800 + 600 + self.STEP)
+        self.assertEqual(self.notes[-1], ("Kalenderwache", watch.LOST_NOTICE))
+        self.assertTrue(any("Kalenderzugriff verloren: Der Kalender liefert keine Termine." in line for line in self.logged))
+        disturbed = [line for line in self.logged if "Kalender gestört" in line]
+        self.assertEqual(len(disturbed), 2)
+        self.assertTrue(
+            disturbed[0].endswith("Kalender gestört, Fehlschlag 1 in Folge (Freigabe: Vollzugriff). Neuer Versuch in 5 Minuten.")
+        )
+
+    def test_unexpected_read_error_after_success_restarts_the_watch(self) -> None:
+        service = self.service()
+        service.start()
+        self.run_until(service, 60)
+        self.fake.failure = RuntimeError("EventKit kaputt")
+        self.assertEqual(self.run_until(service, 4 * 3600), watch.EXIT_RESTART)
+        self.assertEqual(self.time, 1800 + 600 + self.STEP)
+        self.assertEqual(len([line for line in self.logged if "Traceback" in line]), 1)
+        self.assertTrue(any("Kalenderzugriff verloren: RuntimeError: EventKit kaputt" in line for line in self.logged))
+
+    def test_calendar_that_works_again_is_not_lost(self) -> None:
+        service = self.service()
+        service.start()
+        self.run_until(service, 60)
+        self.fake.events = []
+        self.run_until(service, 1800 + 300 + self.STEP)  # zwei Fehlschlaege
+        self.fake.events = [meeting(17, "10:00", "Review", uid="r")]
+        self.assertIsNone(self.run_until(service, 4 * 3600))
+        self.assertEqual(service.calendar.failures, [])
 
     def test_further_restarts_in_the_window_are_silent(self) -> None:
         watch.write_restarts(self.restarts, [self.now() - timedelta(hours=1)])
