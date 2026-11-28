@@ -863,6 +863,16 @@ class TestSetup(LlmCase):
         self.assertIn("python -m local_agents.llm schluessel openai", printed)
         self.assertFalse(self.consent_file.exists())
 
+    def test_an_account_without_key_does_not_block_the_others(self) -> None:
+        profile = Profile(models={"kalender": "gpt-oss:120b-cloud", "status": "openai:gpt-5-mini"})
+        code, printed = self.run_setup(["", "ja"], profile, key="")
+        self.assertEqual(code, 1)  # nicht vollstaendig eingerichtet
+        self.assertIn("python -m local_agents.llm schluessel openai", printed)
+        self.assertIn("Übersprungen: OpenAI.", printed)
+        self.assertNotIn("über OpenAI laufen", printed)  # kein Hinweis fuer das uebersprungene Konto
+        konten = llm.load_consent(self.consent_file)["konten"]
+        self.assertEqual((konten["ollama-cloud"]["agenten"], "openai" in konten), (["kalender"], False))
+
     def test_nothing_outside_nothing_to_do(self) -> None:
         code, printed = self.run_setup([], Profile(models={"default": "gpt-oss:20b"}))
         self.assertEqual(code, 0)

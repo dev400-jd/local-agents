@@ -2381,7 +2381,9 @@ für den Rechner, für den du sie erteilt hast.
    ([ChatGPT-Abo](#chatgpt-abo-über-sign-in-with-chatgpt)).
 3. `llm einrichten` läuft nur am Terminal. Es findet die Konten aus
    `[models]`, prüft die Schlüssel bzw. die Anmeldung beim Abo und fragt je Konto, welche Agenten frei
-   sein sollen: Nummern, Enter für alle oder ein Paket als Auswahlhilfe
+   sein sollen. Ein Konto ohne Schlüssel oder Anmeldung nennt es mit der
+   Abhilfe und überspringt es; die anderen lassen sich trotzdem freigeben
+   (Exit-Code dann 1). Auswahl: Nummern, Enter für alle oder ein Paket als Auswahlhilfe
    (`Steuern`, `Tag`, `Wissen`, `Alle`; eine Sperre ist das nicht). Dann zeigt
    es den Hinweis: je Agent, was hinausgeht und wie viel höchstens, was
    lokal bleibt, was der Anbieter laut eigener Angabe mit den Daten macht

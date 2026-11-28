@@ -1145,7 +1145,11 @@ def setup(
     base_url: str = "",
     login: Callable[[Account], str] | None = None,
 ) -> int:
-    """Fuehrt durch die Freigabe: Konten aus [models], Schluessel bzw. Anmeldung, Auswahl, Hinweis, getipptes "ja"."""
+    """Fuehrt durch die Freigabe: Konten aus [models], Schluessel bzw. Anmeldung, Auswahl, Hinweis, getipptes "ja".
+
+    Fehlt einem Konto Schluessel oder Anmeldung, steht das da, und die Freigabe
+    geht fuer die anderen Konten weiter; der Exit-Code ist dann 1.
+    """
     consent_file = consent_file or consent_path()
     rows = overview(profile, consent_file=consent_file, secret=secret, base_url=base_url, login=login)
     broken = [row for row in rows if row.choice is None]
@@ -1167,12 +1171,17 @@ def setup(
         out(f"Hinweis: {ONLY_LOCAL_ENV}=1 ist gesetzt; eine Freigabe greift erst ohne diesen Schalter.")
     missing = [ACCOUNTS[a] for a in by_account if any(r.key is False for r in rows if r.choice.account == a)]
     signed_out = {r.choice.account: r.login for r in rows if r.choice.account in by_account and r.login}
-    if missing or signed_out:
-        for account in missing:
-            out(f"Kein Schlüssel für {account.label}. Erst ablegen: python -m local_agents.llm schluessel {account.id}")
-        for account_id, problem in signed_out.items():
-            out(f"Die Anmeldung bei {ACCOUNTS[account_id].label} fehlt: {problem}")
+    for account in missing:
+        out(f"Kein Schlüssel für {account.label}. Erst ablegen: python -m local_agents.llm schluessel {account.id}")
+    for account_id, problem in signed_out.items():
+        out(f"Die Anmeldung bei {ACCOUNTS[account_id].label} fehlt: {problem}")
+    blocked = {account.id for account in missing} | set(signed_out)
+    by_account = {account_id: agents for account_id, agents in by_account.items() if account_id not in blocked}
+    if not by_account:
         return 1
+    if blocked:
+        skipped = ", ".join(ACCOUNTS[account_id].label for account_id in sorted(blocked))
+        out(f"Übersprungen: {skipped}. Die anderen Konten jetzt freigeben, das übersprungene danach noch einmal.")
     consent = load_consent(consent_file)
     for account_id, offered in by_account.items():
         account = ACCOUNTS[account_id]
@@ -1208,7 +1217,7 @@ def setup(
                 f"python -m local_agents.llm widerrufen {account_id} AGENT"
             )
         out(f"Gespeichert in {consent_file}, der gezeigte Hinweis in {text_file.name}.")
-    return 0
+    return 1 if blocked else 0
 
 
 def revoke(account_id: str = "", consent_file: Path | None = None, agent: str = "") -> str:
