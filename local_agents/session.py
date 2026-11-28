@@ -450,17 +450,28 @@ class Session:
             return
         self.cards += 1
         self.channel.say(f"\n{item_line(item, self.profile)}")
-        if item.task.kind == planner_agent.MOVE and item.event is not None:
-            self.message_card(item)
-        elif item.task.kind == planner_agent.PREPARATION and item.event is not None:
-            self.preparation_card(item)
-        else:
-            self.decide(item)
+        try:
+            if item.task.kind == planner_agent.MOVE and item.event is not None:
+                self.message_card(item)
+            elif item.task.kind == planner_agent.PREPARATION and item.event is not None:
+                self.preparation_card(item)
+            else:
+                self.decide(item)
+        except Exception as exc:
+            # Scheitert das Modell (Ollama aus, Freigabe fehlt), kaeme Enter sonst immer wieder zu dieser Karte.
+            self.later.add(item.task.id)
+            self.channel.say(problem_text(exc))
+            self.channel.say(f"#{item.task.id} zurückgelegt; Enter zeigt die nächste Aufgabe, nach einem neuen Start ist sie wieder dabei.")
 
     def message_card(self, item: StatusItem) -> None:
-        """Entwurf schreiben (oder den gespeicherten nehmen) und freigeben wie im Nachrichten-Agenten."""
+        """Entwurf schreiben (oder den gespeicherten nehmen) und freigeben wie im Nachrichten-Agenten.
+
+        Das Modell entsteht erst, wenn ein neuer Entwurf noetig ist: Einen
+        gespeicherten zu zeigen braucht weder Modell noch Freigabe dafuer.
+        """
         task, event = item.task, item.event
-        model = self.model(message_agent.AGENT_NAME)
+        stored = task.status == IN_PROGRESS and bool(task.result)  # wie message_agent.draft
+        model = None if stored else self.model(message_agent.AGENT_NAME)
         try:
             result = message_agent.draft(task, event, self.profile, self.store, model, now=self.now())
         except message_agent.NoMessageTask as exc:  # auch: Termin hat begonnen
@@ -471,6 +482,9 @@ class Session:
             self.channel.say("Hinweis: Das Modell lieferte nichts Brauchbares, der Entwurf stammt aus der Vorlage.")
 
         def redo(change: str) -> message_agent.Draft:
+            nonlocal model
+            if model is None:
+                model = self.model(message_agent.AGENT_NAME)
             current = next(other for other in self.store.tasks() if other.id == task.id)
             return message_agent.draft(current, event, self.profile, self.store, model, change=change, now=self.now())
 
@@ -492,9 +506,12 @@ class Session:
         raise EOFError  # abgelehnt oder abgebrochen: Der Entwurf bleibt gespeichert, die Aufgabe offen
 
     def preparation_card(self, item: StatusItem) -> None:
-        """Einordnung des Termins (gespeichert oder neu), dann e/s/a."""
+        """Einordnung des Termins (gespeichert oder neu), dann e/s/a; das Modell nur fuer eine neue."""
         task, event = item.task, item.event
-        brief = meeting_agent.analyse(task, event, self.profile, self.store, self.model(meeting_agent.AGENT_NAME))
+        known = self.store.brief(task.id)
+        stored = known is not None and known.title == event.title  # wie meeting_agent.analyse
+        model = None if stored else self.model(meeting_agent.AGENT_NAME)
+        brief = meeting_agent.analyse(task, event, self.profile, self.store, model)
         self.channel.say(format_notes(meeting_agent.brief_notes(brief, self.profile, event.context)).strip("\n"))
         self.decide(item)
 

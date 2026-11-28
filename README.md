@@ -199,7 +199,10 @@ Was der Code dabei festhält:
   Asana, Antworten des Modells), erscheint ohne Escape-Folgen.
 - **Fehler beenden die Sitzung nicht:** Läuft Ollama nicht, fehlt eine
   Freigabe oder ist der Kalender nicht lesbar, steht ein Hinweis samt Abhilfe
-  da, und der nächste Befehl geht. Strg+C bricht den laufenden Befehl ab.
+  da, und der nächste Befehl geht. Scheitert das Modell an einer Karte, legt
+  die Sitzung sie zurück wie „später“; das nächste Enter zeigt die nächste
+  Aufgabe. Einen gespeicherten Entwurf oder eine gespeicherte Einordnung zeigt
+  sie ohne Modell. Strg+C bricht den laufenden Befehl ab.
 - Je Sitzung steht ein Lauf `einstieg` im Protokoll der Agenten-Datenbank.
 
 Grenzen: Die Sitzung ist eine einfache Eingabeschleife im Terminal; eine

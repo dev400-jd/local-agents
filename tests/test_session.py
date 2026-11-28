@@ -184,6 +184,23 @@ class TestMessageCard(SessionCase):
         self.assertEqual(self.store.runs_of(("nachricht",))[0]["status"], "fehler")
         self.assertEqual(self.store.runs_of(("einstieg",))[0]["status"], "ok")
 
+    def test_after_a_model_error_enter_goes_to_the_next_card(self) -> None:
+        self.models["nachricht"] = failing()
+        number = self.store.add_task("manuell", "Reisekosten abrechnen", "intern", MONDAY, "test")
+        self.run_session("", "", "e", "/ende")
+        move = self.task(MOVE)
+        self.assertEqual(self.calls, ["nachricht"])  # nicht bei jedem Enter dasselbe Modell
+        self.assertIn(f"#{move.id} zurückgelegt; Enter zeigt die nächste Aufgabe", self.text())
+        self.assertEqual(self.task("manuell").status, DONE)
+        self.assertIn(f"#{number} erledigt.", self.text())
+
+    def test_a_stored_draft_needs_no_model(self) -> None:
+        move = self.task(MOVE)
+        self.store.set_status(move.id, IN_PROGRESS, GOOD)
+        del self.models["nachricht"]  # ohne Freigabe fuer das Modell: Der gespeicherte Entwurf geht trotzdem
+        self.run_session("", "", "/ende")
+        self.assertEqual((self.task(MOVE).status, self.copied, self.calls), (DONE, [GOOD], []))
+
     def test_the_cloud_notice_goes_through_the_channel(self) -> None:
         test = self
 
