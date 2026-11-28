@@ -88,11 +88,30 @@ def _login(account: str) -> str:
     return entry.login if entry is not None and not entry.key_env else ""
 
 
+def _caused_by(exc: BaseException, kind: type) -> bool:
+    """Ob ``exc`` oder ein Fehler, aus dem er entstand, von der Art ``kind`` ist."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        if isinstance(current, kind):
+            return True
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return False
+
+
 def _model_problem(exc: ModelAPIError) -> Problem:
     account = _account(exc)
     who = _label(account)
     name = exc.model_name
     via_daemon = account in (LOCAL, "ollama-cloud")  # Ollama Cloud laeuft ueber den eigenen Ollama
+    login = _login(account)
+    if login:
+        # Erneuern der Anmeldung abgelehnt (etwa Refresh-Token schon verbraucht): neu anmelden.
+        from pydantic_ai.providers.openai_chatgpt import CredentialsRefreshError
+
+        if _caused_by(exc, CredentialsRefreshError):
+            return Problem(f"{who}: Die Anmeldung ist abgelaufen oder zurückgezogen.", f"Neu anmelden mit: {login}")
     # Vor ModelConnectionError: Eine Zeitueberschreitung ist auch ein Verbindungsfehler,
     # aber der Dienst laeuft, nur zu langsam.
     if isinstance(exc, (ModelTimeoutError, ModelRequestTimeout)):
@@ -123,7 +142,6 @@ def _model_problem(exc: ModelAPIError) -> Problem:
                 "eintragen (ollama list).",
             )
         return Problem(f"{who} kennt das Modell „{name}“ nicht.", "Den Namen unter [models] im Profil prüfen.")
-    login = _login(account)
     if isinstance(exc, ModelAuthenticationError):
         if account == "ollama-cloud":
             return Problem(

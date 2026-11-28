@@ -60,6 +60,7 @@ class TestChoose(unittest.TestCase):
             "openai:gpt-5-mini": ("openai", "gpt-5-mini", True),
             "claude-abo:sonnet": ("claude-abo", "sonnet", True),
             "claude-abo:claude-opus-4-8": ("claude-abo", "claude-opus-4-8", True),
+            "chatgpt-abo:gpt-6.1-sol": ("chatgpt-abo", "gpt-6.1-sol", True),
             "gpt-oss:120b-cloud": ("ollama-cloud", "gpt-oss:120b-cloud", True),
             # Eine abgeleitete Variante bleibt Ollama Cloud, auch wenn der Name nicht auf -cloud endet.
             "gpt-oss:120b-cloud-ctx16k": ("ollama-cloud", "gpt-oss:120b-cloud-ctx16k", True),
@@ -101,8 +102,8 @@ class TestChoose(unittest.TestCase):
         self.assertIn("„ollama:mistral:7b“", str(self.refusal("mistral:7b")))
 
     def test_planned_routes_are_not_built_yet(self) -> None:
-        for spec in ("chatgpt-abo:gpt-5",):
-            self.assertIn("späteren Stufe", str(self.refusal(spec)))
+        with mock.patch.dict(llm.PLANNED, {"kuenftig-abo": "ein künftiges Abo"}):
+            self.assertIn("späteren Stufe", str(self.refusal("kuenftig-abo:modell")))
 
     def test_missing_name_after_prefix(self) -> None:
         for spec in ("openai:", "ollama:"):
@@ -146,7 +147,7 @@ class TestRegistry(unittest.TestCase):
 
 
 WHERE = {"openai": "OpenAI", "ollama-cloud": "Ollama Cloud", "ollama-fern": "gpu-server.example",
-         "claude-abo": "Claude-Abo"}
+         "claude-abo": "Claude-Abo", "chatgpt-abo": "ChatGPT-Abo"}
 
 
 def consent(account: str, agents: list[str], **extra) -> dict:
@@ -573,6 +574,80 @@ class TestClaudeSubscription(LlmCase):
         self.assertEqual(llm.context_tokens(self.PROFILE, "fragen", self.fail), llm.CLAUDE_CONTEXT)
         self.assertEqual(llm.badge(Profile(models={"default": "claude-abo:sonnet"}), base_url=HERE),
                          "sonnet über Claude-Abo")
+
+
+class TestChatGPTSubscription(LlmCase):
+    """Das ChatGPT-Abo (Sign in with ChatGPT): Anmeldung im Schluesselbund statt Schluessel."""
+
+    PROFILE = Profile(models={"asana_aktion": "chatgpt-abo:gpt-6.1-sol"})
+
+    def build_abo(self, problem: str = "", **options):
+        return llm.model_for(
+            self.PROFILE, "asana_aktion", notice=self.notices.append, consent_file=self.consent_file,
+            protocol=self.protocol, secret=self.fail, login=lambda account: problem, **options,
+        )
+
+    def test_note_only_documented_facts_with_sources(self) -> None:
+        note = llm.ACCOUNTS["chatgpt-abo"].note
+        for words in ("Verbraucher-Abo", "Open-Source- und lokal betriebene Apps", "nicht dokumentiert",
+                      "Datenkontrollen", "gegen deinen Plan"):
+            self.assertIn(words, note.text)
+        for url in ("https://developers.openai.com/siwc/token-sharing-open-source",
+                    "https://help.openai.com/en/articles/20001542"):
+            self.assertIn(url, note.source)
+
+    def test_consent_then_login_then_the_model(self) -> None:
+        from pydantic_ai.models.openai import OpenAIResponsesModel
+        from pydantic_ai.providers.openai_chatgpt import OpenAIChatGPTProvider
+
+        self.assertIn("Anmeldung, falls noch nicht geschehen: python -m local_agents.llm anmelden chatgpt",
+                      self.refused(self.PROFILE, "asana_aktion"))
+        self.grant("chatgpt-abo", ["asana_aktion"])
+        with self.assertRaises(llm.LlmSetupError) as caught:
+            self.build_abo("du bist nicht angemeldet.")
+        self.assertIn("asana_aktion soll über ChatGPT-Abo laufen (gpt-6.1-sol), aber du bist nicht angemeldet.",
+                      str(caught.exception))
+        self.assertIn("Anmelden mit: python -m local_agents.llm anmelden chatgpt", str(caught.exception))
+        model = self.build_abo()
+        self.assertIsInstance(model.wrapped, OpenAIResponsesModel)
+        self.assertIsInstance(model.wrapped._provider, OpenAIChatGPTProvider)
+        self.assertEqual(model.wrapped.model_name, "gpt-6.1-sol")
+        self.assertTrue(model.neutral_effort)
+
+    def test_overview_names_the_sign_in_command(self) -> None:
+        rows = llm.overview(self.PROFILE, consent_file=self.consent_file, base_url=HERE,
+                            login=lambda account: "du bist nicht angemeldet.")
+        self.assertIn("außerhalb: ChatGPT-Abo · Anmeldung: fehlt (python -m local_agents.llm anmelden chatgpt) · "
+                      "nicht freigegeben", "\n".join(llm.overview_lines(rows, [])))
+        rows = llm.overview(self.PROFILE, consent_file=self.consent_file, base_url=HERE, login=lambda account: "")
+        self.assertIn("außerhalb: ChatGPT-Abo · Anmeldung: ja · nicht freigegeben", "\n".join(llm.overview_lines(rows, [])))
+
+    def test_context_window_from_the_model_profile(self) -> None:
+        self.assertGreaterEqual(llm.context_tokens(self.PROFILE, "asana_aktion", self.fail), 16000)
+
+    def test_sign_in_command(self) -> None:
+        self.assertIn("claude auth login --claudeai", llm.sign_in("claude"))
+        with mock.patch.object(llm.chatgpt_abo, "sign_in", return_value="Angemeldet.") as signing:
+            self.assertEqual(llm.sign_in("chatgpt", print), "Angemeldet.")
+        signing.assert_called_once_with(print)
+        with self.assertRaises(llm.LlmSetupError):
+            llm.sign_in("openai")
+
+    def test_sign_in_needs_a_terminal_and_no_profile(self) -> None:
+        import io
+
+        err = io.StringIO()
+        with mock.patch("sys.stdin", io.StringIO("")), mock.patch("sys.stderr", err), \
+                mock.patch.object(llm.chatgpt_abo, "sign_in", side_effect=AssertionError("nicht am Terminal")):
+            self.assertEqual(llm.main(["llm", "anmelden", "chatgpt"]), 1)
+        self.assertIn("anmelden läuft nur am Terminal", err.getvalue())
+        out = io.StringIO()
+        terminal = mock.Mock(isatty=lambda: True)
+        environment = {"LOCAL_AGENTS_PROFILE": str(self.folder / "fehlt.toml")}
+        with mock.patch.dict(os.environ, environment), mock.patch("sys.stdin", terminal), \
+                mock.patch("sys.stdout", out), mock.patch.object(llm.chatgpt_abo, "sign_in", return_value="Angemeldet."):
+            self.assertEqual(llm.main(["llm", "anmelden", "chatgpt"]), 0)
+        self.assertEqual(out.getvalue(), "Angemeldet.\n")
 
 
 class TestContextTokens(unittest.TestCase):

@@ -1970,6 +1970,7 @@ Außerhalb des Rechners heißt (`local_agents/llm.py`, Funktion `choose`):
 | beliebiger Name, `OLLAMA_BASE_URL` zeigt auf einen anderen Rechner | fremder Ollama | `ollama-fern` |
 | `openai:gpt-5-mini` | OpenAI-API mit eigenem Schlüssel | `openai` |
 | `claude-abo:sonnet` | Claude über deine eigene `claude`-CLI und dein Abo, **nur für den eigenen Gebrauch** | `claude-abo` |
+| `chatgpt-abo:gpt-6.1-sol` | ChatGPT-Abo über „Sign in with ChatGPT" | `chatgpt-abo` |
 
 Andere Vorsilben, die Pydantic AI als Anbieter kennt (`mistral:`,
 `anthropic:`, ...), lehnt der Code ab, statt zu raten.
@@ -2011,6 +2012,8 @@ für den Rechner, für den du sie erteilt hast.
 ```bash
 .venv/bin/python -m local_agents.llm                       # je Agent: Modell, Ort, Schlüssel, Freigabe, Gesendetes
 .venv/bin/python -m local_agents.llm schluessel openai     # API-Schlüssel ablegen (security fragt verdeckt)
+.venv/bin/python -m local_agents.llm anmelden chatgpt      # beim ChatGPT-Abo anmelden (Browser, Schlüsselbund)
+.venv/bin/python -m local_agents.llm anmelden claude       # zeigt, wie die claude-CLI sich selbst anmeldet
 .venv/bin/python -m local_agents.llm einrichten            # Hinweis lesen, mit „ja" freigeben
 .venv/bin/python -m local_agents.llm protokoll             # was hinausging, ohne Inhalte
 .venv/bin/python -m local_agents.llm widerrufen [openai [status]]   # zurücknehmen: ganz, ein Konto, ein Agent
@@ -2028,7 +2031,9 @@ für den Rechner, für den du sie erteilt hast.
    übergibt den Schlüssel ausdrücklich an den Anbieter, statt das SDK selbst
    in der Umgebung suchen zu lassen. Für Ollama Cloud genügt `ollama signin`
    am eigenen Ollama, für das Claude-Abo `claude auth login --claudeai` an der
-   eigenen `claude`-CLI ([Claude-Abo](#claude-abo-über-die-claude-cli-nur-für-den-eigenen-gebrauch)).
+   eigenen `claude`-CLI ([Claude-Abo](#claude-abo-über-die-claude-cli-nur-für-den-eigenen-gebrauch)),
+   für das ChatGPT-Abo `llm anmelden chatgpt`
+   ([ChatGPT-Abo](#chatgpt-abo-über-sign-in-with-chatgpt)).
 3. `llm einrichten` läuft nur am Terminal. Es findet die Konten aus
    `[models]`, prüft die Schlüssel bzw. die Anmeldung beim Abo und fragt je Konto, welche Agenten frei
    sein sollen: Nummern, Enter für alle oder ein Paket als Auswahlhilfe
@@ -2095,18 +2100,25 @@ Dokumenten (`fragen`, `asana_beschreibung`), Autoren und Zuständige in Asana
 | `ollama-cloud` | Ollama Cloud über das eigene Konto (`ollama signin`), Modellname mit `-cloud` oder Tag `cloud` | keine Aufbewahrung, kein Training; Serverstandort nicht angegeben ([FAQ](https://docs.ollama.com/cloud/faq)) |
 | `ollama-fern` | Ollama auf einem anderen Rechner (`OLLAMA_BASE_URL`) | bestimmt der Betreiber dieses Rechners; das Projekt prüft es nicht |
 | `claude-abo` | Claude-Abo (Pro, Max, Ultra) über die eigene, unveränderte `claude`-CLI, **nur für den eigenen Gebrauch** | Verbraucher-Abo: Training je nach deiner Datenschutz-Einstellung bei claude.ai (mit Training 5 Jahre Aufbewahrung, sonst 30 Tage); erlaubt für den eigenen Gebrauch mit der unveränderten CLI, anderen anbieten nicht erlaubt; zählt gegen die Limits des Abos ([data-usage](https://code.claude.com/docs/en/data-usage), [legal-and-compliance](https://code.claude.com/docs/en/legal-and-compliance), [Hilfe 15036540](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)) |
+| `chatgpt-abo` | ChatGPT-Plan über „Sign in with ChatGPT" | Verbraucher-Abo; für Open-Source- und lokal betriebene Apps ausdrücklich erlaubt, die App bestätigst du bei der Anmeldung, in ChatGPT lässt sich ein Wochenlimit je App setzen; ob OpenAI diese Anfragen zum Training nutzt, ist nicht dokumentiert: die Datenkontrollen in den Einstellungen von ChatGPT prüfen ([siwc](https://developers.openai.com/siwc/token-sharing-open-source), [Hilfe 20001542](https://help.openai.com/en/articles/20001542-using-your-chatgpt-plan-in-other-apps-and-sites)) |
 
 Weitere Wege kommen als eigener Eintrag in `ACCOUNTS` (`local_agents/llm.py`)
 dazu, mit Vorsilbe, Bau, Schlüsselquelle bzw. Anmeldung und Anbieterhinweis.
-Geplant, aber noch nicht gebaut (die Vorsilbe lehnt der Code bis dahin ab):
-
-- `chatgpt-abo:` – das ChatGPT-Abo über „Sign in with ChatGPT", das OpenAI für
-  Open-Source- und lokal betriebene Apps zulässt
-  ([siwc](https://developers.openai.com/siwc/token-sharing-open-source)). Ob
-  OpenAI Daten aus diesem Weg zum Training nutzt, steht dort nicht.
-
 Nicht vorgesehen: Gemini mit Google-Login (seit 18.06.2026 abgeschaltet),
 `openai-codex:` und `github-copilot:` (melden sich als fremde Anwendung an).
+
+Grenzen:
+
+- **Der Hinweis schützt nicht von selbst.** Gibst du `kalender` oder `asana`
+  frei, gehen bei jedem Lauf alle Kundennamen aus dem Profil hinaus. Eine
+  Sperre je Kunde gibt es noch nicht.
+- **Die Einstellungen sind auf `gpt-oss:20b` abgestimmt** (`max_tokens`,
+  Reasoning-Aufwand). Für Anbieter geht der Reasoning-Aufwand als
+  anbieterneutrales `thinking` mit demselben Wert hinaus; ob 2048 Tokens für
+  Modelle mit Reasoning reichen, ist nicht gemessen.
+- **Ob ein Ollama-Modell in der Cloud läuft, erkennt der Code am Namen**
+  (`-cloud` im Namen oder `cloud` als Tag, etwa `glm-4.6:cloud`). Ein
+  umbenanntes Cloud-Modell ohne diese Silbe hielte er für lokal.
 
 #### Claude-Abo über die claude-CLI (nur für den eigenen Gebrauch)
 
@@ -2156,18 +2168,48 @@ Anmeldedaten nicht an; es ruft je Anfrage deine `claude`-CLI auf
   `claude auth login --claudeai`), Limit des Abos erreicht, gedrosselt,
   unbekanntes Modell, keine Antwort nach 180 s.
 
-Grenzen:
+#### ChatGPT-Abo über Sign in with ChatGPT
 
-- **Der Hinweis schützt nicht von selbst.** Gibst du `kalender` oder `asana`
-  frei, gehen bei jedem Lauf alle Kundennamen aus dem Profil hinaus. Eine
-  Sperre je Kunde gibt es noch nicht.
-- **Die Einstellungen sind auf `gpt-oss:20b` abgestimmt** (`max_tokens`,
-  Reasoning-Aufwand). Für Anbieter geht der Reasoning-Aufwand als
-  anbieterneutrales `thinking` mit demselben Wert hinaus; ob 2048 Tokens für
-  Modelle mit Reasoning reichen, ist nicht gemessen.
-- **Ob ein Ollama-Modell in der Cloud läuft, erkennt der Code am Namen**
-  (`-cloud` im Namen oder `cloud` als Tag, etwa `glm-4.6:cloud`). Ein
-  umbenanntes Cloud-Modell ohne diese Silbe hielte er für lokal.
+OpenAI erlaubt, den eigenen ChatGPT-Plan in Open-Source- und lokal betriebenen
+Apps zu nutzen ([siwc](https://developers.openai.com/siwc/token-sharing-open-source)).
+Das Programm nutzt dafür den Weg `openai-chatgpt` von Pydantic AI
+(`local_agents/chatgpt_abo.py`).
+
+```bash
+.venv/bin/python -m local_agents.llm anmelden chatgpt   # einmal: Anmeldung im Browser
+# im Profil unter [models], etwa:  stories = "chatgpt-abo:gpt-6.1-sol"
+.venv/bin/python -m local_agents.llm einrichten         # prüft die Anmeldung, dann Hinweis und „ja"
+```
+
+- **Anmelden:** `llm anmelden chatgpt` läuft nur am Terminal. Es zeigt die
+  Adresse der Anmeldung, öffnet sie im Browser und wartet bis zu 5 Minuten
+  auf die Rückmeldung an `127.0.0.1:1455`. In ChatGPT bestätigst du die App
+  „local-agents" und erlaubst, dass sie deinen Plan nutzt. Eine spätere
+  Anmeldung nutzt dieselbe Registrierung der App wieder.
+- **Ablage:** Die Anmeldung liegt als ein JSON-Eintrag im Schlüsselbund
+  (`local-agents-chatgpt`): Tokens, Kennung der App und dieser Installation.
+  Refresh-Tokens gelten nur einmal; erneuert Pydantic AI die Tokens, schreibt
+  das Programm den neuen Satz sofort zurück. Geschrieben wird über das
+  Security-Framework von macOS, nicht über `security`: Dessen Nachfrage nimmt
+  höchstens 128 Zeichen, sein Modus über stdin höchstens eine Zeile von rund
+  4 KB, und ein Wert in den Argumenten stünde in der Prozessliste. Vertraut
+  ist der Eintrag dem Python des venv; ein anderes Programm (auch `security`
+  im Terminal) fragt macOS erst nach.
+- **Was hinausgeht:** Die Anfragen gehen an die Responses-API von OpenAI
+  (`api.openai.com`) mit dem Zugangstoken statt eines Schlüssels, immer
+  gestreamt und mit `store=false`; `max_tokens` und `temperature` lässt der
+  Weg weg, den Reasoning-Aufwand gibt er weiter. Welche Modelle dein Plan
+  erlaubt, steht bei OpenAI; `gpt-6.1-sol` ist das Beispiel aus der Doku von
+  Pydantic AI.
+- **Abmelden:** den Eintrag im Schlüsselbund löschen
+  (`security delete-generic-password -s local-agents-chatgpt`, macOS fragt
+  nach). Die App selbst und ihr Limit verwaltest du in ChatGPT
+  ([Hilfe 20001542](https://help.openai.com/en/articles/20001542-using-your-chatgpt-plan-in-other-apps-and-sites)).
+- Fehler erscheinen als Hinweis mit `llm anmelden chatgpt`: keine oder eine
+  abgelaufene Anmeldung, ein schon verbrauchtes Refresh-Token, eine
+  Anmeldung ohne Erlaubnis für den Plan.
+- **Stand 2026-11-28:** mit nachgestelltem OpenAI und Schlüsselbund getestet,
+  noch nicht mit einem echten Konto.
 
 ## Profil: gemeinsames Gedächtnis der Agenten
 

@@ -101,6 +101,30 @@ class TestCloudTexts(unittest.TestCase):
         self.assertIn("Nutzungslimit deines Abos ist erreicht (Claude-Abo)", text)
         self.assertIn("Kontingent bei OpenAI", errors.explain(via(ModelQuotaExceededError("m", "x"), "openai")))
 
+    def test_chatgpt_sign_in_missing_or_refresh_rejected(self) -> None:
+        from pydantic_ai.providers.openai_chatgpt import CredentialsRefreshError
+
+        from local_agents.chatgpt_abo import ChatGPTSignInMissing
+
+        text = errors.explain(via(ChatGPTSignInMissing("Im Schlüsselbund liegt keine Anmeldung."), "chatgpt-abo"))
+        self.assertIn("ChatGPT-Abo: Die Anmeldung fehlt oder ist abgelaufen.", text)
+        self.assertIn("python -m local_agents.llm anmelden chatgpt", text)
+        rejected = CredentialsRefreshError("invalid_grant; the grant was rejected", "openai-chatgpt")
+        for exc in (rejected, ModelConnectionError("gpt-6.1-sol", "Connection error.")):
+            exc.__cause__ = rejected if exc is not rejected else None
+            text = errors.explain(via(exc, "chatgpt-abo"))
+            self.assertIn("ChatGPT-Abo: Die Anmeldung ist abgelaufen oder zurückgezogen.", text)
+            self.assertIn("Neu anmelden mit: python -m local_agents.llm anmelden chatgpt", text)
+        self.assertIn("OpenAI ist nicht erreichbar", errors.explain(via(ModelConnectionError("m", "x"), "openai")))
+
+    def test_own_sign_in_and_keychain_errors_bring_their_text(self) -> None:
+        from local_agents.chatgpt_abo import SignInError
+        from local_agents.keychain import KeychainError
+
+        self.assertEqual(errors.explain(SignInError("Keine Anmeldung.")), "Keine Anmeldung.")
+        self.assertEqual(errors.explain(KeychainError("nicht gespeichert (Code -25299).")),
+                         "nicht gespeichert (Code -25299).")
+
     def test_unusable_answer_of_the_claude_cli(self) -> None:
         from local_agents.claude_abo import ClaudeCliError
 

@@ -4,6 +4,8 @@ Aufruf:
   python -m local_agents.llm                       Uebersicht je Agent: Modell, Ort, Schluessel, Freigabe
   python -m local_agents.llm einrichten            Modelle ausserhalb freigeben (Hinweis, getipptes "ja")
   python -m local_agents.llm schluessel ANBIETER   API-Schluessel im Schluesselbund ablegen (etwa openai)
+  python -m local_agents.llm anmelden chatgpt      beim ChatGPT-Abo anmelden (im Browser; Anmeldung im Schluesselbund)
+  python -m local_agents.llm anmelden claude       wie die claude-CLI sich selbst anmeldet
   python -m local_agents.llm widerrufen [KONTO [AGENT]]
                                                    Freigabe zuruecknehmen: ganz, fuer ein Konto oder einen Agenten
   python -m local_agents.llm protokoll             Anfragen nach aussen, ohne Inhalte
@@ -24,8 +26,9 @@ Profil, nach festen Regeln in dieser Reihenfolge (``choose``):
    oder der Name "-cloud" enthaelt bzw. der Tag "cloud" ist (Ollama Cloud,
    Konto ``ollama-cloud``).
 
-Ein Abo (``claude-abo:``, die eigene claude-CLI; nur fuer den eigenen Gebrauch)
-braucht statt eines Schluessels eine Anmeldung; geprueft wird sie vor dem Bau.
+Ein Abo (``claude-abo:``, die eigene claude-CLI, nur fuer den eigenen Gebrauch;
+``chatgpt-abo:``, Sign in with ChatGPT) braucht statt eines Schluessels eine
+Anmeldung; geprueft wird sie vor dem Bau.
 
 Ein Modell ausserhalb des Rechners baut ``model_for`` nur mit Freigabe fuer
 dieses Konto und diesen Agenten (Plan: der Hinweis in ``einrichten`` nennt je
@@ -57,7 +60,7 @@ from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.settings import ModelSettings
 
 from local_agents import agent as defaults
-from local_agents import claude_abo, keychain
+from local_agents import chatgpt_abo, claude_abo, keychain
 from local_agents.agent import ollama_model
 from local_agents.errors import ACCOUNT_ATTR, guarded
 from local_agents.profile import Profile, ProfileError, load_profile
@@ -76,7 +79,7 @@ FOREIGN_PREFIXES = frozenset({
     "sambanova", "sentence-transformers", "snowflake", "typesafe", "voyageai", "zai",
 })
 # Vorsilben fuer spaetere Stufen; bis dahin abgelehnt statt als Ollama-Name gelesen.
-PLANNED = {"chatgpt-abo": "das ChatGPT-Abo (Sign in with ChatGPT)"}
+PLANNED: dict[str, str] = {}
 
 
 class LlmError(ProfileError):
@@ -149,6 +152,14 @@ def _claude_login() -> str:
 CLAUDE_CONTEXT = 200_000
 
 
+def _chatgpt_abo(name: str, key: str) -> Model:
+    return chatgpt_abo.build(name)
+
+
+def _chatgpt_login() -> str:
+    return chatgpt_abo.login_problem()
+
+
 ACCOUNTS: dict[str, Account] = {
     account.id: account
     for account in (
@@ -201,6 +212,25 @@ ACCOUNTS: dict[str, Account] = {
             login=claude_abo.LOGIN_COMMAND,
             check_login=_claude_login,
             context=lambda name: CLAUDE_CONTEXT,
+        ),
+        Account(
+            "chatgpt-abo",
+            "ChatGPT-Abo",
+            "chatgpt-abo",
+            _chatgpt_abo,
+            Note(
+                "Verbraucher-Abo (ChatGPT-Plan) über „Sign in with ChatGPT“: OpenAI erlaubt diesen Weg ausdrücklich "
+                "für Open-Source- und lokal betriebene Apps; du bestätigst die App bei der Anmeldung und kannst in "
+                "ChatGPT ein Wochenlimit je App setzen. Ob OpenAI Anfragen auf diesem Weg zum Training nutzt, ist "
+                "nicht dokumentiert: Prüfe die Datenkontrollen in den Einstellungen von ChatGPT. Die Anfragen zählen "
+                "gegen deinen Plan.",
+                "https://developers.openai.com/siwc/token-sharing-open-source, "
+                "https://help.openai.com/en/articles/20001542-using-your-chatgpt-plan-in-other-apps-and-sites",
+                "2026-11-28",
+            ),
+            login=chatgpt_abo.LOGIN_COMMAND,
+            check_login=_chatgpt_login,
+            context=chatgpt_abo.context_window,
         ),
         Account(
             "ollama-fern",
@@ -445,7 +475,7 @@ TELEGRAM_TOO = (
 # Fassung der Hinweise. Aendert sich ein Text oben, ist die Freigabe neu faellig:
 # Fassung erhoehen und den Fingerabdruck anpassen (ein Test nennt den neuen Wert).
 NOTICE_VERSION = 3
-NOTICE_FINGERPRINT = "1cc84644b6978baf"
+NOTICE_FINGERPRINT = "54b13f8ad2fc0d9e"
 # Die Rueckmeldung auf den Plan nimmt ohne eigenen Eintrag das Modell des Planers, braucht aber eine eigene
 # Freigabe. Steht nicht im Hinweis selbst, sondern davor, wenn nur planner gewaehlt ist.
 PLANNER, FEEDBACK = "planner", "rueckmeldung"
@@ -1225,6 +1255,18 @@ def store_key(account_id: str, set_secret: Callable[[str], bool] | None = None) 
     return f"Schlüssel für {account.label} liegt im Schlüsselbund ({account.key_service})."
 
 
+def sign_in(account_id: str, out: Callable[[str], None] = print) -> str:
+    """Anmelden bei einem Abo: ChatGPT im Browser (Anmeldung im Schluesselbund); Claude meldet die CLI selbst an."""
+    if account_id in ("claude", "claude-abo"):
+        return (
+            f"Die claude-CLI meldet sich selbst an: {claude_abo.LOGIN_COMMAND}\n"
+            "Dieses Programm speichert dafür nichts; es prüft die Anmeldung mit claude auth status."
+        )
+    if account_id in ("chatgpt", "chatgpt-abo"):
+        return chatgpt_abo.sign_in(out)
+    raise LlmSetupError("Anmelden gibt es für: chatgpt, claude.")
+
+
 def main(argv: list[str]) -> int:
     args = argv[1:]
     # Protokoll und Widerruf brauchen kein Profil: Ein kaputtes Profil soll das Zuruecknehmen nicht verhindern.
@@ -1238,9 +1280,12 @@ def main(argv: list[str]) -> int:
     if not args:
         print("\n".join(overview_lines(overview(load_profile()), read_protocol())))
         return 0
-    if args[0] in ("einrichten", "schluessel") and not sys.stdin.isatty():
+    if args[0] in ("einrichten", "schluessel", "anmelden") and not sys.stdin.isatty():
         print(f"{args[0]} läuft nur am Terminal: Es braucht deine Eingabe.", file=sys.stderr)
         return 1
+    if args[0] == "anmelden" and len(args) == 2:
+        print(sign_in(args[1]))
+        return 0
     if args == ["einrichten"]:
         return setup(load_profile())
     if args[0] == "schluessel" and len(args) == 2:
