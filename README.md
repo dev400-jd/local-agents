@@ -2166,7 +2166,10 @@ Anmeldedaten nicht an; es ruft je Anfrage deine `claude`-CLI auf
   `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` waren es 2,4 s je Anfrage.
 - Fehler erscheinen als Hinweis: nicht angemeldet (mit
   `claude auth login --claudeai`), Limit des Abos erreicht, gedrosselt,
-  unbekanntes Modell, keine Antwort nach 180 s.
+  unbekanntes Modell, keine Antwort nach 180 s. Ein Serverfehler bei
+  Anthropic (HTTP 5xx) und ein Netzfehler erscheinen wie bei jedem anderen
+  Anbieter und zählen in den Evals als Ausfall; „keine brauchbare Antwort
+  der claude-CLI“ heißt nur, was an der CLI selbst liegt.
 
 #### ChatGPT-Abo über Sign in with ChatGPT
 

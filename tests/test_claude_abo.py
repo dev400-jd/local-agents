@@ -16,11 +16,14 @@ from pydantic_ai import Agent, NativeOutput, models
 from pydantic_ai.exceptions import (
     ModelAPIError,
     ModelAuthenticationError,
+    ModelConnectionError,
     ModelContextWindowExceededError,
+    ModelHTTPError,
     ModelNotFoundError,
     ModelOverloadedError,
     ModelQuotaExceededError,
     ModelRateLimitError,
+    ModelServerError,
     ModelTimeoutError,
     UserError,
 )
@@ -367,13 +370,29 @@ class TestErrors(unittest.TestCase):
             (self.failure("API Error: 529 Overloaded", 529), ModelOverloadedError),
             (self.failure("Prompt is too long"), ModelContextWindowExceededError),
             (self.failure("There's an issue with the selected model (gibts-nicht)", 404), ModelNotFoundError),
-            (self.failure("API Error: 500 internal", 500), claude_abo.ClaudeCliError),
+            (self.failure("API Error: Connection error."), ModelConnectionError),
+            (self.failure("API Error: Unable to connect to API (ECONNRESET)"), ModelConnectionError),
+            (self.failure("API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)"),
+             ModelConnectionError),
+            (self.failure("API Error: Request timed out."), ModelConnectionError),
+            (self.failure("Unexpected end of JSON input"), claude_abo.ClaudeCliError),
         ]
         for data, expected in table:
             with self.assertRaises(ModelAPIError, msg=data["result"]) as caught:
                 self.parse(data)
             self.assertIs(type(caught.exception), expected, data["result"])
             self.assertEqual(caught.exception.model_name, "sonnet")
+
+    def test_server_errors_are_http_errors(self) -> None:
+        # Mit und ohne api_error_status: ein Ausfall bei Anthropic, kein Fehler der CLI.
+        for data in (self.failure("API Error: 500 internal", 500), self.failure("API Error: 502 Bad Gateway")):
+            with self.assertRaises(ModelServerError) as caught:
+                self.parse(data)
+            self.assertIsInstance(caught.exception, ModelHTTPError)
+            self.assertEqual(type(caught.exception).__name__, "ModelServerError")  # so zaehlen die Evals es als Ausfall
+            self.assertIn(caught.exception.status_code, (500, 502))
+        with self.assertRaises(ModelOverloadedError):
+            self.parse(self.failure("API Error: 529 Overloaded", 529))
 
     def test_exit_code_and_unreadable_output(self) -> None:
         with self.assertRaises(ModelAuthenticationError):

@@ -1,6 +1,7 @@
 """Tests fuer die Fehlertexte: deutscher Hinweis statt Traceback."""
 
 import io
+import json
 import os
 import sqlite3
 import sys
@@ -151,6 +152,28 @@ class TestCloudTexts(unittest.TestCase):
                                   "claude-abo"))
         self.assertIn("Die claude-CLI hat keine brauchbare Antwort geliefert (keine Antwort im verlangten Format", text)
         self.assertIn("claude auth status", text)
+
+    def test_server_and_network_errors_through_the_claude_cli(self) -> None:
+        import subprocess
+
+        from pydantic_ai.models import ModelRequestParameters
+
+        from local_agents import claude_abo
+
+        def failure(said: str, status: int | None = None) -> BaseException:
+            data = {"type": "result", "subtype": "success", "is_error": True, "result": said, "api_error_status": status}
+            done = subprocess.CompletedProcess([], 1, json.dumps(data), "")
+            try:
+                claude_abo.parse(done, "sonnet", ModelRequestParameters())
+            except ModelAPIError as exc:
+                return via(exc, "claude-abo")
+            raise AssertionError("kein Fehler")
+
+        text = errors.explain(failure("API Error: 500 internal", 500))
+        self.assertIn("Claude-Abo meldet einen Fehler (HTTP 500).", text)
+        self.assertNotIn("claude --version", text)
+        text = errors.explain(failure("API Error: Unable to connect to API (ECONNRESET)"))
+        self.assertIn("Claude-Abo ist nicht erreichbar.", text)
 
     def test_own_model_errors_bring_their_text(self) -> None:
         from local_agents import llm

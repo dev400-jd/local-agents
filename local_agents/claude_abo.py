@@ -30,6 +30,7 @@ brauchen sie nicht.
 
 import json
 import os
+import re
 import subprocess
 import tempfile
 from collections.abc import Callable, Mapping
@@ -43,11 +44,14 @@ from pydantic import BaseModel, ValidationError
 from pydantic_ai.exceptions import (
     ModelAPIError,
     ModelAuthenticationError,
+    ModelConnectionError,
     ModelContextWindowExceededError,
+    ModelHTTPError,
     ModelNotFoundError,
     ModelOverloadedError,
     ModelQuotaExceededError,
     ModelRateLimitError,
+    ModelServerError,
     ModelTimeoutError,
     UserError,
 )
@@ -392,11 +396,32 @@ class _Answer(BaseModel):
     output: Any = None
 
 
+# So meldet die CLI (2.1.332), dass sie die API nicht erreicht hat: Netz, DNS, Proxy, abgebrochene Verbindung.
+NO_CONNECTION_MARKS = (
+    "connection error", "unable to connect to api", "connection dropped", "connection refused",
+    "can't reach the api server", "no internet route", "couldn't connect through your proxy", "request timed out",
+)  # fmt: skip
+
+
+def _status(data: dict, words: str) -> int | None:
+    """Der HTTP-Status des API-Fehlers: aus api_error_status, sonst aus "API Error: 500 ..." im Text."""
+    status = data.get("api_error_status")
+    if isinstance(status, int) and not isinstance(status, bool):
+        return status
+    found = re.search(r"api error: (\d{3})\b", words)
+    return int(found.group(1)) if found else None
+
+
 def _failure(model_name: str, data: dict, stderr: str, code: int) -> ModelAPIError:
-    """Die passende Ausnahme fuer einen Fehlschlag; die Texte der CLI nur gekuerzt und nur als Fehlertext."""
+    """Die passende Ausnahme fuer einen Fehlschlag; die Texte der CLI nur gekuerzt und nur als Fehlertext.
+
+    Ein Fehler des Servers oder des Netzes bekommt die Art, die Pydantic AI dafuer hat: So zaehlen
+    die Evals ihn als Ausfall, und der Hinweis raet zum Warten bzw. zum Pruefen des Netzes.
+    ``ClaudeCliError`` bleibt fuer das, was an der CLI selbst liegt.
+    """
     said = str(data.get("result") or "") if data.get("is_error") else ""
     words = f"{said} {stderr}".casefold()
-    status = data.get("api_error_status")
+    status = _status(data, words)
     message = " ".join(f"{said} {stderr}".split())[:300] or f"Ende mit Code {code}"
     if status in (401, 403) or any(
         mark in words for mark in ("not logged in", "/login", "invalid api key", "oauth token", "authentication")
@@ -412,6 +437,10 @@ def _failure(model_name: str, data: dict, stderr: str, code: int) -> ModelAPIErr
         return ModelContextWindowExceededError(model_name, message)
     if status == 404 or "model not found" in words or "selected model" in words:
         return ModelNotFoundError(model_name, message)
+    if status is not None and status >= 500:
+        return ModelHTTPError.for_category(ModelServerError, status_code=status, model_name=model_name, body=message)
+    if any(mark in words for mark in NO_CONNECTION_MARKS):
+        return ModelConnectionError(model_name, message)
     return ClaudeCliError(model_name, message)
 
 
