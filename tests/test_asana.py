@@ -120,7 +120,9 @@ class TestHttpTransport(unittest.TestCase):
         return caught.exception
 
     def http_error(self, code: int) -> urllib.error.HTTPError:
-        return urllib.error.HTTPError("https://app.asana.com", code, "x", email.message.Message(), None)
+        error = urllib.error.HTTPError("https://app.asana.com", code, "x", email.message.Message(), None)
+        self.addCleanup(error.close)
+        return error
 
     def test_answer_is_parsed(self) -> None:
         self.assertEqual(self.get(FakeResponse(b'{"data": [1]}')), {"data": [1]})

@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 from local_agents import calendar_events, watch
 from local_agents.asana_mirror import Mirror
@@ -243,16 +244,26 @@ class TestReporter(unittest.TestCase):
             ],
         )
 
-    def test_unreadable_calendar_is_notified_once(self) -> None:
+    def test_empty_calendar_is_notified_once(self) -> None:
+        self.events = []
+        reporter = self.reporter()
+        reporter()
+        reporter()
+        self.assertEqual(len(self.notes), 1)
+        self.assertEqual(self.notes[0][0], "Kalenderwache")
+        self.assertIn("liefert keine Termine", self.notes[0][1])
+        self.assertEqual(len(self.log), 2)
+
+    def test_lost_access_is_logged_and_left_to_the_service(self) -> None:
         def broken(start: date, end: date) -> list[Event]:
             raise CalendarAccessError("Kein Zugriff auf den Kalender.")
 
         reporter = self.reporter(fetch=broken)
         reporter()
         reporter()
-        self.assertEqual(len(self.notes), 1)
-        self.assertEqual(self.notes[0][0], "Kalenderwache")
+        self.assertEqual(self.notes, [])
         self.assertEqual(len(self.log), 2)
+        self.assertIn("Kein Zugriff auf den Kalender.", self.log[0])
 
     def test_locked_database_is_skipped(self) -> None:
         def locked() -> Store:
@@ -355,6 +366,259 @@ class TestAsanaSync(unittest.TestCase):
         self.assertEqual(len(self.logged), 1)
 
 
+DENIED = "Kein Zugriff auf den Kalender. Die Freigabe ist verweigert."
+
+
+class FakeCalendar:
+    """Beobachtung und Abruf ohne EventKit; ``denied`` schaltet die Freigabe ab."""
+
+    def __init__(self, events: list[Event]) -> None:
+        self.events = events
+        self.denied = False
+        self.opened: list[str] = []
+        self.closed: list[str] = []
+        self.reads = self.watches = 0
+
+    def watch(self, on_change) -> str:
+        self.watches += 1
+        if self.denied:
+            raise CalendarAccessError(DENIED)
+        self.opened.append(f"store{len(self.opened) + 1}")
+        return self.opened[-1]
+
+    def read(self, start: date, end: date) -> list[Event]:
+        self.reads += 1
+        if self.denied:
+            raise CalendarAccessError(DENIED)
+        return self.events
+
+
+class TestCalendar(unittest.TestCase):
+    def setUp(self) -> None:
+        self.time = 0.0
+        self.fake = FakeCalendar([meeting(17, "10:00", "Review")])
+        self.calendar = watch.Calendar(
+            watch=self.fake.watch, unwatch=self.fake.closed.append, read=self.fake.read, clock=lambda: self.time
+        )
+
+    def fetch_at(self, moment: float) -> str:
+        self.time = moment
+        try:
+            self.calendar.fetch(START, END)
+        except CalendarAccessError as exc:
+            return str(exc)
+        return ""
+
+    def test_access_error_gets_a_new_store_and_a_second_try(self) -> None:
+        self.assertTrue(self.calendar.open())
+        answers = iter([CalendarAccessError(DENIED)])
+
+        def flaky(start: date, end: date) -> list[Event]:
+            error = next(answers, None)
+            if error is not None:
+                raise error
+            return self.fake.events
+
+        self.calendar.read = flaky
+        self.assertEqual(self.calendar.fetch(START, END), self.fake.events)
+        self.assertEqual((self.fake.opened, self.fake.closed), (["store1", "store2"], ["store1"]))
+        self.assertEqual(self.calendar.failures, [])
+
+    def test_lost_after_three_failures_over_ten_minutes_once_it_worked(self) -> None:
+        self.calendar.open()
+        self.assertEqual(self.fetch_at(0), "")
+        self.fake.denied = True
+        for moment in (60, 360):
+            self.assertEqual(self.fetch_at(moment), DENIED)
+            self.assertFalse(self.calendar.lost())
+        self.assertEqual(self.fetch_at(659), DENIED)
+        self.assertFalse(self.calendar.lost())  # drei Versuche, aber erst 599 Sekunden
+        self.assertEqual(self.fetch_at(660), DENIED)
+        self.assertTrue(self.calendar.lost())
+        # je Fehlschlag ein neuer Store; scheitert schon der, kein zweites Lesen
+        self.assertEqual((self.fake.reads, self.fake.watches), (5, 5))
+
+    def test_never_lost_when_access_was_missing_from_the_start(self) -> None:
+        self.fake.denied = True
+        self.assertFalse(self.calendar.open())
+        for moment in range(0, 7200, 300):
+            self.fetch_at(moment)
+        self.assertFalse(self.calendar.lost())
+
+    def test_starts_watching_once_access_arrives(self) -> None:
+        self.fake.denied = True
+        self.assertFalse(self.calendar.open())
+        self.assertEqual(self.calendar.problem, DENIED)
+        self.fake.denied = False
+        self.assertEqual(self.fetch_at(1800), "")
+        self.assertEqual(self.fake.opened, ["store1"])
+
+
+class TestRestartMemory(unittest.TestCase):
+    def test_round_trip_and_unreadable_file(self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = Path(folder.name) / "daten" / "wache-neustarts.json"
+        self.assertEqual(watch.read_restarts(path), [])
+        moment = datetime(2026, 11, 16, 8, 0, tzinfo=timezone.utc)
+        watch.write_restarts(path, [moment])
+        self.assertEqual(watch.read_restarts(path), [moment])
+        path.write_text("{kaputt")
+        self.assertEqual(watch.read_restarts(path), [])
+
+    def test_lives_next_to_the_database(self) -> None:
+        with mock.patch.dict("os.environ", {"LOCAL_AGENTS_DB": "/tmp/x/agents.db"}):
+            self.assertEqual(watch.restarts_path(), Path("/tmp/x/wache-neustarts.json"))
+
+
+class TestService(unittest.TestCase):
+    """Die ganze Schleife mit nachgestellter Uhr, Kalender, Datenbank und Asana."""
+
+    STEP = 30.0  # Sekunden je Runde
+
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        store = Store(self.folder / "agents.db")
+        plan_events([meeting(17, "10:00", "Review", uid="r")], PROFILE, store, START, END)
+        store.mark_planned(START, END)
+        store.close()
+        self.time = 0.0
+        self.fake = FakeCalendar([meeting(17, "10:00", "Review", uid="r")])
+        self.notes: list[tuple[str, str]] = []
+        self.logged: list[str] = []
+        self.asana_calls = 0
+        self.restarts = self.folder / "wache-neustarts.json"
+
+    def now(self) -> datetime:
+        return datetime(2026, 11, 16, 8, 0, tzinfo=timezone.utc) + timedelta(seconds=self.time)
+
+    def transport(self, path: str, params: dict) -> dict:
+        self.asana_calls += 1
+        if path == "/users/me":
+            return {"data": {"gid": "111", "workspaces": [{"gid": "ws"}]}}
+        return {"data": []}
+
+    def service(self, profile: Profile = PROFILE) -> watch.Service:
+        clock = lambda: self.time  # noqa: E731
+        calendar = watch.Calendar(watch=self.fake.watch, unwatch=self.fake.closed.append, read=self.fake.read, clock=clock)
+        reporter = watch.Reporter(
+            profile,
+            open_store=lambda: Store(self.folder / "agents.db"),
+            notify=lambda text, title: self.notes.append((title, text)),
+            speak=lambda text, profile: None,
+            log=self.logged.append,
+            now=lambda: NOW + timedelta(seconds=self.time),
+        )
+        asana = watch.AsanaSync(
+            profile,
+            self.logged.append,
+            connect=lambda: self.transport,
+            clock=clock,
+            now=self.now,
+            exists=lambda: True,
+            open_mirror=lambda: Mirror(self.folder / "asana.db"),
+        )
+        return watch.Service(
+            profile,
+            calendar,
+            reporter,
+            asana,
+            self.logged.append,
+            notify=lambda text, title: self.notes.append((title, text)),
+            clock=clock,
+            now=self.now,
+            wait=self.advance,
+            load=lambda: profile,
+            restarts=self.restarts,
+        )
+
+    def advance(self, seconds: float) -> None:
+        self.time += self.STEP
+
+    def run_until(self, service: watch.Service, seconds: float) -> int | None:
+        while self.time < seconds:
+            code = service.step()
+            if code is not None:
+                return code
+        return None
+
+    def test_lost_access_restarts_the_watch_with_one_notice(self) -> None:
+        service = self.service()
+        service.start()
+        self.assertIsNone(self.run_until(service, 60))
+        self.fake.denied = True
+        # Abgleich nach 30 Minuten scheitert, dann alle 5 Minuten; nach 10 Minuten ist Schluss.
+        self.assertEqual(self.run_until(service, 4 * 3600), watch.EXIT_RESTART)
+        self.assertEqual(self.time, 1800 + 600 + self.STEP)
+        self.assertEqual(self.notes, [("Kalenderwache", watch.LOST_NOTICE)])
+        self.assertEqual(watch.read_restarts(self.restarts), [self.now()])
+        self.assertTrue(any("Kalenderzugriff verloren: " + DENIED in line for line in self.logged))
+        self.assertEqual(self.fake.watches, 1 + 3)  # je Fehlschlag ein neuer Store
+
+    def test_further_restarts_in_the_window_are_silent(self) -> None:
+        watch.write_restarts(self.restarts, [self.now() - timedelta(hours=1)])
+        service = self.service()
+        service.start()
+        self.run_until(service, 60)
+        self.fake.denied = True
+        self.assertEqual(self.run_until(service, 4 * 3600), watch.EXIT_RESTART)
+        self.assertEqual(self.notes, [])
+        self.assertEqual(len(watch.read_restarts(self.restarts)), 2)
+
+    def test_after_three_restarts_the_watch_runs_on_without_calendar(self) -> None:
+        watch.write_restarts(self.restarts, [self.now() - timedelta(hours=hours) for hours in (1, 2, 3)])
+        service = self.service()
+        service.start()
+        self.run_until(service, 60)
+        self.fake.denied = True
+        calls = self.asana_calls
+        self.assertIsNone(self.run_until(service, 3 * 3600))
+        given_up = [line for line in self.logged if "bleibt verloren" in line]
+        self.assertEqual(len(given_up), 1)
+        self.assertGreater(self.asana_calls, calls)
+        self.assertEqual(self.notes, [])
+        # Ist der aelteste Neustart aus dem Zeitfenster gefallen, darf die Wache wieder neu starten.
+        self.assertEqual(self.run_until(service, 6 * 3600), watch.EXIT_RESTART)
+        self.assertGreater(self.time, 3 * 3600)
+
+    def test_missing_access_at_start_keeps_asana_running(self) -> None:
+        self.fake.denied = True
+        service = self.service()
+        service.start()
+        self.assertEqual(self.notes, [("Kalenderwache", DENIED)])
+        self.assertIsNone(self.run_until(service, 2 * 3600))
+        self.assertGreater(self.asana_calls, 0)
+        self.assertEqual(len(self.notes), 1)
+        self.assertTrue(self.logged[0].endswith(f"{DENIED} Neuer Versuch alle 30 Minuten."))
+        self.assertTrue(self.logged[1].endswith("Kalenderwache läuft."))
+        # Freigabe kommt: Der naechste Abgleich liest und beobachtet ab jetzt.
+        self.fake.denied = False
+        self.run_until(service, 3 * 3600)
+        self.assertEqual(self.fake.opened, ["store1"])
+
+    def test_switched_off_calendar_keeps_asana_running(self) -> None:
+        service = self.service(dataclasses.replace(PROFILE, sync_enabled=False))
+        service.start()
+        self.assertIsNone(self.run_until(service, 3600))
+        self.assertEqual((self.fake.reads, self.fake.opened), (0, []))
+        self.assertGreater(self.asana_calls, 0)
+        self.assertIn("sync = false", self.logged[0])
+
+    def test_unexpected_error_in_the_calendar_does_not_stop_asana(self) -> None:
+        service = self.service()
+
+        def broken() -> Store:
+            raise RuntimeError("kaputt")
+
+        service.reporter.open_store = broken
+        service.start()
+        self.assertIsNone(self.run_until(service, 120))
+        self.assertTrue(any("Kalenderabgleich fehlgeschlagen, die Wache läuft weiter" in line for line in self.logged))
+        self.assertGreater(self.asana_calls, 0)
+
+
 class TestRetryMinutes(unittest.TestCase):
     def test_doubles_and_stops_at_the_interval(self) -> None:
         self.assertEqual([watch.retry_minutes(n, 30) for n in range(6)], [30, 5, 10, 20, 30, 30])
@@ -431,6 +695,11 @@ class TestLaunchAgent(unittest.TestCase):
         self.assertEqual(plist["WorkingDirectory"], "/pfad")
         self.assertEqual(plist["EnvironmentVariables"], {"LOCAL_AGENTS_DB": "/x.db"})
         self.assertEqual(plist["KeepAlive"], {"SuccessfulExit": False})
+
+    def test_restart_exit_is_restarted_but_not_in_a_tight_loop(self) -> None:
+        plist = watch.agent_plist("python", Path("/pfad"), {})
+        self.assertNotEqual(watch.EXIT_RESTART, 0)  # kein "sauberes Ende", also neu starten
+        self.assertGreaterEqual(plist["ThrottleInterval"], 60)
 
     def test_no_environment_block_without_overrides(self) -> None:
         self.assertNotIn("EnvironmentVariables", watch.agent_plist("python", Path("/pfad"), {}))
