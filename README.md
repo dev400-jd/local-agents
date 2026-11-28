@@ -43,6 +43,7 @@ Was die Messung der Agenten ergeben hat, steht in
 | User Stories | `local_agents/stories.py` | liest Features und Stories aus Markdown-Dateien, Wissensbasis für den Daily-Agenten |
 | Scrum Master | `local_agents/scrum_master.py` | fragt nach Neuigkeiten zu User Stories und vermerkt sie, auf Wunsch für ein Daily |
 | Telegram-Kanal | `local_agents/telegram_bot.py` | Bemerkungen an den Scrum Master vom Handy aus; freiwillig, verlässt den Rechner |
+| Schlüsselbund | `local_agents/keychain.py` | liest Tokens und Schlüssel aus Umgebung oder macOS-Schlüsselbund und legt sie dort ab |
 
 ## Ablauf im Überblick
 

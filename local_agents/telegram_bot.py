@@ -22,8 +22,6 @@ oder in der Umgebungsvariable TELEGRAM_BOT_TOKEN.
 """
 
 import json
-import os
-import subprocess
 import sys
 import time
 import urllib.error
@@ -33,6 +31,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime
 
+from local_agents import keychain
 from local_agents.agent import ollama_model
 from local_agents.holidays import is_public_holiday
 from local_agents.profile import Profile, ProfileError, load_profile, profile_path
@@ -67,20 +66,9 @@ class TelegramError(RuntimeError):
 
 def telegram_token() -> str:
     """Liest das Bot-Token aus Umgebung oder Schluesselbund."""
-    token = os.environ.get(TOKEN_ENV, "").strip()
+    token = keychain.secret(TOKEN_ENV, KEYCHAIN_SERVICE)
     if token:
         return token
-    try:
-        result = subprocess.run(
-            ["security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-w"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except FileNotFoundError:
-        result = None
-    if result is not None and result.returncode == 0 and result.stdout.strip():
-        return result.stdout.strip()
     raise TelegramError(
         "Kein Telegram-Token gefunden. Bot bei @BotFather anlegen und das Token ablegen mit:\n"
         f"  security add-generic-password -s {KEYCHAIN_SERVICE} -a \"$USER\" -w\n"

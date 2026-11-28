@@ -15,9 +15,7 @@ Umgebungsvariable ASANA_ACCESS_TOKEN oder aus dem macOS-Schluesselbund.
 
 import html
 import json
-import os
 import re
-import subprocess
 import time
 import urllib.error
 import urllib.parse
@@ -25,6 +23,8 @@ import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
+
+from local_agents import keychain
 
 API_URL = "https://app.asana.com/api/1.0"
 TOKEN_ENV = "ASANA_ACCESS_TOKEN"
@@ -58,20 +58,9 @@ class Mention:
 
 def asana_token() -> str:
     """Liest das Personal Access Token aus Umgebung oder Schluesselbund."""
-    token = os.environ.get(TOKEN_ENV, "").strip()
+    token = keychain.secret(TOKEN_ENV, KEYCHAIN_SERVICE)
     if token:
         return token
-    try:
-        result = subprocess.run(
-            ["security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-w"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except FileNotFoundError:
-        result = None
-    if result is not None and result.returncode == 0 and result.stdout.strip():
-        return result.stdout.strip()
     raise AsanaAccessError(
         "Kein Asana-Token gefunden. Token im Schluesselbund ablegen mit:\n"
         f"  security add-generic-password -s {KEYCHAIN_SERVICE} -a \"$USER\" -w\n"
