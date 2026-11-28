@@ -1,4 +1,4 @@
-"""Lokale Agenten mit Pydantic AI und Ollama."""
+"""Agenten mit Pydantic AI: lokal mit Ollama, auf Wunsch mit freigegebenem Cloud-Modell (llm.py)."""
 
 import os
 

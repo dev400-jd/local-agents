@@ -1,7 +1,8 @@
 """Termine aus dem macOS-Kalender (EventKit) lesen.
 
 Das Exchange-Konto muss in Systemeinstellungen -> Internetaccounts mit
-aktiviertem Kalender eingerichtet sein. Die Termine verlassen den Rechner nicht.
+aktiviertem Kalender eingerichtet sein. Die Termine verlassen den Rechner nur,
+wenn ein Agent, der sie zeigt, ein freigegebenes Modell ausserhalb nutzt (llm.py).
 """
 
 import threading
@@ -33,8 +34,8 @@ class Event:
     organizer_domain: str = ""
     attendee_domains: tuple[str, ...] = ()
     # Anzeigename des Organisators, fuer Aufgaben wie "Nachricht an ...".
-    # Bleibt auf dem Rechner: Datenbank, gedruckte Listen und die Kurzfassung
-    # des lokalen Modells.
+    # Steht in Datenbank, gedruckten Listen und Aufgabentiteln; die sieht das
+    # Modell von Rueckmeldung und Status (ausserhalb nur nach Freigabe, llm.py).
     organizer: str = ""
     organizer_is_me: bool = False
     # Kennung des Termins im Kalender; Serientermine teilen sie sich.

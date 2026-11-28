@@ -3,7 +3,9 @@
 Eigene Agenten mit [Pydantic AI](https://ai.pydantic.dev/) und einem lokalen
 Ollama-Modell (`gpt-oss:20b`, 16K Kontext). Ollama-Einrichtung, Speichergrenzen
 und Modellerfahrungen stehen im Schwesterprojekt `opencode-ollama-agents`
-(`docs/setup-macos.md`, `docs/performance.md`).
+(`docs/setup-macos.md`, `docs/performance.md`). Einzelne Agenten können nach
+ausdrücklicher Freigabe auch ein Modell außerhalb des Rechners nutzen, siehe
+[Cloud-Modelle](#cloud-modelle-und-abos-freiwillig).
 
 Was die Agenten heute können, wo ihre Grenzen liegen und woran als Nächstes
 zu arbeiten ist, steht in [docs/stand-und-fahrplan.md](docs/stand-und-fahrplan.md).
@@ -49,9 +51,10 @@ Was die Messung der Agenten ergeben hat, steht in
 
 ## Ablauf im Überblick
 
-Die Bausteine greifen so ineinander; alles läuft auf dem Rechner, auch Modell,
-Stimme und Spracherkennung. Einzige Ausnahme ist der freiwillige
-[Telegram-Kanal](#telegram-freiwillig) des Scrum Masters:
+Die Bausteine greifen so ineinander. Ohne eigenes Zutun läuft alles auf dem
+Rechner, auch Modell, Stimme und Spracherkennung. Inhalte verlassen ihn nur auf
+ausdrücklichen Wunsch: über den [Telegram-Kanal](#telegram-freiwillig) des
+Scrum Masters und über [Cloud-Modelle](#cloud-modelle-und-abos-freiwillig), die du je Agent freigibst:
 
 1. **Planen** (`planner_agent`): liest die Termine der kommenden Woche und
    legt Aufgaben in der Agenten-Datenbank an, je Termin eine Vorbereitung und
@@ -137,7 +140,8 @@ Fasst Termine aus dem macOS-Kalender zusammen, ohne Frage die kommende Woche:
 
 Der Agent (`local_agents/calendar_agent.py`) hat ein Werkzeug, `list_events`,
 für höchstens 31 Tage. Abgesagte Termine werden ausgelassen, die Terminliste
-wird auf 6000 Zeichen gekürzt. Termine gehen nur an das lokale Modell.
+wird auf 6000 Zeichen gekürzt. Termine gehen nur an das Modell des Agenten,
+lokal, außer du gibst für `kalender` ein Modell außerhalb frei.
 
 Outlook selbst wird nicht angesprochen: Das neue Outlook gibt per AppleScript
 keine Termine heraus. Der Agent liest stattdessen den macOS-Kalender, in den
@@ -277,7 +281,8 @@ das eigene Konto. Daraus folgen Grenzen:
 - Erwähnungen in Projektbeschreibungen, Statusberichten und Nachrichten fehlen.
 - Je Aufgabe ein Abruf, höchstens 500 Aufgaben je Arbeitsbereich.
 
-Die Textauszüge gehen an das lokale Modell, sonst nirgendwohin.
+Die Textauszüge gehen an das Modell des Agenten, sonst nirgendwohin; außerhalb
+des Rechners nur, wenn du für `asana` ein Modell außerhalb freigibst.
 
 ## Planungs-Agent und Agenten-Datenbank
 
@@ -407,7 +412,9 @@ Verstanden: Die Nachricht an Erika raus, dazu bis Dienstag Folien bauen.
   (später: Systemeinstellungen → Datenschutz & Sicherheit → Mikrofon).
 - Das Whisper-Modell wird beim ersten Gebrauch einmalig heruntergeladen, nach
   `~/.local/share/local-agents/whisper` (anderer Ordner:
-  `LOCAL_AGENTS_WHISPER`). Ton und Text verlassen den Rechner nicht.
+  `LOCAL_AGENTS_WHISPER`). Der Ton verlässt den Rechner nicht. Den erkannten
+  Text wertet das Modell der Rückmeldung aus, lokal, außer du gibst dafür ein
+  Modell außerhalb frei.
 
 ```toml
 [listen]
@@ -1020,8 +1027,10 @@ Grenzen und Vorsicht:
 - **„Nur online" wird übersprungen** und gezählt. Solche Dateien zu lesen
   würde sie herunterladen.
 - **Die Texte stehen im Klartext im Suchindex** auf deiner Platte und gehen an
-  das lokale Embedding- und Sprachmodell. Für Kundendaten gelten womöglich
-  eigene Regeln, auch wenn nichts den Rechner verlässt.
+  das lokale Embedding-Modell und an das Sprachmodell von Gesprächs-Agent und
+  Beschreibung. Das ist lokal, außer du gibst dafür [Cloud-Modelle](#cloud-modelle-und-abos-freiwillig) frei. Für
+  Kundendaten gelten womöglich eigene Regeln, auch wenn nichts den Rechner
+  verlässt.
 - **Excel und PowerPoint geben wenig Fließtext her;** die Suche findet darin
   schlechter. Eingescannte PDFs ohne Textebene bleiben leer.
 - **Nicht dabei:** SharePoint-Seiten, Listen, News, Versionen, Freigaben,
@@ -1072,7 +1081,8 @@ Der Spiegel liegt neben der Agenten-Datenbank
 Er enthält Inhalte aus dem Asana deines Arbeitgebers im Klartext, auch Namen
 von Kollegen, und gehört nicht ins Repo. Er ist abgeleitet: Löschen schadet
 nicht. Über die Suche gehen diese Inhalte an das lokale Embedding-Modell und
-über den Gesprächs-Agenten an das lokale Sprachmodell, nicht weiter.
+über den Gesprächs-Agenten an dessen Sprachmodell, nicht weiter; außerhalb des
+Rechners nur, wenn du für `fragen` ein Modell außerhalb freigibst.
 
 Geschrieben wird nach Asana nichts. Das Modul kennt nur lesende Abfragen.
 
@@ -1638,8 +1648,8 @@ ein Vermerk nicht; entferne ihn und sag ihn neu.
 
 ### Telegram (freiwillig)
 
-> **Datenschutz:** Das ist die einzige Stelle im Projekt, an der Inhalte den
-> Rechner verlassen. Was du dem Bot schreibst und was er antwortet, läuft über
+> **Datenschutz:** Hier verlassen Inhalte den Rechner (sonst nur bei
+> freigegebenen [Cloud-Modelle](#cloud-modelle-und-abos-freiwillig)). Was du dem Bot schreibst und was er antwortet, läuft über
 > die Server von Telegram und ist dort nicht Ende-zu-Ende-verschlüsselt. Der
 > Kanal ist abgeschaltet, bis du ihn einrichtest. Kläre vorher, ob du
 > Projektinhalte eines Kunden über einen privaten Messenger schicken darfst.
@@ -1647,8 +1657,9 @@ ein Vermerk nicht; entferne ihn und sag ihn neu.
 Was die Auswirkung begrenzt: Der Bot antwortet nur dem einen Chat aus dem
 Profil und ignoriert alle anderen. Seine Antworten nennen das Kürzel einer
 Story, nicht ihren Namen. Was du selbst schreibst, liegt bei dir. Die
-Auswertung macht weiter das lokale Modell auf deinem Rechner; Telegram
-überträgt nur die Nachrichten.
+Auswertung macht das Modell des Scrum Masters auf deinem Rechner, außer du gibst
+für `scrum_master` ein Modell außerhalb frei; Telegram überträgt nur die
+Nachrichten.
 
 Einrichtung:
 
@@ -1797,6 +1808,112 @@ Was der Code dabei erzwingt:
 Die Freigabe steht in `cloud-freigabe.json` neben der Agenten-Datenbank
 (`~/.local/share/local-agents/`). Sie gilt für eine Fassung der Hinweistexte;
 ändert sich ein Text, ist sie neu fällig.
+
+### Einrichten und freigeben
+
+```bash
+.venv/bin/python -m local_agents.llm                       # je Agent: Modell, Ort, Schlüssel, Freigabe, Gesendetes
+.venv/bin/python -m local_agents.llm schluessel openai     # API-Schlüssel ablegen (security fragt verdeckt)
+.venv/bin/python -m local_agents.llm einrichten            # Hinweis lesen, mit „ja" freigeben
+.venv/bin/python -m local_agents.llm protokoll             # was hinausging, ohne Inhalte
+.venv/bin/python -m local_agents.llm widerrufen [openai]   # Freigabe zurücknehmen, ganz oder für ein Konto
+```
+
+1. Unter `[models]` im Profil das Modell eintragen, etwa
+   `asana_aktion = "openai:gpt-5-mini"` oder `default = "gpt-oss:120b-cloud"`.
+2. Für einen Anbieter mit Schlüssel diesen ablegen: `llm schluessel openai`
+   ruft `security add-generic-password -U -s local-agents-openai -a $USER -w`
+   auf, mit `-w` am Ende: `security` fragt selbst und zeigt beim Tippen nichts
+   an. So steht der Schlüssel nie in Prozessliste, Umgebung, Protokoll oder
+   plist. Die Umgebungsvariable `OPENAI_API_KEY` geht auch, der Schlüsselbund
+   ist der empfohlene Ort. Einschränkung: Jeder Prozess unter deinem Konto kann
+   einen so abgelegten Eintrag über `security` ohne Rückfrage lesen. Der Code
+   übergibt den Schlüssel ausdrücklich an den Anbieter, statt das SDK selbst
+   in der Umgebung suchen zu lassen. Für Ollama Cloud genügt `ollama signin`
+   am eigenen Ollama.
+3. `llm einrichten` läuft nur am Terminal. Es findet die Konten aus
+   `[models]`, prüft die Schlüssel und fragt je Konto, welche Agenten frei
+   sein sollen: Nummern, Enter für alle oder ein Paket als Auswahlhilfe
+   (`Steuern`, `Tag`, `Wissen`, `Alle`; eine Sperre ist das nicht). Dann zeigt
+   es den Hinweis: je Agent, was hinausgeht und wie viel höchstens, was
+   lokal bleibt, was der Anbieter laut eigener Angabe mit den Daten macht
+   (mit Quelle und Stand) und die Bitte, das mit Arbeitgeber und Kunden zu
+   klären. Erst ein getipptes „ja" gibt frei.
+4. Der Code schreibt die Freigabe und daneben eine Textkopie des gezeigten
+   Hinweises (`cloud-freigabe-<Zeit>-<Konto>-f<Fassung>.txt`). Die Textkopien
+   bleiben auch nach dem Widerrufen liegen.
+
+Messungen (`evals --modell openai:gpt-5-mini`) brauchen keine Freigabe, aber
+den Schlüssel; sie schicken nur die erfundenen Fälle aus `evals/`, siehe
+[Messen](#messen). Ein Anbieter ist für einen Agenten erst eine Empfehlung,
+wenn er dort die Messwerte von `gpt-oss:20b` erreicht; gemessen ist noch
+keiner.
+
+### Was hinausgeht, je Agent
+
+Was ein Agent dem Modell zeigt, steht im Code (`AGENT_CLASSES` in
+`local_agents/llm.py`) und genauso im Hinweis von `einrichten`:
+
+| Agent (`[models]`) | Was das Modell sieht |
+|---|---|
+| `kalender` | bei jedem Lauf alle Kontexte des Profils mit Kundennamen, dazu die Termine des Zeitraums (Terminliste bis 6.000 Zeichen) |
+| `asana` | alle Kontexte des Profils, deine Erwähnungen in Asana mit Aufgabe, Projekten, Autor und Auszug (bis 6.000 Zeichen) |
+| `planner` | deine Frage und je Tag die Zahl der Termine, keine Titel |
+| `rueckmeldung` | alle offenen Aufgabentitel samt Termintitel und vollem Namen des Organisators, Kundenkontext und deine Antwort |
+| `status` | die eine Aufgabe, die dran ist: Titel, Kontext, Fälligkeit |
+| `termin` | ein Termin mit Titel, Zeit, Dauer, Zahl der Eingeladenen, Kontext, Projektbeschreibung und deiner Rolle |
+| `nachricht` | Vorname des Empfängers, Termintitel, Datum, Grund und deine Vorgaben; Kundenname und Stresslevel nimmt der Code heraus |
+| `stories` | bis zu 150 Überschriften einer Story-Datei, je 90 Zeichen |
+| `scrum_master` | Namen und Feature-Titel aller Stories aller Kontexte und deine Bemerkung (auch über Telegram) |
+| `fragen` | Einträge bis 9.000 Zeichen je Frage, ein genanntes Dokument bis 24.000: Stories, Vault- und SharePoint-Dokumente, Asana-Aufgaben mit Kommentaren und Autoren |
+| `asana_aufgaben` | deine Frage und die Namen aller Asana-Projekte im Spiegel (können Kundennamen enthalten) |
+| `asana_aktion` | dein Satz und die Abschnittsnamen des einen freigegebenen Projekts, keine Asana-Inhalte |
+| `asana_beschreibung` | der Aufgabenname und ein Dokument bis 9.000 Zeichen, mit großem Kontextfenster bis 24.000 |
+| `datei` | die gelesenen Dateien des genannten Verzeichnisses, je bis 8.000 Zeichen |
+
+Ein Modell außerhalb mit großem Kontextfenster (laut Modellprofil, etwa
+400 000 Tokens bei `gpt-5-mini`) bekommt bei `fragen` und
+`asana_beschreibung` die 24.000 Zeichen. Nie hinaus gehen: Mail-Adressen und
+Teilnehmer von Terminen, der Suchindex als Ganzes (Embeddings bleiben lokal),
+Ton und Stimme.
+
+### Anbieter und Abos
+
+| Konto | Weg | Was der Anbieter laut eigener Angabe mit den Daten macht (Stand 2026-11-28) |
+|---|---|---|
+| `openai` | OpenAI-API mit eigenem Schlüssel | kein Training per Voreinstellung, Missbrauchs-Logs bis 30 Tage; ohne Aufbewahrung nur nach Genehmigung; Datenstandort Europa nur nach Freischaltung über den Vertrieb ([your-data](https://developers.openai.com/api/docs/guides/your-data), [data-residency](https://developers.openai.com/api/docs/guides/data-residency)) |
+| `ollama-cloud` | Ollama Cloud über das eigene Konto (`ollama signin`), Modellname mit `-cloud` | keine Aufbewahrung, kein Training; Serverstandort nicht angegeben ([FAQ](https://docs.ollama.com/cloud/faq)) |
+| `ollama-fern` | Ollama auf einem anderen Rechner (`OLLAMA_BASE_URL`) | bestimmt der Betreiber dieses Rechners; das Projekt prüft es nicht |
+
+Weitere Wege kommen als eigener Eintrag in `ACCOUNTS` (`local_agents/llm.py`)
+dazu, mit Vorsilbe, Bau, Schlüsselquelle und Anbieterhinweis. Geplant, aber
+noch nicht gebaut (die Vorsilben lehnt der Code bis dahin ab):
+
+- `claude-abo:` – das eigene Claude-Abo über die eigene, unveränderte
+  `claude`-CLI. **Nur für den eigenen Gebrauch:** Anthropic erlaubt, die
+  unveränderte Claude-Code-Binary mit dem eigenen Abo zu nutzen, nicht aber,
+  anderen einen claude.ai-Login in einem Produkt anzubieten
+  ([legal-and-compliance](https://code.claude.com/docs/en/legal-and-compliance)).
+- `chatgpt-abo:` – das ChatGPT-Abo über „Sign in with ChatGPT", das OpenAI für
+  Open-Source- und lokal betriebene Apps zulässt
+  ([siwc](https://developers.openai.com/siwc/token-sharing-open-source)). Ob
+  OpenAI Daten aus diesem Weg zum Training nutzt, steht dort nicht.
+
+Nicht vorgesehen: Gemini mit Google-Login (seit 18.06.2026 abgeschaltet),
+`openai-codex:` und `github-copilot:` (melden sich als fremde Anwendung an).
+
+Grenzen:
+
+- **Der Hinweis schützt nicht von selbst.** Gibst du `kalender` oder `asana`
+  frei, gehen bei jedem Lauf alle Kundennamen aus dem Profil hinaus. Eine
+  Sperre je Kunde gibt es noch nicht.
+- **Die Einstellungen sind auf `gpt-oss:20b` abgestimmt** (`max_tokens`,
+  Reasoning-Aufwand). Für Anbieter geht der Reasoning-Aufwand als
+  anbieterneutrales `thinking` mit demselben Wert hinaus; ob 2048 Tokens für
+  Modelle mit Reasoning reichen, ist nicht gemessen.
+- **Ob ein Ollama-Modell in der Cloud läuft, erkennt der Code am Namen**
+  (`-cloud`). Ein umbenanntes Cloud-Modell ohne diese Silbe hielte er für
+  lokal.
 
 ## Profil: gemeinsames Gedächtnis der Agenten
 
@@ -2021,8 +2138,10 @@ Dasselbe gilt für die neueren Bausteine:
 | Welche Abschnitte einer Datei Stories sind | Code (Kürzel), sonst Modell auf der Überschriftenliste; korrigierbar im Index |
 | Zu welcher Story eine Bemerkung gehört, für welches Daily | Code, wenn Kürzel und Tag wörtlich genannt sind; sonst Modell, vom Code geprüft |
 
-Der Name des Organisators eines Termins geht an das lokale Modell, wenn es
-eine Antwort auswertet oder der Status-Agent eine Nachricht-Aufgabe nennt.
+Der Name des Organisators eines Termins geht an das Modell, wenn es eine
+Antwort auswertet oder der Status-Agent eine Nachricht-Aufgabe nennt; außerhalb
+des Rechners nur, wenn du für `rueckmeldung` bzw. `status` ein Modell
+außerhalb freigibst.
 
 ## Messen
 

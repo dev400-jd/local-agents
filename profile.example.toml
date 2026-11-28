@@ -110,9 +110,19 @@ enabled = true
 model = "large-v3-turbo"
 language = "de"
 
-# Ollama-Modell: default gilt fuer alle Agenten, ein Agentenname fuer diesen
-# einen. Ohne Eintrag gilt gpt-oss:20b (oder LOCAL_AGENTS_MODEL). Messwerte:
-# README, Abschnitt "Modell je Agent".
+# Modell: default gilt fuer alle Agenten, ein Agentenname fuer diesen einen.
+# Ohne Eintrag gilt gpt-oss:20b (oder LOCAL_AGENTS_MODEL). Messwerte: README,
+# Abschnitt "Modell je Agent". Ein Name ohne Vorsilbe ist ein lokales
+# Ollama-Modell. Sieht ein Ollama-Name aus wie "Anbieter:Modell" (mistral:7b),
+# "ollama:mistral:7b" schreiben. rueckmeldung nimmt ohne eigenen Eintrag den
+# von planner.
+# ACHTUNG: "openai:gpt-5-mini" (Anbieter mit eigenem Schluessel), ein Name mit
+# "-cloud" (Ollama Cloud, etwa gpt-oss:120b-cloud) und ein OLLAMA_BASE_URL auf
+# einem anderen Rechner schicken Inhalte aus dem Rechner hinaus: je nach Agent
+# Termine, Kundennamen aus diesem Profil, Stories, Dokumente, Asana-Inhalte.
+# Sie laufen erst nach "python -m local_agents.llm einrichten", das je Agent
+# zeigt, was hinausgeht, und ein getipptes "ja" verlangt. Siehe README,
+# Abschnitt "Cloud-Modelle und Abos".
 [models]
 # default = "qwen3.8:27b-mlx"
 # status = "qwen3.5:9b-q8_0"
@@ -120,6 +130,7 @@ language = "de"
 # asana_aufgaben = "gpt-oss:20b"   # Abfragen auf dem Asana-Spiegel
 # asana_aktion = "gpt-oss:20b"     # Asana steuern
 # asana_beschreibung = "gpt-oss:20b-ctx16k"   # Beschreibung aus einem Dokument; mit 16K Kontext liest es mehr
+# asana_aktion = "openai:gpt-5-mini"   # ausserhalb des Rechners: erst nach Freigabe, siehe oben
 
 # Telegram fuer den Scrum Master: aus, solange enabled nicht true ist.
 # ACHTUNG: Nachrichten laufen ueber die Server von Telegram und verlassen den

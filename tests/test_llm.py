@@ -428,6 +428,178 @@ class TestEmbeddingsStayLocal(unittest.TestCase):
         self.assertTrue(notes[0].startswith("Bedeutungssuche nicht verfügbar, nur Wortsuche: Embeddings laufen nur lokal"))
 
 
+class TestSetup(LlmCase):
+    """``einrichten`` mit geskripteten Eingaben; die Freigabe landet in einem temporaeren Ordner."""
+
+    PROFILE = Profile(models={"default": "gpt-oss:20b", "fragen": "openai:gpt-5-mini", "status": "openai:gpt-5-mini",
+                              "asana_aktion": "openai:gpt-5-mini"})
+
+    def run_setup(self, typed: list[str], profile: Profile | None = None, key: str = "sk-test") -> tuple[int, str]:
+        answers = iter(typed)
+        printed: list[str] = []
+        code = llm.setup(
+            profile or self.PROFILE,
+            lambda prompt: next(answers),
+            printed.append,
+            now=lambda: llm.datetime(2026, 11, 28, 14, 3, 12),
+            consent_file=self.consent_file,
+            secret=lambda env, service: key,
+            base_url=HERE,
+        )
+        return code, "\n".join(printed)
+
+    def test_no_means_nothing_is_written(self) -> None:
+        code, printed = self.run_setup(["", "nein"])
+        self.assertEqual(code, 0)
+        self.assertIn("Nicht freigegeben", printed)
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+    def test_only_a_typed_yes_grants(self) -> None:
+        for almost in ("j", "yes", "Ja bitte", ""):
+            self.run_setup(["", almost])
+            self.assertFalse(self.consent_file.exists(), almost)
+        code, printed = self.run_setup(["", " Ja "])
+        self.assertEqual(code, 0)
+        data = json.loads(self.consent_file.read_text(encoding="utf-8"))
+        self.assertEqual(data["fassung"], llm.NOTICE_VERSION)
+        self.assertEqual(data["fingerabdruck"], llm.fingerprint())
+        self.assertEqual(data["konten"]["openai"]["agenten"], ["asana_aktion", "fragen", "status"])
+        self.assertFalse(data["konten"]["openai"]["hintergrund"])
+        copy = self.folder / data["konten"]["openai"]["text"]
+        self.assertEqual(copy.name, f"cloud-freigabe-20261128-140312-openai-f{llm.NOTICE_VERSION}.txt")
+        self.assertIn("Was den Rechner verlässt, wenn diese Agenten über OpenAI laufen", copy.read_text(encoding="utf-8"))
+        self.assertIn("Freigegeben am 28.11.2026 14:03 für: status, fragen, asana_aktion", copy.read_text(encoding="utf-8"))
+        self.assertTrue(llm.is_cloud(self.build(self.PROFILE, "fragen")))
+
+    def test_notice_names_what_leaves_and_the_provider_terms(self) -> None:
+        _, printed = self.run_setup(["", "nein"])
+        self.assertIn("fragen (Gesprächs-Agent), Modell gpt-5-mini", printed)
+        self.assertIn("bis 24.000 Zeichen", printed)
+        self.assertIn(llm.CLASSES["dokumente"].text, printed)
+        note = llm.ACCOUNTS["openai"].note
+        self.assertIn(f"OpenAI (Stand {note.date}): {note.text}", printed)
+        self.assertIn(f"Quelle: {note.source}", printed)
+        self.assertIn(llm.STAYS_LOCAL, printed)
+        self.assertIn(llm.ASK_FIRST, printed)
+        self.assertNotIn(llm.TELEGRAM_TOO, printed)
+
+    def test_preset_selects_only_agents_that_use_the_account(self) -> None:
+        self.run_setup(["Steuern", "ja"])
+        data = json.loads(self.consent_file.read_text(encoding="utf-8"))
+        self.assertEqual(data["konten"]["openai"]["agenten"], ["asana_aktion", "status"])  # fragen ist nicht in Steuern
+
+    def test_numbers_choose_and_nonsense_grants_nothing(self) -> None:
+        self.run_setup(["2", "ja"])
+        data = json.loads(self.consent_file.read_text(encoding="utf-8"))
+        self.assertEqual(len(data["konten"]["openai"]["agenten"]), 1)
+        self.consent_file.unlink()
+        _, printed = self.run_setup(["7 Bananen"])
+        self.assertIn("nichts freigegeben", printed)
+        self.assertFalse(self.consent_file.exists())
+
+    def test_telegram_line_when_the_scrum_master_goes_outside(self) -> None:
+        profile = Profile(models={"scrum_master": "gpt-oss:120b-cloud"}, telegram_enabled=True)
+        _, printed = self.run_setup(["", "nein"], profile)
+        self.assertIn(llm.TELEGRAM_TOO, printed)
+        self.assertIn("Anmeldung: ollama signin", printed)
+
+    def test_missing_key_stops_before_the_notice(self) -> None:
+        code, printed = self.run_setup([], key="")
+        self.assertEqual(code, 1)
+        self.assertIn("python -m local_agents.llm schluessel openai", printed)
+        self.assertFalse(self.consent_file.exists())
+
+    def test_nothing_outside_nothing_to_do(self) -> None:
+        code, printed = self.run_setup([], Profile(models={"default": "gpt-oss:20b"}))
+        self.assertEqual(code, 0)
+        self.assertIn("nichts freizugeben", printed)
+
+    def test_unclear_entries_are_named_first(self) -> None:
+        code, printed = self.run_setup([], Profile(models={"stories": "mistral:7b"}))
+        self.assertEqual(code, 1)
+        self.assertIn("stories: „mistral:7b“ ist mehrdeutig", printed)
+
+    def test_einrichten_needs_a_terminal(self) -> None:
+        import io
+
+        profile_file = self.folder / "profil.toml"
+        profile_file.write_text('[models]\nfragen = "openai:gpt-5-mini"\n', encoding="utf-8")
+        err = io.StringIO()
+        environment = {"LOCAL_AGENTS_PROFILE": str(profile_file), "LOCAL_AGENTS_DB": str(self.folder / "agents.db")}
+        with mock.patch.dict(os.environ, environment), mock.patch("sys.stdin", io.StringIO("ja\n")), \
+                mock.patch("sys.stderr", err):
+            self.assertEqual(llm.main(["llm", "einrichten"]), 1)
+            self.assertEqual(llm.main(["llm", "schluessel", "openai"]), 1)
+        self.assertIn("nur am Terminal", err.getvalue())
+        self.assertEqual(sorted(path.name for path in self.folder.iterdir()), ["profil.toml"])
+
+
+class TestRevokeKeyAndProtocol(LlmCase):
+    def test_revoke_one_account_or_all(self) -> None:
+        self.assertEqual(llm.revoke("", self.consent_file), "Es gibt keine Freigabe.")
+        data = consent("openai", ["fragen"])
+        data["konten"]["ollama-cloud"] = {"agenten": ["status"], "hintergrund": False}
+        self.consent_file.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(llm.revoke("openai", self.consent_file), "Freigabe für OpenAI zurückgenommen.")
+        self.assertEqual(list(llm.load_consent(self.consent_file)["konten"]), ["ollama-cloud"])
+        self.assertIn("zurückgenommen", llm.revoke("", self.consent_file))
+        self.assertFalse(self.consent_file.exists())
+
+    def test_store_key_names_only_the_service(self) -> None:
+        stored: list[str] = []
+        self.assertEqual(
+            llm.store_key("openai", lambda service: stored.append(service) or True),
+            "Schlüssel für OpenAI liegt im Schlüsselbund (local-agents-openai).",
+        )
+        self.assertEqual(stored, ["local-agents-openai"])
+        with self.assertRaises(llm.LlmSetupError):
+            llm.store_key("ollama-cloud", lambda service: True)  # dort gibt es keinen Schluessel
+        with self.assertRaises(llm.LlmSetupError):
+            llm.store_key("openai", lambda service: False)
+
+    def test_protocol_lines_and_usage(self) -> None:
+        self.assertEqual(llm.protocol_lines([]), ["Noch keine Anfrage hat den Rechner verlassen."])
+        entries = [
+            {"zeit": "2026-11-28T14:03:00", "agent": "fragen", "konto": "openai", "modell": "gpt-5-mini", "zeichen": 12345},
+            {"zeit": "2026-11-28T15:00:00", "agent": "status", "konto": "ollama-cloud", "modell": "gpt-oss:120b-cloud",
+             "zeichen": 655},
+        ]
+        self.protocol.write_text("\n".join(json.dumps(e) for e in entries) + "\nkaputt\n", encoding="utf-8")
+        self.assertEqual(
+            llm.protocol_lines(llm.read_protocol(self.protocol)),
+            [
+                "28.11.2026 14:03  fragen  OpenAI  gpt-5-mini  12.345 Zeichen",
+                "28.11.2026 15:00  status  Ollama Cloud  gpt-oss:120b-cloud  655 Zeichen",
+                "Gesendet seit 28.11.2026: 2 Anfragen, etwa 13.000 Zeichen. Einzeln: python -m local_agents.llm protokoll",
+            ],
+        )
+
+
+class TestOverview(LlmCase):
+    def test_rows_show_place_key_and_consent(self) -> None:
+        self.grant("openai", ["fragen"])
+        profile = Profile(models={"fragen": "openai:gpt-5-mini", "status": "gpt-oss:120b-cloud", "stories": "mistral:7b"})
+        rows = {row.agent: row for row in llm.overview(profile, consent_file=self.consent_file,
+                                                         secret=lambda env, service: "", base_url=HERE)}
+        self.assertEqual(set(rows), set(llm.AGENT_CLASSES))
+        self.assertEqual((rows["fragen"].key, rows["fragen"].consent), (False, ""))
+        self.assertIsNone(rows["status"].key)
+        self.assertIn("nicht freigegeben", rows["status"].consent)
+        self.assertIsNone(rows["stories"].choice)
+        self.assertFalse(rows["kalender"].choice.remote)
+        lines = llm.overview_lines(list(rows.values()), [])
+        self.assertIn("außerhalb: OpenAI · Schlüssel: fehlt (python -m local_agents.llm schluessel openai) · freigegeben",
+                      "\n".join(lines))
+        self.assertIn("außerhalb: Ollama Cloud · Anmeldung: ollama signin · nicht freigegeben", "\n".join(lines))
+        self.assertIn(f"Freigeben: {llm.SETUP_COMMAND}", lines)
+        self.assertEqual(lines[-1], "Gesendet: noch nichts.")
+
+    def test_badge_for_a_status_line(self) -> None:
+        self.assertEqual(llm.badge(Profile(models={"default": "gpt-oss:20b"}), base_url=HERE), "gpt-oss:20b lokal")
+        self.assertEqual(llm.badge(Profile(models={"default": "openai:gpt-5-mini"}), base_url=HERE), "gpt-5-mini über OpenAI")
+        self.assertEqual(llm.badge(Profile(models={"default": "mistral:7b"}), base_url=HERE), "Modell unklar")
+
+
 class TestSourceGuard(unittest.TestCase):
     """Nur die Modellschicht baut Modelle; Embeddings nur ueber den lokalen Weg."""
 

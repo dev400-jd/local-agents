@@ -1,7 +1,10 @@
 """Minimaler Agent: beantwortet Fragen zu Dateien eines Verzeichnisses.
 
-Das Modell laeuft lokal ueber Ollama. Der Agent hat genau ein Werkzeug,
-``read_file``, das auf das uebergebene Wurzelverzeichnis beschraenkt ist.
+Das Modell laeuft lokal ueber Ollama, ausser ``[models]`` im Profil nennt ein
+freigegebenes Modell ausserhalb des Rechners (llm.py); ``ollama_model`` baut das
+lokale, alle Agenten bekommen ihr Modell ueber ``llm.model_for``. Der Agent hat
+genau ein Werkzeug, ``read_file``, das auf das uebergebene Wurzelverzeichnis
+beschraenkt ist.
 """
 
 import os
@@ -43,10 +46,10 @@ class Deps:
 
 
 def ollama_model(name: str = "") -> OpenAIChatModel:
-    """Erzeugt das lokale Modell; baut noch keine Verbindung auf.
+    """Erzeugt ein Ollama-Modell; baut noch keine Verbindung auf.
 
-    Ohne ``name`` ist es das Standardmodell; einzelne Agenten koennen ein
-    anderes bekommen (``[models]`` im Profil).
+    Ohne ``name`` ist es das Standardmodell. Aufgerufen nur von ``llm.model_for``:
+    Dort steht, welches Modell ein Agent bekommt und ob es den Rechner verlaesst.
     """
     return OpenAIChatModel(name or MODEL_NAME, provider=OllamaProvider(base_url=OLLAMA_BASE_URL))
 

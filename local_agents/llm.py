@@ -1,5 +1,12 @@
 """Modellschicht: welches Sprachmodell ein Agent bekommt, lokal oder ausserhalb des Rechners.
 
+Aufruf:
+  python -m local_agents.llm                       Uebersicht je Agent: Modell, Ort, Schluessel, Freigabe
+  python -m local_agents.llm einrichten            Modelle ausserhalb freigeben (Hinweis, getipptes "ja")
+  python -m local_agents.llm schluessel ANBIETER   API-Schluessel im Schluesselbund ablegen (etwa openai)
+  python -m local_agents.llm widerrufen [KONTO]    Freigabe zuruecknehmen, ganz oder fuer ein Konto
+  python -m local_agents.llm protokoll             Anfragen nach aussen, ohne Inhalte
+
 Lokal ist der Standard. Den Weg entscheidet der Eintrag unter ``[models]`` im
 Profil, nach festen Regeln in dieser Reihenfolge (``choose``):
 
@@ -14,6 +21,13 @@ Profil, nach festen Regeln in dieser Reihenfolge (``choose``):
 5. Alles andere ist ein Ollama-Name. Er laeuft ausserhalb des Rechners, wenn
    ``OLLAMA_BASE_URL`` auf einen anderen Rechner zeigt (Konto ``ollama-fern``)
    oder der Name "-cloud" enthaelt (Ollama Cloud, Konto ``ollama-cloud``).
+
+Ein Modell ausserhalb des Rechners baut ``model_for`` nur mit Freigabe fuer
+dieses Konto und diesen Agenten (Plan: der Hinweis in ``einrichten`` nennt je
+Agent, was hinausgeht; Freigabe: ein getipptes "ja"; Kontrolle: die Pruefung bei
+jedem Modellbau; Protokoll: ``cloud.jsonl`` ohne Inhalte). Es gibt keinen
+stillen Wechsel zwischen lokal und Cloud. ``LOCAL_AGENTS_NUR_LOKAL=1`` laesst nur
+lokale Modelle zu. Embeddings laufen immer lokal (search.local_embedder).
 """
 
 import hashlib
@@ -39,8 +53,8 @@ from pydantic_ai.settings import ModelSettings
 from local_agents import agent as defaults
 from local_agents import keychain
 from local_agents.agent import ollama_model
-from local_agents.errors import ACCOUNT_ATTR
-from local_agents.profile import Profile, ProfileError
+from local_agents.errors import ACCOUNT_ATTR, guarded
+from local_agents.profile import Profile, ProfileError, load_profile
 from local_agents.store import db_path
 
 LOCAL = "ollama"  # Konto des lokalen Ollama
@@ -365,8 +379,8 @@ PRESETS: dict[str, tuple[str, ...]] = {
     "Alle": tuple(AGENT_CLASSES),
 }
 STAYS_LOCAL = (
-    "Lokal bleiben in jedem Fall: die Bedeutungssuche (Embeddings), Stimme und Spracherkennung und die "
-    "Kalenderwache im Hintergrund; ohne dich am Rechner läuft kein Modell außerhalb."
+    "Lokal bleiben in jedem Fall: die Bedeutungssuche (Embeddings), Stimme und Spracherkennung sowie die "
+    "Kalenderwache im Hintergrund. Von selbst, ohne dass du etwas auslöst, fragt nichts ein Modell außerhalb."
 )
 ASK_FIRST = (
     "Kläre vorher mit deinem Arbeitgeber und deinen Kunden, ob diese Inhalte zu diesem Anbieter dürfen. "
@@ -378,7 +392,7 @@ TELEGRAM_TOO = (
 # Fassung der Hinweise. Aendert sich ein Text oben, ist die Freigabe neu faellig:
 # Fassung erhoehen und den Fingerabdruck anpassen (ein Test nennt den neuen Wert).
 NOTICE_VERSION = 1
-NOTICE_FINGERPRINT = "ccc7125583b286b5"
+NOTICE_FINGERPRINT = "5fe0fa2cd0c7d42f"
 
 
 def fingerprint() -> str:
@@ -657,3 +671,335 @@ def context_tokens(profile: Profile, agent: str, call=None) -> int | None:
         return infer_model_profile(f"{prefix}:{choice.name}").get("context_window")
     except (ImportError, ValueError):
         return None
+
+
+# --- Uebersicht
+
+
+@dataclass(frozen=True)
+class AgentState:
+    """Eine Zeile der Uebersicht: welches Modell ein Agent nutzt und ob es laufen darf."""
+
+    agent: str
+    spec: str  # Eintrag aus [models]; leer = Standardmodell
+    choice: Choice | None  # None, wenn der Eintrag nicht aufloesbar ist
+    problem: str = ""  # warum er nicht aufloesbar ist
+    key: bool | None = None  # Schluessel vorhanden; None = keiner noetig
+    consent: str = ""  # leer = freigegeben oder nicht noetig, sonst der Grund
+
+
+def overview(
+    profile: Profile,
+    *,
+    consent_file: Path | None = None,
+    secret: Callable[[str, str], str] | None = None,
+    base_url: str = "",
+) -> list[AgentState]:
+    """Je Agent: Eintrag, Weg, Schluessel und Freigabe. Grundlage fuer CLI und Statuszeile."""
+    consent = load_consent(consent_file)
+    keys: dict[str, bool] = {}
+    rows = []
+    for agent in AGENT_CLASSES:
+        spec = profile.model_for(agent)
+        try:
+            choice = choose(spec, base_url)
+        except LlmError as exc:
+            rows.append(AgentState(agent, spec, None, problem=str(exc)))
+            continue
+        if not choice.remote:
+            rows.append(AgentState(agent, spec, choice))
+            continue
+        account = ACCOUNTS[choice.account]
+        if account.key_env and account.id not in keys:
+            keys[account.id] = bool((secret or keychain.secret)(account.key_env, account.key_service))
+        rows.append(
+            AgentState(
+                agent, spec, choice, key=keys.get(account.id), consent=consent_problem(consent, choice.account, agent)
+            )
+        )
+    return rows
+
+
+def badge(profile: Profile, agent: str = "default", base_url: str = "") -> str:
+    """Kurz, welches Modell gilt und wo es laeuft, etwa "gpt-oss:20b lokal" (fuer eine Statuszeile)."""
+    try:
+        choice = choose(profile.model_for(agent), base_url)
+    except LlmError:
+        return "Modell unklar"
+    return f"{choice.name} lokal" if not choice.remote else f"{choice.name} über {choice.label}"
+
+
+def read_protocol(path: Path | None = None) -> list[dict]:
+    """Die Zeilen des Protokolls; unlesbare Zeilen fallen weg."""
+    path = path or protocol_path()
+    if not path.is_file():
+        return []
+    entries = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(entry, dict):
+            entries.append(entry)
+    return entries
+
+
+def _number(value: int) -> str:
+    return f"{value:,}".replace(",", ".")
+
+
+def _day(entry: dict) -> str:
+    try:
+        return datetime.fromisoformat(entry["zeit"]).strftime("%d.%m.%Y")
+    except (KeyError, TypeError, ValueError):
+        return "?"
+
+
+def usage_line(entries: list[dict]) -> str:
+    """Wie viel bisher hinausging, in einer Zeile."""
+    if not entries:
+        return "Gesendet: noch nichts."
+    chars = sum(entry.get("zeichen", 0) for entry in entries if isinstance(entry.get("zeichen"), int))
+    count = len(entries)
+    return (
+        f"Gesendet seit {_day(entries[0])}: {count} {'Anfrage' if count == 1 else 'Anfragen'}, "
+        f"etwa {_number(chars)} Zeichen. Einzeln: python -m local_agents.llm protokoll"
+    )
+
+
+def overview_lines(rows: list[AgentState], entries: list[dict]) -> list[str]:
+    lines = ["Modell je Agent (Profil, Abschnitt [models]):"]
+    width = max(len(row.agent) for row in rows) + 2
+    for row in rows:
+        shown = row.spec or f"{defaults.MODEL_NAME} (Standard)"
+        if row.choice is None:
+            state = f"nicht aufzulösen: {row.problem}"
+        elif not row.choice.remote:
+            state = "lokal"
+        else:
+            account = ACCOUNTS[row.choice.account]
+            where = f" ({row.choice.where})" if row.choice.account == "ollama-fern" else ""
+            parts = [f"außerhalb: {row.choice.label}{where}"]
+            if row.key is not None:
+                fix = f"fehlt (python -m local_agents.llm schluessel {account.id})"
+                parts.append("Schlüssel: " + ("ja" if row.key else fix))
+            elif account.login:
+                parts.append(f"Anmeldung: {account.login}")
+            parts.append("freigegeben" if not row.consent else "nicht freigegeben")
+            state = " · ".join(parts)
+        lines.append(f"  {row.agent.ljust(width)}{shown}: {state}")
+    if any(row.choice is not None and row.choice.remote and row.consent for row in rows):
+        lines.append(f"Freigeben: {SETUP_COMMAND}")
+    if only_local():
+        lines.append(f"{ONLY_LOCAL_ENV}=1 ist gesetzt: Es läuft nur, was lokal ist.")
+    lines.append(usage_line(entries))
+    return lines
+
+
+def protocol_lines(entries: list[dict], limit: int = 50) -> list[str]:
+    """Die letzten Anfragen nach aussen, je eine Zeile, ohne Inhalte."""
+    if not entries:
+        return ["Noch keine Anfrage hat den Rechner verlassen."]
+    lines = []
+    for entry in entries[-limit:]:
+        account = ACCOUNTS.get(str(entry.get("konto")))
+        when = entry.get("zeit", "?")
+        try:
+            when = datetime.fromisoformat(when).strftime("%d.%m.%Y %H:%M")
+        except (TypeError, ValueError):
+            pass
+        chars = entry.get("zeichen") if isinstance(entry.get("zeichen"), int) else 0
+        lines.append(
+            f"{when}  {entry.get('agent', '?')}  {account.label if account else entry.get('konto', '?')}  "
+            f"{entry.get('modell', '?')}  {_number(chars)} Zeichen"
+        )
+    return lines + [usage_line(entries)]
+
+
+# --- Einrichten: Hinweis zeigen, Freigabe nur mit getipptem "ja"
+
+
+def notice_text(account_id: str, agents: list[str], rows: list[AgentState], telegram: bool) -> str:
+    """Der Hinweis vor der Freigabe: je Agent, was hinausgeht, dazu der Absatz zum Anbieter."""
+    account = ACCOUNTS[account_id]
+    models = {row.agent: row.choice.name for row in rows if row.choice is not None}
+    lines = [f"Was den Rechner verlässt, wenn diese Agenten über {account.label} laufen:", ""]
+    for agent in agents:
+        data = AGENT_CLASSES[agent]
+        lines.append(f"{agent} ({data.label}), Modell {models.get(agent, '?')}")
+        lines.append(f"  {data.detail}")
+        lines += [f"  - {CLASSES[key].text}" for key in data.classes]
+        lines.append("")
+    lines.append(f"{account.label} (Stand {account.note.date}): {account.note.text}")
+    lines.append(f"Quelle: {account.note.source}")
+    lines.append("")
+    lines.append(STAYS_LOCAL)
+    if telegram and "scrum_master" in agents:
+        lines.append(TELEGRAM_TOO)
+    lines.append(ASK_FIRST)
+    lines.append(
+        "Jede Anfrage steht ohne Inhalte im Protokoll (python -m local_agents.llm protokoll). "
+        f"Zurücknehmen: python -m local_agents.llm widerrufen {account.id}"
+    )
+    return "\n".join(lines)
+
+
+def pick(answer: str, offered: list[str]) -> list[str] | None:
+    """Die gewaehlten Agenten: Nummern, ein Paket oder Enter fuer alle; None, wenn unverstaendlich."""
+    text = answer.strip()
+    if not text:
+        return list(offered)
+    preset = next((name for name in PRESETS if name.casefold() == text.casefold()), None)
+    if preset is not None:
+        return [agent for agent in offered if agent in PRESETS[preset]]
+    numbers = text.replace(",", " ").split()
+    if not all(number.isdigit() and 1 <= int(number) <= len(offered) for number in numbers):
+        return None
+    chosen = {int(number) - 1 for number in numbers}
+    return [agent for index, agent in enumerate(offered) if index in chosen]
+
+
+def grant(consent: dict, account: str, agents: list[str], when: datetime, text_name: str) -> dict:
+    """Die Freigabe mit diesem Konto: genau diese Agenten. Andere Konten bleiben, wenn die Fassung stimmt."""
+    current = consent.get("fassung") == NOTICE_VERSION and consent.get("fingerabdruck") == fingerprint()
+    accounts = dict(consent.get("konten", {})) if current else {}
+    accounts[account] = {
+        "agenten": sorted(agents),
+        "datum": when.isoformat(timespec="seconds"),
+        "hintergrund": False,
+        "text": text_name,
+    }
+    return {
+        "hinweis": f"Schreibt {SETUP_COMMAND}; nicht von Hand ändern.",
+        "fassung": NOTICE_VERSION,
+        "fingerabdruck": fingerprint(),
+        "konten": accounts,
+    }
+
+
+def _write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".neu")
+    temporary.write_text(text, encoding="utf-8")
+    temporary.replace(path)
+
+
+def setup(
+    profile: Profile,
+    ask: Callable[[str], str] = input,
+    out: Callable[[str], None] = print,
+    *,
+    now: Callable[[], datetime] = datetime.now,
+    consent_file: Path | None = None,
+    secret: Callable[[str, str], str] | None = None,
+    base_url: str = "",
+) -> int:
+    """Fuehrt durch die Freigabe: Konten aus [models], Schluessel, Auswahl, Hinweis, getipptes "ja"."""
+    consent_file = consent_file or consent_path()
+    rows = overview(profile, consent_file=consent_file, secret=secret, base_url=base_url)
+    broken = [row for row in rows if row.choice is None]
+    if broken:
+        out("Erst die Einträge unter [models] klären:")
+        out("\n".join(f"  {row.agent}: {row.problem}" for row in broken))
+        return 1
+    by_account: dict[str, list[str]] = {}
+    for row in rows:
+        if row.choice.remote:
+            by_account.setdefault(row.choice.account, []).append(row.agent)
+    if not by_account:
+        out(
+            "Laut Profil läuft jedes Modell lokal; es gibt nichts freizugeben. Ein Modell außerhalb steht unter "
+            '[models], etwa fragen = "openai:gpt-5-mini" oder status = "gpt-oss:120b-cloud".'
+        )
+        return 0
+    if only_local():
+        out(f"Hinweis: {ONLY_LOCAL_ENV}=1 ist gesetzt; eine Freigabe greift erst ohne diesen Schalter.")
+    missing = [ACCOUNTS[a] for a in by_account if any(r.key is False for r in rows if r.choice.account == a)]
+    if missing:
+        for account in missing:
+            out(f"Kein Schlüssel für {account.label}. Erst ablegen: python -m local_agents.llm schluessel {account.id}")
+        return 1
+    consent = load_consent(consent_file)
+    for account_id, offered in by_account.items():
+        account = ACCOUNTS[account_id]
+        out(f"\n{account.label}: Diese Agenten nutzen laut Profil ein Modell dort.")
+        if account.login:
+            out(f"Anmeldung: {account.login} (das prüft dieses Programm nicht).")
+        for number, agent in enumerate(offered, start=1):
+            row = next(row for row in rows if row.agent == agent)
+            mark = "" if row.consent else ", schon freigegeben"
+            out(f"  {number} {agent} ({AGENT_CLASSES[agent].label}): {row.choice.name}{mark}")
+        chosen = pick(ask(f"Welche freigeben? Nummern, ein Paket ({', '.join(PRESETS)}) oder Enter für alle: "), offered)
+        if not chosen:
+            out("Nichts ausgewählt oder nicht verstanden; nichts freigegeben.")
+            continue
+        text = notice_text(account_id, chosen, rows, profile.telegram_enabled)
+        out("\n" + text + "\n")
+        if ask("Freigeben? Nur ein getipptes „ja“ gibt frei: ").strip().casefold() != "ja":
+            out(f"Nicht freigegeben. Für {account.label} bleibt alles, wie es war.")
+            continue
+        when = now()
+        text_file = consent_file.with_name(f"cloud-freigabe-{when:%Y%m%d-%H%M%S}-{account_id}-f{NOTICE_VERSION}.txt")
+        _write(text_file, text + f"\n\nFreigegeben am {when:%d.%m.%Y %H:%M} für: {', '.join(chosen)}\n")
+        consent = grant(consent, account_id, chosen, when, text_file.name)
+        _write(consent_file, json.dumps(consent, ensure_ascii=False, indent=2) + "\n")
+        out(f"Freigegeben für {account.label}: {', '.join(chosen)}.")
+        out(f"Gespeichert in {consent_file}, der gezeigte Hinweis in {text_file.name}.")
+    return 0
+
+
+def revoke(account_id: str = "", consent_file: Path | None = None) -> str:
+    """Nimmt die Freigabe zurueck, ganz oder fuer ein Konto; die Textkopien bleiben als Beleg."""
+    consent_file = consent_file or consent_path()
+    consent = load_consent(consent_file)
+    if not consent:
+        return "Es gibt keine Freigabe."
+    if not account_id:
+        consent_file.unlink()
+        return "Freigabe zurückgenommen: Ab jetzt läuft kein Modell außerhalb des Rechners, bis du neu freigibst."
+    if account_id not in consent.get("konten", {}):
+        return f"Für {account_id} gibt es keine Freigabe."
+    consent["konten"].pop(account_id)
+    _write(consent_file, json.dumps(consent, ensure_ascii=False, indent=2) + "\n")
+    label = ACCOUNTS[account_id].label if account_id in ACCOUNTS else account_id
+    return f"Freigabe für {label} zurückgenommen."
+
+
+def store_key(account_id: str, set_secret: Callable[[str], bool] | None = None) -> str:
+    """Legt den Schluessel eines Kontos im Schluesselbund ab; ``security`` fragt verdeckt danach."""
+    account = ACCOUNTS.get(account_id)
+    if account is None or not account.key_env:
+        keyed = ", ".join(a.id for a in ACCOUNTS.values() if a.key_env)
+        raise LlmSetupError(f"Einen Schlüssel gibt es für: {keyed}.")
+    if not (set_secret or keychain.set_secret)(account.key_service):
+        raise LlmSetupError(f"security hat nichts abgelegt. Von Hand: {keychain.setup_command(account.key_service)}")
+    return f"Schlüssel für {account.label} liegt im Schlüsselbund ({account.key_service})."
+
+
+def main(argv: list[str]) -> int:
+    args = argv[1:]
+    profile = load_profile()
+    if not args:
+        print("\n".join(overview_lines(overview(profile), read_protocol())))
+        return 0
+    if args == ["protokoll"]:
+        print("\n".join(protocol_lines(read_protocol())))
+        return 0
+    if args[0] == "widerrufen" and len(args) <= 2:
+        print(revoke(args[1] if len(args) == 2 else ""))
+        return 0
+    if args[0] in ("einrichten", "schluessel") and not sys.stdin.isatty():
+        print(f"{args[0]} läuft nur am Terminal: Es braucht deine Eingabe.", file=sys.stderr)
+        return 1
+    if args == ["einrichten"]:
+        return setup(profile)
+    if args[0] == "schluessel" and len(args) == 2:
+        print(store_key(args[1]))
+        return 0
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(guarded(main, sys.argv))

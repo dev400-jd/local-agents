@@ -4,9 +4,9 @@ Aufruf:
   python -m local_agents.telegram_bot einrichten   Token pruefen, eigenen Chat festlegen
   python -m local_agents.telegram_bot              Dienst starten (laeuft, bis Strg+C)
 
-ACHTUNG, Datenschutz: Anders als der Rest dieses Projekts verlaesst hier etwas
-den Rechner. Was du dem Bot schreibst und was er antwortet, laeuft ueber die
-Server von Telegram und ist dort nicht Ende-zu-Ende-verschluesselt. Der Kanal
+ACHTUNG, Datenschutz: Hier verlaesst etwas den Rechner. Was du dem Bot
+schreibst und was er antwortet, laeuft ueber die Server von Telegram und ist
+dort nicht Ende-zu-Ende-verschluesselt. Der Kanal
 ist deshalb abgeschaltet, bis du ihn im Profil einschaltest
 (``[telegram] enabled = true``). Der Bot antwortet knapp (Kuerzel statt
 Story-Namen) und nur dem einen Chat aus dem Profil; alle anderen ignoriert er.
@@ -14,7 +14,8 @@ Story-Namen) und nur dem einen Chat aus dem Profil; alle anderen ignoriert er.
 Der Dienst nimmt jede Nachricht als Antwort an den Scrum Master (Bemerkung,
 "entferne das wieder", ...) und fragt zu den Uhrzeiten aus ``ask_at`` an
 Werktagen selbst nach. Befehle im Chat: /notizen zeigt die offenen Bemerkungen.
-Die Auswertung macht weiterhin das lokale Modell; der Rechner muss laufen.
+Die Auswertung macht das Modell des Scrum Masters, lokal, ausser es ist ein
+freigegebenes Modell ausserhalb (llm.py); der Rechner muss laufen.
 
 Das Bot-Token (von @BotFather) liegt im macOS-Schluesselbund:
   security add-generic-password -s local-agents-telegram -a "$USER" -w
