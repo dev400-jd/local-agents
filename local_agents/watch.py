@@ -45,6 +45,11 @@ Abgleich abgeschaltet, laeuft die Wache fuer Asana weiter.
 Frische: Jeder Abgleich von Kalender und Asana steht mit Ergebnis in der
 Tabelle ``freshness`` (Schreiber ``dienst``), dazu jede Minute ein Herzschlag
 mit PID (Quelle ``dienst``). Das liest ``status`` (``freshness.py``).
+
+Vorplanung: Freitags ab 13:00 (``auto_at`` unter ``[planning]``) plant die
+Wache die naechste Woche ohne Modell vor, nachgeholt bis Montag 10:00, und
+montags bis donnerstags eine ungeplante laufende Woche (``triggers.py``). Eine
+Mitteilung nennt nur Zahlen; absegnen bleibt beim Nutzer.
 """
 
 import http.client
@@ -595,6 +600,11 @@ class Service:
         reporter.fetch = calendar.fetch
         if asana.open_store is None:
             asana.open_store = self.open_store
+        # Im Hauptthread, wo der Kalender lesbar ist; gleiche Uhr wie der Kalenderabgleich.
+        self.planner = triggers.WeekPlanner(
+            profile, log, self.open_store, calendar.fetch, notify, now=reporter.now, wall=wall,
+            ready=lambda: calendar.worked,
+        )
         self.guard = Guard(log, now)
         self.capped = False  # kein Neustart (mehr): ohne Kalender weiter, Versuch alle 30 Minuten
         self.told = False  # "Kalender nicht lesbar" schon mitgeteilt (einmal je Prozess)
@@ -621,7 +631,7 @@ class Service:
 
     def run_calendar(self) -> None:
         try:  # Aenderungen am Profil gelten ohne Neustart
-            self.profile = self.reporter.profile = self.asana.profile = self.load()
+            self.profile = self.reporter.profile = self.asana.profile = self.planner.profile = self.load()
         except ProfileError as exc:
             self.log(f"Profil nicht lesbar, es gilt der letzte Stand: {exc}")
         try:
@@ -658,7 +668,7 @@ class Service:
         freshness.record_ok(self.open_store, freshness.HEARTBEAT, freshness.SERVICE, self.now(), f"PID {self.pid}{where}")
 
     def step(self) -> int | None:
-        """Eine Runde: warten, Aufwachen erkennen, Herzschlag, Kalender, Asana. Ein Exit-Code heisst: Wache beenden."""
+        """Eine Runde: warten, Aufwachen, Herzschlag, Kalender, Vorplanung, Asana. Ein Exit-Code heisst: Wache beenden."""
         self.wait(1.0)
         gap = self.wake.check()
         if gap:
@@ -672,6 +682,7 @@ class Service:
             code = self.calendar_lost()
             if code is not None:
                 return code
+        self.guard("Vorplanung", self.planner.tick)
         self.guard("Asana-Abgleich", self.asana.tick)
         return None
 

@@ -151,6 +151,15 @@ class TestLoadProfile(unittest.TestCase):
             with self.assertRaises(ProfileError):
                 load_profile(self.write(f'[[contexts]]\nid = "k"\nkind = "kunde"\n{field}\n'))
 
+    def test_pre_planning_day_and_time(self) -> None:
+        self.assertEqual((Profile().plan_auto, Profile().plan_auto_at), (True, (4, 13, 0)))
+        profile = load_profile(self.write('[planning]\nauto = false\nauto_at = "Do 9:30"\n'))
+        self.assertEqual((profile.plan_auto, profile.plan_auto_at), (False, (3, 9, 30)))
+        self.assertEqual(load_profile(self.write('[planning]\nauto_at = "freitag 13:00"\n')).plan_auto_at, (4, 13, 0))
+        for bad in ('"13:00"', '"fr"', '"fr 25:00"', '"fr 13:5"', '"xy 13:00"'):
+            with self.subTest(auto_at=bad), self.assertRaises(ProfileError):
+                load_profile(self.write(f"[planning]\nauto_at = {bad}\n"))
+
     def test_rejects_unknown_kind(self) -> None:
         with self.assertRaises(ProfileError):
             load_profile(self.write('[[contexts]]\nid = "x"\nkind = "privat"\n'))

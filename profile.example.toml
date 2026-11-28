@@ -58,6 +58,12 @@ skip = []
 # Vor jedem Lesen der Aufgaben gleicht der Code die Datenbank mit dem Kalender
 # ab (verschobene, abgesagte, neue Termine). Mit false nur beim Planen.
 sync = true
+# Der Hintergrunddienst plant die naechste Woche ohne Modell vor, ab auto_at
+# (Wochentag und Uhrzeit); hat der Rechner geschlafen, holt er es bis Montag
+# 10:00 nach, und montags bis donnerstags plant er eine ungeplante laufende
+# Woche. Absegnen bleibt bei dir. Mit false plant nur, wer den Planer aufruft.
+auto = true
+auto_at = "fr 13:00"
 
 # Kalenderwache (python -m local_agents.watch): gleicht ab, sobald sich der
 # Kalender aendert, und meldet, was sich geaendert hat.

@@ -28,7 +28,8 @@ Was die Messung der Agenten ergeben hat, steht in
 | Frische | `local_agents/freshness.py` | wann Kalender, Asana, Index und Vorplanung zuletzt abgeglichen wurden, von wem, mit welchem Ergebnis |
 | Aufgaben-Befehl | `local_agents/tasks.py` | Aufgaben ansehen und abhaken |
 | Kalenderabgleich | `local_agents/sync.py` | bringt die Datenbank vor jedem Lesen auf den Stand des Kalenders |
-| Kalenderwache | `local_agents/watch.py` | Hintergrunddienst: gleicht ab, sobald sich der Kalender ändert |
+| Hintergrunddienst (Kalenderwache) | `local_agents/watch.py` | hält Kalender und Asana-Spiegel ohne Modell aktuell, plant die Woche vor, meldet seinen Stand (`watch status`) |
+| Auslöser | `local_agents/triggers.py` | Vorplanung der Woche im Dienst, je Kalenderwoche einmal; Neustarts der Wache |
 | Messung | `local_agents/evals.py` | lässt Agenten gegen feste Fälle mit bekannter richtiger Antwort laufen |
 | Messung je Agent | `local_agents/eval_suites.py` | Eingaben, Ausführung und Prüfer je Agent |
 | Fälle festhalten | `local_agents/eval_capture.py` | legt echte Fälle aus dem Alltag für die Messung ab |
@@ -637,14 +638,23 @@ Kalenderfreigabe), `fehler` (leerer Kalender) oder `aus` (`sync = false`).
 Schreiber ist `terminal`, beim Hintergrunddienst `dienst`
 ([Frische je Quelle](#frische-je-quelle)).
 
-### Kalenderwache: Abgleich im Hintergrund
+### Hintergrunddienst (Kalenderwache)
 
-Die Kalenderwache (`watch.py`) gleicht ab, sobald sich der Kalender ändert,
-ohne dass du etwas aufrufst. macOS meldet jede Änderung
-(`EKEventStoreChangedNotification`); die Wache wartet fünf Sekunden Ruhe ab und
-startet dann denselben Abgleich. Zusätzlich gleicht sie beim Start und alle 30
-Minuten ab, falls eine Meldung verloren ging, und sofort nach dem Aufwachen
-aus dem Ruhezustand. Ein Modell braucht sie nicht.
+Der Hintergrunddienst (`watch.py`, früher nur „Kalenderwache") hält deine
+Daten aktuell, ohne dass du etwas aufrufst, und ganz ohne Sprachmodell. Er
+schickt nichts an ein Modell, schreibt nichts nach Asana, verschickt keine
+Nachrichten und ändert keinen Kalender; er bereitet nur lokal vor.
+
+| Quelle | Takt | Was er tut |
+|---|---|---|
+| Kalender | sobald macOS eine Änderung meldet (nach fünf Sekunden Ruhe), beim Start, alle 30 Minuten und sofort nach dem Aufwachen | Kalenderabgleich wie im Terminal ([oben](#kalenderabgleich)) |
+| Asana-Spiegel | alle `sync_minutes` (Standard 30), nach einem Netzfehler früher, nach dem Aufwachen 45 Sekunden später | [Asana-Spiegel](#asana-spiegel) abgleichen, nur lesend |
+| Vorplanung | freitags ab 13:00, nachgeholt bis Montag 10:00; montags bis donnerstags, wenn die laufende Woche ungeplant ist | plant die Woche ohne Modell vor ([unten](#vorplanung-der-woche)) |
+| Herzschlag | jede Minute | Lebenszeichen mit PID in der [Frische](#frische-je-quelle) |
+
+Jeder Versuch steht mit Ergebnis in der Tabelle `freshness`
+([Frische je Quelle](#frische-je-quelle)); `watch status` liest sie
+([Stand prüfen](#stand-prüfen-watch-status)).
 
 ```bash
 .venv/bin/python -m local_agents.watch einrichten   # als Hintergrunddienst einrichten und starten
@@ -652,6 +662,12 @@ aus dem Ruhezustand. Ein Modell braucht sie nicht.
 .venv/bin/python -m local_agents.watch entfernen    # stoppen und entfernen
 .venv/bin/python -m local_agents.watch              # im Vordergrund, zum Ausprobieren
 ```
+
+**Einmal einrichten, auch nach diesem Update:** `.venv/bin/python -m
+local_agents.watch einrichten`. Der laufende Dienst lädt neuen Code erst nach
+einem Neustart; ohne `einrichten` fehlen ihm Herzschlag, Frische und
+Vorplanung, und `watch status` meldet Exit 2 („kein Lebenszeichen") oder
+„Dienst neu einrichten".
 
 `einrichten` legt einen LaunchAgent an
 (`~/Library/LaunchAgents/local-agents.watch.plist`). Er startet mit der
@@ -670,10 +686,10 @@ notify = true    # macOS-Mitteilung
 speak = false    # zusätzlich vorlesen (Stimme aus [voice])
 ```
 
-Nebenbei hält die Wache den [Asana-Spiegel](#asana-spiegel) aktuell: beim
-Start und danach alle 30 Minuten, sobald es den Spiegel gibt. Das steht nur im
-Protokoll (`Asana: Abgleich: 2 neu, 1 geändert.`), eine Mitteilung gibt es
-dafür nicht. Einstellen im Profil, gilt ohne Neustart:
+Den [Asana-Spiegel](#asana-spiegel) hält die Wache beim Start und danach
+alle 30 Minuten aktuell, sobald es den Spiegel gibt. Das steht nur im
+Protokoll (`Asana: Abgleich: 2 neu, 1 geändert.`) und in der Frische, eine
+Mitteilung gibt es dafür nicht. Einstellen im Profil, gilt ohne Neustart:
 
 ```toml
 [asana]
@@ -689,7 +705,8 @@ Was dabei zu beachten ist:
   Dienstbeschreibung. Ohne das läuft nach dem nächsten Anmelden zwar der
   neue Code, aber mit der alten Dienstbeschreibung ohne `dienst`: Dann
   startet die Wache bei verlorenem Kalenderzugriff nicht selbst neu, sondern
-  schreibt nur ins Protokoll, dass ein Neustart hilft.
+  schreibt nur ins Protokoll, dass ein Neustart hilft. Ob die installierte
+  Dienstbeschreibung noch stimmt, sagt `watch status`.
 - **Asana-Token im Hintergrund:** Der Dienst liest das Token aus dem
   Schlüsselbund. Ob macOS dabei einmal nachfragt, ist nicht erprobt; scheitert
   es, steht `Asana nicht abgeglichen: …` im Protokoll.
@@ -802,6 +819,51 @@ Was dabei zu beachten ist:
 - **Nach einem Umzug des Repos** oder einer neuen `.venv` einmal neu
   `einrichten`, weil der Dienst den Pfad zu Python enthält.
 
+#### Vorplanung der Woche
+
+Damit die nächste Woche nicht ungeplant beginnt (dann legt der
+Kalenderabgleich keine Aufgaben an), plant der Dienst sie selbst vor, ohne
+Modell und nur in der lokalen Datenbank:
+
+- **Wann:** ab Freitag 13:00 für die Woche ab dem nächsten Montag. Hat der
+  Rechner da geschlafen, holt der Dienst es nach, bis Montag 10:00 (dann für
+  die laufende Woche, ohne Termine, die schon begonnen haben). Montags bis
+  donnerstags plant er außerdem den Rest der laufenden Woche, wenn sie
+  ungeplant ist (wie `planner_agent` ohne Frage).
+- **Was:** dasselbe wie `python -m local_agents.planner_agent` ohne Frage
+  (`plan_range`), für den ausdrücklich berechneten Zeitraum. Die Tage gelten
+  danach als geplant, auch vor dem Absegnen; der Plan wartet auf Freigabe
+  („Plan wartet auf Freigabe" in der Fußzeile, im Status-Agenten und in
+  „Mein Tag").
+- **Einmal je Woche:** Vermerkt in der Tabelle `triggers` (`woche_planen`,
+  Kalenderwoche wie `2026-W49`). Sind alle Tage schon geplant, etwa von Hand,
+  plant er nicht.
+- **Mitteilung nur mit Zahlen**, nie mit Termintiteln, und nur mit `notify =
+  true` unter `[watch]`:
+
+  ```text
+  Wochenplan liegt bereit: 12 Aufgaben für 30.11.–06.12. · absegnen in Mein Tag (python -m local_agents) oder mit python -m local_agents.planner_agent absegnen
+  ```
+
+- **Absegnen bleibt bei dir:** in „Mein Tag" oder mit `.venv/bin/python -m
+  local_agents.planner_agent absegnen`. Das plant nicht neu.
+- **Kalender nicht lesbar:** kein Plan, `zugang` in der Frische (Quelle
+  `plan`), neuer Versuch nach 15 Minuten. Liefert der Kalender für die Woche
+  gar nichts und hat er im Dienst noch nie geliefert (Konto noch nicht
+  geladen), wartet der Dienst ebenso, statt eine leere Woche als geplant zu
+  merken.
+
+Einstellen im Profil, gilt ohne Neustart:
+
+```toml
+[planning]
+auto = true          # false: Vorplanung aus
+auto_at = "fr 13:00" # Wochentag und Uhrzeit
+```
+
+Ob geplant wird, hängt nur an Uhrzeit und geplanten Tagen; was in Terminen
+steht, löst nichts aus.
+
 #### Frische je Quelle
 
 Wie aktuell Kalender, Asana-Spiegel und Suchindex sind, steht in der Tabelle
@@ -813,6 +875,7 @@ verdeckt, dass der Dienst seit Tagen scheitert.
 | Quelle | Wer trägt ein |
 |---|---|
 | `kalender` | die Wache bei jedem Abgleich als `dienst`; jeder Kalenderabgleich vor dem Lesen (`sync.refresh`: Status-Agent, Orchestrierung, `tasks`, Planungs-Agent beim Absegnen) als `terminal` |
+| `plan` | die Vorplanung im Dienst als `dienst` |
 | `asana` | die Wache bei jedem Abgleich des Spiegels als `dienst`; `python -m local_agents.asana_mirror` als `terminal` |
 | `index` | jeder Abgleich des Suchindex (`search`, Gesprächs-Agent, Asana steuern) als `terminal`, nur zur Information: Den Index pflegt der Dienst noch nicht |
 | `dienst` | Herzschlag der Wache, jede Minute, mit PID (und „im Vordergrund", wenn sie nicht unter launchd läuft) |
@@ -1363,7 +1426,7 @@ Geschrieben wird nach Asana nichts. Das Modul kennt nur lesende Abfragen.
 Grenzen:
 
 - **So aktuell wie der letzte Abgleich.** Die
-  [Kalenderwache](#kalenderwache-abgleich-im-hintergrund) gleicht alle 30
+  [Kalenderwache](#hintergrunddienst-kalenderwache) gleicht alle 30
   Minuten ab, wenn sie läuft; sonst nur auf Aufruf. `status` zeigt das Alter.
 - **Neue Kommentare kommen mit dem kurzen Abgleich womöglich nicht an.** Ob
   ein Kommentar das Änderungsdatum einer Aufgabe verschiebt, lässt Asana

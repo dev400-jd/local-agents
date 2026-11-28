@@ -581,7 +581,10 @@ class KeptOpen:
     """Eine offene Datenbank, die ``close`` nicht schliesst."""
 
     def __init__(self, store: Store) -> None:
-        self.db = store.db
+        self.store = store
+
+    def __getattr__(self, name: str):
+        return getattr(self.store, name)
 
     def close(self) -> None:
         pass
@@ -889,6 +892,19 @@ class TestService(unittest.TestCase):
         service.start()
         self.run_until(service, 30)
         self.assertEqual(freshness.find(self.rows(), freshness.CALENDAR, freshness.SERVICE).error_kind, "aus")
+
+    def test_pre_plans_next_week_on_friday_in_the_main_loop(self) -> None:
+        self.fake.events = [meeting(17, "10:00", "Review", uid="r"), meeting(24, "10:00", "Planung Kunde", uid="p")]
+        service = self.service()
+        service.planner.now = lambda: datetime(2026, 11, 20, 13, 5) + timedelta(seconds=self.time)
+        service.start()
+        self.assertIsNone(self.run_until(service, 3600))
+        plans = [(title, text) for title, text in self.notes if title == "Wochenplan"]
+        self.assertEqual(len(plans), 1)
+        self.assertTrue(plans[0][1].startswith("Wochenplan liegt bereit: 1 Aufgabe für 23.11.–29.11. · absegnen"))
+        self.assertNotIn("Planung Kunde", plans[0][1])
+        self.assertEqual(freshness.find(self.rows(), freshness.PLAN, freshness.SERVICE).detail, "1 Aufgabe für 23.11.–29.11.")
+        self.assertIn(date(2026, 11, 24), self.shared.planned_days(date(2026, 11, 23)))
 
     def test_unexpected_error_in_the_calendar_does_not_stop_asana(self) -> None:
         service = self.service()
