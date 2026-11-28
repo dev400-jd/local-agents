@@ -331,13 +331,21 @@ def refresh_mirror(transport: Transport, now: datetime) -> None:
 
 
 @contextmanager
-def live_asana(profile: Profile) -> Iterator[AsanaTools]:
-    """Die echten Werkzeuge fuer /asana: Token aus dem Schluesselbund, Protokoll in der Agenten-Datenbank."""
-    token = asana_token()
+def live_asana(session: "Session", secret: Callable[[], str] = asana_token) -> Iterator[AsanaTools]:
+    """Die echten Werkzeuge fuer /asana: Token aus dem Schluesselbund, Protokoll in der Agenten-Datenbank.
+
+    Auch das Modell fuer Beschreibungen kommt ueber die Sitzung, samt Hinweis im Kanal.
+    """
+    profile = session.profile
+    token = secret()
     transport = http_transport(token)
     journal = Journal()
+    model_for = lambda profile, agent: session.model(agent)  # noqa: E731
     try:
-        with asana_actions.description_drafter(profile) as drafter, asana_actions.attachment_finder(profile) as finder:
+        with (
+            asana_actions.description_drafter(profile, model_for) as drafter,
+            asana_actions.attachment_finder(profile) as finder,
+        ):
             yield AsanaTools(
                 transport,
                 asana_actions.http_writer(token),
@@ -382,6 +390,12 @@ class Command:
 
 
 STOP = object()  # Rueckgabe eines Befehls: Sitzung beenden
+# Hinweise der Einzelbefehle, die in der Sitzung anders lauten; leer: Die Sitzung sagt es selbst.
+SESSION_WORDING = {
+    asana_actions.UNDO_HINT: "Zurücknehmen: /asana rueckgaengig",
+    asana_actions.ATTACH_HINT: "Passende Dateien anhängen: /asana Häng die passenden Dateien an die eben geänderte Aufgabe an",
+    message_agent.KEPT: "",
+}
 
 
 class Session:
@@ -404,7 +418,7 @@ class Session:
         mirror: object = day.MIRROR_FILE,
         status_line: Callable[[Store, datetime], str] | None = None,
         copy: Callable[[str], bool] = message_agent.to_clipboard,
-        asana: Callable[[Profile], object] = live_asana,
+        asana: Callable[["Session"], object] = live_asana,
         conversation: Callable[["Session"], ask.Conversation] = live_conversation,
         stories: Callable[[Profile], list] = scrum_master.all_stories,
     ) -> None:
@@ -420,6 +434,12 @@ class Session:
 
     def model(self, agent: str):
         return self.model_for(self.profile, agent, notice=self.channel.say)
+
+    def relay(self, text: str) -> None:
+        """Gibt die Ausgabe eines Agenten weiter; Hinweise auf Einzelbefehle heissen hier wie die Befehle der Sitzung."""
+        text = SESSION_WORDING.get(text, text)
+        if text:
+            self.channel.say(text)
 
     # --- Ablauf
 
@@ -539,7 +559,7 @@ class Session:
             return message_agent.draft(current, event, self.profile, self.store, model, change=change, now=self.now())
 
         outcome = message_agent.review(
-            task, result, self.store, redo, ask=self.draft_answer, out=self.channel.say, copy=self.copy
+            task, result, self.store, redo, ask=self.draft_answer, out=self.relay, copy=self.copy
         )
         if outcome == "offen":
             self.channel.say(f"#{task.id} später; der Entwurf bleibt gespeichert, in dieser Sitzung kommt sie nicht wieder.")
@@ -675,19 +695,19 @@ class Session:
             return
         now = self.now().astimezone()
         confirm = asana_confirm(self.channel)
-        with self.asana_tools(self.profile) as tools:
+        with self.asana_tools(self) as tools:
             if argument == "protokoll":
                 self.channel.say("\n".join(asana_actions.journal_lines(tools.journal.rows())))
                 return
             if argument == "rueckgaengig":
                 result = asana_actions.undo_last(
-                    self.profile, tools.transport, tools.writer, tools.journal, now, confirm, self.channel.say
+                    self.profile, tools.transport, tools.writer, tools.journal, now, confirm, self.relay
                 )
             else:
                 model = self.model(asana_actions.AGENT_NAME)
                 result = asana_actions.act(
                     argument, self.profile, model, tools.transport, tools.writer, tools.journal, now, confirm,
-                    self.channel.say, drafter=tools.drafter, finder=tools.finder,
+                    self.relay, drafter=tools.drafter, finder=tools.finder,
                 )
             if result == "ausgefuehrt":
                 tools.after(now)

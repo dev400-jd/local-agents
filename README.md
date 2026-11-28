@@ -186,7 +186,9 @@ Was der Code dabei festhält:
 - **Ein Modell fragt die Sitzung nur auf einen Tastendruck** (Enter auf einer
   Karte, `/plan` mit Änderung, `/notizen` mit Text, `/asana`, eine Frage). Die
   Tagesansicht und alle anderen Befehle laufen ohne Modell. Den Hinweis auf
-  ein Modell außerhalb des Rechners zeigt die Sitzung selbst an.
+  ein Modell außerhalb des Rechners zeigt die Sitzung selbst an, auch für
+  Beschreibungen über `/asana`. Hinweise der Agenten nennen die Befehle der
+  Sitzung (etwa „Zurücknehmen: /asana rueckgaengig“) statt der Einzelaufrufe.
 - **Was andere sehen, nur nach `j`:** `/asana` führt nur nach einem getippten
   `j` aus, Enter und `n` brechen ab. Bei Anhängen gilt als Auswahl nur „alle“
   oder Nummern wie `1,3`, danach noch einmal `j`: Ein eingeübtes `a` (bei

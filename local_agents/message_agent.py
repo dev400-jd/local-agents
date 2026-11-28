@@ -349,6 +349,7 @@ QUESTION = (
     "Übernehmen (Enter), verwerfen (n), Aufgabe ablehnen (a) "
     "oder Änderungswunsch eintippen: "
 )
+KEPT = "Der Entwurf bleibt gespeichert; weiter mit demselben Befehl."  # nach max_rounds Aenderungen
 
 
 def to_clipboard(text: str) -> bool:
@@ -409,7 +410,7 @@ def review(
             return "abgelehnt"
         changes.append(answer)
         result = redo(answer)
-    out("Der Entwurf bleibt gespeichert; weiter mit demselben Befehl.")
+    out(KEPT)
     return "offen"
 
 

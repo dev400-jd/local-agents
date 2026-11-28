@@ -18,8 +18,9 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart  # noqa: 
 from pydantic_ai.models.function import AgentInfo, FunctionModel  # noqa: E402
 
 from local_agents import agent as defaults  # noqa: E402
-from local_agents import ask, session  # noqa: E402
-from local_agents.asana_actions import ATTACH_QUESTION, EXECUTE_QUESTION, Journal  # noqa: E402
+from local_agents import ask, llm, message_agent, session  # noqa: E402
+from local_agents.asana_actions import ATTACH_HINT, ATTACH_QUESTION, EXECUTE_QUESTION, Journal  # noqa: E402
+from local_agents.asana_describe import NoDescription  # noqa: E402
 from local_agents.calendar_events import CalendarAccessError, Event  # noqa: E402
 from local_agents.planner_agent import MOVE, PREPARATION, plan_range, span_text  # noqa: E402
 from local_agents.profile import Context, Profile  # noqa: E402
@@ -132,7 +133,7 @@ class SessionCase(unittest.TestCase):
         return session.Session(
             channel, lambda: NOW, self.store, self.profile, self.model_for,
             fetch=self.fetch, mirror=None, copy=lambda text: self.copied.append(text) or True,
-            asana=lambda profile: self.tools, **extra,
+            asana=lambda meeting: self.tools, **extra,
         )
 
     def run_session(self, *answers: str, interactive: bool = True, **extra) -> Script:
@@ -367,6 +368,8 @@ class TestAsana(SessionCase):
         self.session(Script("j")).execute("/asana Schließe Angebot prüfen ab")
         self.assertEqual(self.asana.written, [("PUT", "/tasks/t1", {"completed": True})])
         self.assertEqual(len(self.synced), 1)
+        self.assertIn("Zurücknehmen: /asana rueckgaengig", self.text())  # der Befehl der Sitzung, nicht der Aufruf
+        self.assertNotIn("python -m", self.text())
         self.printed.clear()
         self.session(Script("j")).execute("/asana rueckgaengig")
         self.assertEqual(self.asana.written[-1], ("PUT", "/tasks/t1", {"completed": False}))
@@ -376,6 +379,36 @@ class TestAsana(SessionCase):
         self.session(Script("j"), interactive=False).execute("/asana Schließe Angebot prüfen ab")
         self.assertEqual(self.asana.written, [])
         self.assertIn(session.REFUSED, self.text())
+
+    def test_the_description_model_comes_through_the_session(self) -> None:
+        """Auch das Modell fuer Beschreibungen: Hinweis im Kanal, ohne Freigabe eine Rueckfrage."""
+
+        def model_for(profile: Profile, agent: str, **options):
+            self.calls.append(agent)
+            options["notice"]("Hinweis: asana_beschreibung läuft über Ollama Cloud.")
+            raise llm.CloudNotAllowed("asana_beschreibung ist nicht freigegeben.")
+
+        meeting = session.Session(
+            session.TerminalChannel(Script(), self.printed.append, discard=lambda: None), lambda: NOW,
+            self.store, self.profile, model_for, fetch=self.fetch, mirror=None,
+        )
+        with session.live_asana(meeting, secret=lambda: "kein-echtes-token") as tools:
+            with self.assertRaises(NoDescription) as raised:
+                tools.drafter("Schulung Lieferketten", "")
+        self.assertEqual(self.calls, ["asana_beschreibung"])
+        self.assertIn("Hinweis: asana_beschreibung läuft über Ollama Cloud.", self.printed)
+        self.assertIn("nicht freigegeben", str(raised.exception))
+
+    def test_cli_hints_become_session_commands(self) -> None:
+        meeting = self.session(Script())
+        meeting.relay(ATTACH_HINT)
+        meeting.relay(message_agent.KEPT)
+        meeting.relay("Abgebrochen, nichts geändert.")
+        self.assertEqual(
+            self.printed,
+            ["Passende Dateien anhängen: /asana Häng die passenden Dateien an die eben geänderte Aufgabe an",
+             "Abgebrochen, nichts geändert."],
+        )
 
     def test_without_sentence_a_hint(self) -> None:
         self.session(Script()).execute("/asana")
@@ -407,7 +440,7 @@ class TestMain(SessionCase):
                 ["local_agents.session"], profile=self.profile, store=self.store, now=lambda: NOW,
                 model_for=self.model_for, fetch=self.fetch, mirror=None,
                 copy=lambda text: self.copied.append(text) or True,
-                asana=lambda profile: nullcontext(tools), conversation=lambda meeting: Chat(),
+                asana=lambda meeting: nullcontext(tools), conversation=lambda meeting: Chat(),
             )
         self.assertEqual(code, 0)
         move = self.task(MOVE)
@@ -438,7 +471,7 @@ class TestAttachGuard(AttachCase):
         model = wishing({"aktion": "anhaenge", "aufgabe": "Schulung Lieferketten"})
         meeting = session.Session(
             channel, lambda: NOW, self.store, self.profile, lambda profile, agent, **options: model,
-            fetch=lambda start, end: [], mirror=None, asana=lambda profile: nullcontext(tools),
+            fetch=lambda start, end: [], mirror=None, asana=lambda meeting: nullcontext(tools),
         )
         meeting.execute("/asana Häng die passenden Dateien an")
         return script
