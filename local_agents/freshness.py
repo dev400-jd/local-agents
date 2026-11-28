@@ -236,14 +236,18 @@ def classify_error(exc: BaseException | str) -> tuple[str, str]:
     ``zugang``: Freigabe oder Token fehlen oder wurden abgelehnt, du musst
     handeln. ``offline``: Netz oder Gegenstelle nicht erreichbar, ein spaeterer
     Versuch kann gelingen. ``wartet``: die Datenbank war belegt. ``fehler``:
-    alles andere.
+    alles andere, auch eine Antwort von Asana wie HTTP 404 (etwa eine Aufgabe,
+    die mitten im Abgleich geloescht wurde): Dafuer hilft kein neues Token.
     """
     if isinstance(exc, str):
         return FAILED, exc
     if isinstance(exc, CalendarAccessError):
         return ACCESS, str(exc) or "Kein Zugriff auf den Kalender."
     if isinstance(exc, AsanaAccessError):
-        return (OFFLINE if exc.transient else ACCESS), str(exc)
+        if exc.transient:
+            return OFFLINE, str(exc)
+        # Zugang: Token abgelehnt (401), nicht berechtigt (403) oder gar keins (ohne Antwort).
+        return (ACCESS if exc.status in (None, 401, 403) else FAILED), str(exc)
     if isinstance(exc, PermissionError):
         return ACCESS, f"Keine Berechtigung: {exc}"
     if isinstance(exc, NETWORK_ERRORS):

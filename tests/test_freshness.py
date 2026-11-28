@@ -120,7 +120,12 @@ class TestClassify(unittest.TestCase):
         cases = [
             (CalendarAccessError("Kein Zugriff auf den Kalender."), "zugang", "Kein Zugriff auf den Kalender."),
             (AsanaAccessError("Asana nicht erreichbar: reset", transient=True), "offline", "Asana nicht erreichbar: reset"),
-            (AsanaAccessError("Asana lehnt das Token ab."), "zugang", "Asana lehnt das Token ab."),
+            (AsanaAccessError("Asana lehnt das Token ab.", status=401), "zugang", "Asana lehnt das Token ab."),
+            (AsanaAccessError("Das Token darf darauf nicht zugreifen.", status=403), "zugang", None),
+            (AsanaAccessError("Kein Asana-Token gefunden."), "zugang", None),  # ohne Antwort von Asana
+            # Eine Aufgabe, die mitten im Abgleich geloescht wurde: Ein neues Token hilft nicht.
+            (AsanaAccessError("Asana meldet einen Fehler. (HTTP 404 bei /tasks/120/stories)", status=404), "fehler",
+             "Asana meldet einen Fehler. (HTTP 404 bei /tasks/120/stories)"),
             (ConnectionResetError(54, "Connection reset by peer"), "offline", None),
             (TimeoutError(), "offline", "Nicht erreichbar: TimeoutError"),
             (PermissionError("Ordner"), "zugang", None),
@@ -259,6 +264,19 @@ class TestHealthLines(FreshCase):
         lines, code = self.health()
         self.assertEqual(code, 1)
         self.assertIn("nicht abgeglichen, obwohl der Dienst läuft", lines[-1])
+
+    def test_an_asana_error_other_than_the_token_needs_no_new_token(self) -> None:
+        self.healthy()
+        not_found = AsanaAccessError("Asana meldet einen Fehler. (HTTP 404 bei /tasks/120/stories)", status=404)
+        freshness.record_error(self.store, ASANA, SERVICE, not_found, now=NOW)
+        lines, code = self.health()
+        self.assertEqual(code, 0)  # erst wenn Asana dadurch veraltet, ist Handeln noetig
+        self.assertNotIn("Token", "\n".join(line for line in lines if line.startswith("Zu tun")))
+        freshness.record_ok(self.store, ASANA, SERVICE, ago(hours=3))
+        freshness.record_error(self.store, ASANA, SERVICE, not_found, now=NOW)
+        lines, code = self.health()
+        self.assertEqual(code, 1)
+        self.assertEqual(lines[-1], "Zu tun: Asana: gestört – Asana meldet einen Fehler. (HTTP 404 bei /tasks/120/stories). Protokoll prüfen.")
 
     def test_no_heartbeat_is_exit_two(self) -> None:
         lines, code = self.health()

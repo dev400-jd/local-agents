@@ -151,9 +151,10 @@ class TestHttpTransport(unittest.TestCase):
         self.assertEqual(str(exc), "Asana nicht erreichbar: nodename nor servname provided")
 
     def test_rejected_token_is_not_transient(self) -> None:
-        for code in (401, 403):
+        for code in (401, 403, 404):
             with self.subTest(code=code):
-                self.assertFalse(self.failure(self.http_error(code)).transient)
+                exc = self.failure(self.http_error(code))
+                self.assertEqual((exc.transient, exc.status), (False, code))
 
     def test_server_trouble_is_transient(self) -> None:
         exc = self.failure(self.http_error(503))

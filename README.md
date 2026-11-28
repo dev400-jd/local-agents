@@ -889,8 +889,10 @@ Eingetragen wird jeder Versuch: ein Erfolg mit Zeitpunkt und einer
 Kurzangabe nur aus Zahlen (`1 Termin verschoben, 1 Aufgabe angepasst.`), ein
 Fehlschlag mit Art und Text. Die Arten: `offline` (Netz oder Gegenstelle
 nicht erreichbar, ein späterer Versuch kann gelingen), `zugang` (Freigabe
-oder Token fehlt, du musst handeln), `wartet` (Datenbank gerade belegt),
-`fehler` (alles andere) und `aus` (abgeschaltet). Ein Fehler beim Eintragen
+oder Token fehlt, Asana lehnt das Token ab oder verweigert den Zugriff, HTTP
+401 und 403: du musst handeln), `wartet` (Datenbank gerade belegt), `fehler`
+(alles andere, auch eine andere Antwort von Asana wie HTTP 404; Handeln ist
+erst nötig, wenn die Quelle dadurch veraltet) und `aus` (abgeschaltet). Ein Fehler beim Eintragen
 hält keinen Abgleich auf.
 
 Für eine Fußzeile fasst `freshness.status_line(store, now)` das in höchstens
