@@ -179,6 +179,11 @@ class TestStatusLine(FreshCase):
         self.assertEqual(len(freshness.compose(parts)), 80)
         self.assertTrue(freshness.compose(parts).endswith("…"))
 
+    def test_unreadable_database_does_not_break_the_footer(self) -> None:
+        closed = Store(":memory:")
+        closed.close()
+        self.assertEqual(freshness.status_line(closed, NOW), "Stand gerade nicht lesbar (Datenbank belegt)")
+
     def test_age_text(self) -> None:
         cases = {timedelta(seconds=-5): "<1 Min", timedelta(minutes=12): "12 Min", timedelta(hours=47): "47 Std",
                  timedelta(days=3): "3 Tage"}

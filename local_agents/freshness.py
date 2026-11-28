@@ -375,10 +375,15 @@ def status_line(store: Store, now: datetime) -> str:
     Etwa „Asana 3 Std (offline) · Kalender 2 Min · Index 7 Tage · Plan wartet
     auf Freigabe“. Das Alter ist das des juengsten guten Stands, gleich wer
     abgeglichen hat; der Zusatz in Klammern kommt vom juengsten Versuch.
-    „Dienst aus“ heisst: kein Herzschlag seit drei Minuten.
+    „Dienst aus“ heisst: kein Herzschlag seit drei Minuten. Wirft nie: Ist
+    die Datenbank gerade nicht lesbar, sagt die Zeile das.
     """
     now = _aware(now)
-    states = read_all(store)
+    try:
+        states = read_all(store)
+        plan = _plan_part(store, now)
+    except sqlite3.Error:
+        return "Stand gerade nicht lesbar (Datenbank belegt)"
     parts: list[_Part] = []
     beat = heartbeat_age(states, now)
     if beat is None or beat > HEARTBEAT_LIMIT:
@@ -387,7 +392,7 @@ def status_line(store: Store, now: datetime) -> str:
         part = _source_part([s for s in states if s.source == source], source, now)
         if part is not None:
             parts.append(part)
-    return compose(parts, _plan_part(store, now))
+    return compose(parts, plan)
 
 
 def _state_text(state: State, now: datetime) -> str:
@@ -419,7 +424,7 @@ def _todo(state: State, now: datetime, asana_minutes: int) -> str:
             return f"{label}: {since} nicht erreichbar – Netz oder VPN prüfen."
         return ""
     if state.error_kind == FAILED and (limit is None or stale):
-        return f"{label}: gestört – {state.error} Protokoll prüfen."
+        return f"{label}: gestört – {state.error.rstrip('.')}. Protokoll prüfen."
     if stale:
         return f"{label}: {since} nicht abgeglichen, obwohl der Dienst läuft – Protokoll prüfen."
     return ""

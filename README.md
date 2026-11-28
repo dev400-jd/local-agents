@@ -2840,6 +2840,12 @@ gelaufen (Abbruch durch Speichermangel).
   verloren" achten, auch mit dem Grund „Der Kalender liefert keine Termine".
   Bleiben sie über Wochen aus, haben Pool oder Statusprüfung die Störung
   behoben; welches von beiden, bleibt offen.
+- Frische je Quelle, `watch status` und Vorplanung im Dienst (2026-11-28):
+  mit nachgestellter Uhr, nachgestelltem Kalender, nachgestelltem
+  `launchctl` und Datenbanken im Temp-Ordner getestet, nicht am echten
+  Dienst. Herzschlag, Frische und Vorplanung gelten erst nach einem
+  `watch einrichten`; ob die erste Vorplanung am Freitag um 13:00 kommt und
+  die Mitteilung erscheint, zeigt erst der Dauerbetrieb.
 - Erste Messung mit `gpt-oss:20b`, erfundene Fälle, je drei Läufe (2026-11-16):
   - Scrum Master: 15 von 16 Fällen immer bestanden, 47 von 48 Läufen. Einmal
     blieb die Bitte („schreib bitte rein, dass") im Text der Bemerkung.
