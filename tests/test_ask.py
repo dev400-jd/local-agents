@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 from pydantic_ai import models
+from pydantic_ai.exceptions import ModelConnectionError
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
@@ -238,6 +239,25 @@ class TestConversation(AskCase):
         self.assertTrue(printed[2].startswith("\nQG-3 hält Datensätze vor.\n\nGrundlage (Kürzel in der Frage: QG-3)"))
         self.assertTrue(printed[3].startswith("[1] QG-3: Quarantäne"))
         self.assertEqual(printed[4], "Neues Thema.")
+
+    def test_chat_survives_a_model_outage(self) -> None:
+        down = [True]
+
+        def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            if down.pop(0) if down else False:
+                raise ModelConnectionError("gpt-oss:20b", "Connection error.")
+            return ModelResponse(parts=[TextPart("QG-3 hält Datensätze vor.")])
+
+        store = Store(":memory:")
+        self.addCleanup(store.close)
+        talk = ask.Conversation(self.index, FunctionModel(respond), store=store)
+        typed = iter(["Was ist mit QG-3?", "Was ist mit QG-3?", ""])
+        printed: list[str] = []
+        ask.chat(talk, lambda prompt: next(typed), printed.append)
+        self.assertIn("Ollama läuft nicht", printed[1])
+        self.assertTrue(printed[2].startswith("\nQG-3 hält Datensätze vor."))
+        # Der gescheiterte Lauf bleibt nicht offen stehen.
+        self.assertEqual([row["status"] for row in store.runs()], ["ok", "fehler"])
 
 
 def slide(deck: str, path: str, number: int, heading: str, text: str) -> Passage:

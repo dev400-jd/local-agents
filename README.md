@@ -43,6 +43,7 @@ Was die Messung der Agenten ergeben hat, steht in
 | User Stories | `local_agents/stories.py` | liest Features und Stories aus Markdown-Dateien, Wissensbasis für den Daily-Agenten |
 | Scrum Master | `local_agents/scrum_master.py` | fragt nach Neuigkeiten zu User Stories und vermerkt sie, auf Wunsch für ein Daily |
 | Telegram-Kanal | `local_agents/telegram_bot.py` | Bemerkungen an den Scrum Master vom Handy aus; freiwillig, verlässt den Rechner |
+| Fehlertexte | `local_agents/errors.py` | Hinweis mit Abhilfe statt Traceback, etwa wenn Ollama nicht läuft |
 | Schlüsselbund | `local_agents/keychain.py` | liest Tokens und Schlüssel aus Umgebung oder macOS-Schlüsselbund und legt sie dort ab |
 
 ## Ablauf im Überblick
@@ -1451,7 +1452,9 @@ Je Frage läuft dasselbe Muster wie beim Nachrichten-Agenten:
 
 Unter jeder Antwort steht die Grundlage: wie ausgewählt wurde und welche
 Einträge es waren. Findet der Code nichts, sagt er das selbst, und das Modell
-wird nicht gefragt.
+wird nicht gefragt. Antwortet das Modell nicht (Ollama aus, Modell nicht
+installiert), steht ein Hinweis mit Abhilfe da, und das Gespräch nimmt die
+nächste Frage an.
 
 Grenzen:
 
@@ -1670,7 +1673,9 @@ Scrum Master (Bemerkung, „fürs Daily am Dienstag", „entferne das wieder").
 Grenzen: Der Dienst läuft nur, solange der Rechner an ist und der Befehl
 läuft; ein automatischer Start beim Anmelden ist nicht eingerichtet.
 Nachrichten aus der Zeit, in der er nicht lief, holt er nicht nach.
-Sprachnachrichten versteht er nicht. Token zurückziehen: bei `@BotFather` mit
+Fällt das Sprachmodell aus, antwortet der Bot „Das Sprachmodell antwortet
+gerade nicht, nichts vermerkt" und läuft weiter; den Grund zeigt das
+Terminal. Sprachnachrichten versteht er nicht. Token zurückziehen: bei `@BotFather` mit
 `/revoke`; im Schlüsselbund löschen mit
 `security delete-generic-password -s local-agents-telegram`.
 
@@ -1986,8 +1991,8 @@ und Story-Erkennung gibt es noch keine gemessene Dauer; der Termin-Agent
 denkt länger nach und braucht je Lauf am meisten. Eine volle Messung aller
 Agenten mit einem großen Modell lohnt deshalb je Agent einzeln oder mit
 `--laeufe 2`. Antwortet der Modellserver in einem Lauf nicht (abgestürzt, nicht
-erreichbar, Zeitlimit), meldet das Programm die Messung als unvollständig und
-hält sie nicht fest. Ein Modellaufruf, der länger als zwei Minuten hängt (Termin-Agent:
+erreichbar, Zeitlimit, gedrosselt, Kontingent leer, Schlüssel abgelehnt), meldet
+das Programm die Messung als unvollständig und hält sie nicht fest. Ein Modellaufruf, der länger als zwei Minuten hängt (Termin-Agent:
 fünf), zählt als gescheiterter Lauf. Das Programm endet mit 1, wenn ein Fall
 nicht in jedem Lauf besteht.
 

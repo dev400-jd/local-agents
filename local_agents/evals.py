@@ -58,7 +58,11 @@ NO_MODEL = "ohne Modell"
 MAX_SHOWN_FAILURES = 3
 # Fehlermeldungen, die einen Ausfall des Modellservers anzeigen (abgestuerzt,
 # nicht erreichbar, Zeitlimit), nicht eine falsche Antwort des Modells.
-OUTAGE_MARKS = ("ModelServerError", "ModelAPIError", "ModelHTTPError", "ConnectionError", "ConnectError", "TimeoutError", "timed out")
+# Gedrosselt, Kontingent leer oder Schluessel abgelehnt zaehlt ebenso: Das Modell kam nicht zu Wort.
+OUTAGE_MARKS = (
+    "ModelServerError", "ModelAPIError", "ModelHTTPError", "ConnectionError", "ConnectError", "TimeoutError",
+    "timed out", "ModelRateLimitError", "ModelQuotaExceededError", "ModelAuthenticationError",
+)
 
 
 class CaseError(ValueError):

@@ -38,13 +38,14 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from pydantic_ai import Agent, ModelRetry, RunContext
-from pydantic_ai.exceptions import UnexpectedModelBehavior
+from pydantic_ai.exceptions import ModelAPIError, UnexpectedModelBehavior
 
 from local_agents import asana_tasks, search
 from local_agents.agent import MODEL_NAME, MODEL_SETTINGS, ollama_model
 from local_agents.asana_mirror import Mirror, mirror_path
 from local_agents.checks import invented_numbers
 from local_agents.context_window import OllamaError, fixed_context
+from local_agents.errors import explain
 from local_agents.profile import ProfileError, load_profile
 from local_agents.search import DOCUMENT, REMARK, STORY, Embedder, Index, Passage
 from local_agents.store import Store
@@ -625,6 +626,10 @@ class Conversation:
                 answer = Answer(text, MODEL, selection)
             except UnexpectedModelBehavior:
                 answer = Answer(fallback_text(selection), FALLBACK, selection)
+            except BaseException:  # etwa ModelAPIError: Der Lauf bleibt nicht offen stehen
+                if self.store and run is not None:
+                    self.store.finish_run(run, "fehler", selection.how)
+                raise
             if self.store and run is not None:
                 self.store.finish_run(run, "ok" if answer.source == MODEL else "ohne Antwort", selection.how)
             self.focus = selection.focus
@@ -647,7 +652,7 @@ def answer_lines(answer: Answer) -> str:
 
 
 def chat(conversation: Conversation, ask: Callable[[str], str] = input, out: Callable[[str], None] = print) -> None:
-    """Das Gespraech im Terminal."""
+    """Das Gespraech im Terminal. Antwortet das Modell nicht, steht ein Hinweis da, und das Gespraech geht weiter."""
     out("Frag mich etwas zu den Stories. Leere Zeile oder /ende beendet, /neu wechselt das Thema, /quellen zeigt die Einträge.")
     while True:
         try:
@@ -665,7 +670,12 @@ def chat(conversation: Conversation, ask: Callable[[str], str] = input, out: Cal
             last = conversation.last
             out(entries_text(last.selection) if last and last.selection.entries else "Noch keine Einträge.")
             continue
-        out("\n" + answer_lines(conversation.ask(question)))
+        try:
+            answer = conversation.ask(question)
+        except ModelAPIError as exc:
+            out("\n" + (explain(exc) or str(exc)))
+            continue
+        out("\n" + answer_lines(answer))
 
 
 def main(argv: list[str]) -> int:

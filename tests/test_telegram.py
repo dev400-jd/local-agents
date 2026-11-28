@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 from pydantic_ai import models
+from pydantic_ai.exceptions import ModelConnectionError
 from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
@@ -102,6 +103,26 @@ class TestService(TelegramCase):
         self.service(telegram).poll_once(datetime(2026, 11, 16, 8, 0))
         self.assertEqual(telegram.sent[0][1], telegram_bot.HELP)
         self.assertEqual(telegram.sent[1][1], "Daily Di 17.11.2026\n  #1 QG-1: wartet")
+
+    def test_model_outage_does_not_end_the_service(self) -> None:
+        down = [True]
+
+        def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            if down.pop(0) if down else False:
+                raise ModelConnectionError("gpt-oss:20b", "Connection error.")
+            return structured_reply(info, {"remarks": [{"story": "QG-1", "text": "QG-1 fertig"}]})
+
+        telegram = FakeTelegram([(ME, "QG-1 fertig")], [(ME, "QG-1 fertig")])
+        logged: list[str] = []
+        service = self.service(telegram, FunctionModel(respond))
+        service.log = logged.append
+        self.assertEqual(service.poll_once(datetime(2026, 11, 16, 8, 0)), 1)
+        self.assertEqual(telegram.sent, [(ME, telegram_bot.MODEL_DOWN)])
+        self.assertIn("Ollama läuft nicht", logged[0])
+        self.assertEqual(self.store.story_notes(), [])
+        service.poll_once(datetime(2026, 11, 16, 8, 1))  # die naechste Nachricht kommt wieder durch
+        self.assertEqual(telegram.sent[1], (ME, "Vermerkt:\n- #1 QG-1: QG-1 fertig"))
+        self.assertEqual([row["status"] for row in self.store.runs()], ["ok", "fehler"])
 
     def test_offset_acknowledges_updates(self) -> None:
         telegram = FakeTelegram([(ME, "/start")], [])

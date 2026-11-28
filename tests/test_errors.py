@@ -1,0 +1,109 @@
+"""Tests fuer die Fehlertexte: deutscher Hinweis statt Traceback."""
+
+import io
+import os
+import sqlite3
+import unittest
+from unittest import mock
+
+from pydantic_ai.exceptions import (
+    ModelAPIError,
+    ModelAuthenticationError,
+    ModelConnectionError,
+    ModelContextWindowExceededError,
+    ModelHTTPError,
+    ModelNotFoundError,
+    ModelQuotaExceededError,
+    ModelRateLimitError,
+    UserError,
+)
+
+from local_agents import errors
+from local_agents.profile import ProfileError
+
+
+def via(exc: Exception, account: str) -> Exception:
+    """Der Fehler, wie ihn die Cloud-Huelle markiert."""
+    setattr(exc, errors.ACCOUNT_ATTR, account)
+    return exc
+
+
+class TestExplain(unittest.TestCase):
+    def test_ollama_not_running(self) -> None:
+        text = errors.explain(ModelConnectionError("gpt-oss:20b", "Connection error."))
+        self.assertIn("Ollama läuft nicht", text)
+        self.assertIn("ollama serve", text)
+
+    def test_model_missing_names_the_pull(self) -> None:
+        text = errors.explain(ModelNotFoundError("gibtsnicht:1b", "model 'gibtsnicht:1b' not found"))
+        self.assertIn("„gibtsnicht:1b“", text)
+        self.assertIn("ollama pull gibtsnicht:1b", text)
+
+    def test_rate_limit_quota_and_context(self) -> None:
+        self.assertIn("drosselt", errors.explain(ModelRateLimitError("m", "slow down")))
+        self.assertIn("Kontingent", errors.explain(ModelQuotaExceededError("m", "quota")))
+        self.assertIn("Kontextfenster", errors.explain(ModelContextWindowExceededError("m", "too long")))
+
+    def test_other_http_errors_and_rest(self) -> None:
+        self.assertIn("HTTP 500", errors.explain(ModelHTTPError(500, "m", {"error": "boom"})))
+        self.assertIn("LOCAL_AGENTS_DEBUG=1", errors.explain(ModelAPIError("m", "kaputt")))
+
+    def test_own_errors_bring_their_text(self) -> None:
+        self.assertEqual(errors.explain(ProfileError("profile.toml: kaputt")), "profile.toml: kaputt")
+
+    def test_locked_database_and_missing_package(self) -> None:
+        self.assertIn("gesperrt", errors.explain(sqlite3.OperationalError("database is locked")))
+        self.assertIn("pip install", errors.explain(ModuleNotFoundError("No module named 'pypdf'", name="pypdf")))
+
+    def test_unknown_errors_stay_unknown(self) -> None:
+        for exc in (KeyError("x"), TypeError("y"), UserError("z"), sqlite3.OperationalError("no such table")):
+            self.assertIsNone(errors.explain(exc), exc)
+
+    def test_problem_separates_text_and_remedy(self) -> None:
+        found = errors.problem(ModelConnectionError("gpt-oss:20b", "Connection error."))
+        self.assertTrue(found.text.startswith("Das Sprachmodell antwortet nicht"))
+        self.assertIn("ollama serve", found.remedy)
+        self.assertEqual(str(found), f"{found.text}\n{found.remedy}")
+
+
+class TestGuarded(unittest.TestCase):
+    def test_known_error_becomes_a_hint_with_exit_1(self) -> None:
+        def main(argv: list[str]) -> int:
+            raise ModelConnectionError("gpt-oss:20b", "Connection error.")
+
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, {errors.DEBUG_ENV: ""}):
+            self.assertEqual(errors.guarded(main, ["x"], err), 1)
+        self.assertIn("Ollama läuft nicht", err.getvalue())
+        self.assertNotIn("Traceback", err.getvalue())
+
+    def test_debug_shows_the_traceback(self) -> None:
+        def main(argv: list[str]) -> int:
+            raise ModelConnectionError("gpt-oss:20b", "Connection error.")
+
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, {errors.DEBUG_ENV: "1"}):
+            self.assertEqual(errors.guarded(main, ["x"], err), 1)
+        self.assertIn("Traceback", err.getvalue())
+        self.assertIn("Ollama läuft nicht", err.getvalue())
+
+    def test_result_passes_through_and_unknown_errors_are_raised(self) -> None:
+        self.assertEqual(errors.guarded(lambda argv: len(argv), ["a", "b"]), 2)
+
+        def broken(argv: list[str]) -> int:
+            raise KeyError("Fehler im Code")
+
+        with self.assertRaises(KeyError):
+            errors.guarded(broken, [])
+
+    def test_interrupt_ends_quietly(self) -> None:
+        def main(argv: list[str]) -> int:
+            raise KeyboardInterrupt
+
+        err = io.StringIO()
+        self.assertEqual(errors.guarded(main, [], err), 130)
+        self.assertIn("Abgebrochen", err.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

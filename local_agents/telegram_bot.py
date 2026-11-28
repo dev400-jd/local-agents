@@ -31,8 +31,11 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime
 
+from pydantic_ai.exceptions import ModelAPIError
+
 from local_agents import keychain
 from local_agents.agent import ollama_model
+from local_agents.errors import explain
 from local_agents.holidays import is_public_holiday
 from local_agents.profile import Profile, ProfileError, load_profile, profile_path
 from local_agents.scrum_master import (
@@ -55,6 +58,8 @@ HELP = (
     "Abnahme, fürs Daily am Dienstag“. „Entferne das wieder“ nimmt den letzten Vermerk "
     "zurück, /notizen zeigt die offenen."
 )
+# Antwort, wenn das Sprachmodell ausfaellt; der Grund steht nur im Terminal.
+MODEL_DOWN = "Das Sprachmodell antwortet gerade nicht, nichts vermerkt. Schick es später noch einmal."
 
 # Ruft eine Methode der Bot-API auf: Methode und Parameter rein, "result" raus.
 Transport = Callable[[str, dict], object]
@@ -142,6 +147,7 @@ class TelegramService:
     model: object
     asked: set[tuple[date, str]] = field(default_factory=set)
     agent: ScrumMaster | None = None
+    log: Callable[[str], None] = field(default=lambda text: print(text, file=sys.stderr, flush=True))
 
     def _agent(self, now: datetime) -> ScrumMaster:
         # Stories bei jeder Nachricht neu lesen; was zuletzt vermerkt wurde, bleibt bekannt.
@@ -192,7 +198,12 @@ class TelegramService:
         for message in self.api.updates(timeout):
             if message.chat_id != self.chat_id:
                 continue  # fremde Chats bekommen keine Antwort
-            self.api.send(self.chat_id, self.handle(message.text, now))
+            try:
+                reply = self.handle(message.text, now)
+            except ModelAPIError as exc:  # der Dienst laeuft weiter, die Nachricht bekommt eine Antwort
+                self.log(explain(exc) or str(exc))
+                reply = MODEL_DOWN
+            self.api.send(self.chat_id, reply)
             handled += 1
         return handled
 
@@ -254,6 +265,9 @@ def main(argv: list[str]) -> int:
                 service.poll_once(datetime.now())
             except TelegramError as exc:
                 print(f"{exc} Neuer Versuch in 30 s.", file=sys.stderr, flush=True)
+                time.sleep(30)
+            except ModelAPIError as exc:
+                print(f"{explain(exc) or exc}\nNeuer Versuch in 30 s.", file=sys.stderr, flush=True)
                 time.sleep(30)
     except (ProfileError, TelegramError) as exc:
         print(exc, file=sys.stderr)
