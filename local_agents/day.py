@@ -52,6 +52,7 @@ from local_agents.store import IN_PROGRESS, NOTE_OPEN, Store, StoryNote, Task
 MAX_DUE = 5
 MAX_ASANA = 8
 STORED_HINT = "gespeicherter Stand, nur Termine mit Aufgabe"
+UNAPPROVED = " (nicht freigegeben)"
 # Der Spiegel wird aus seiner Datei geoeffnet, wenn es sie gibt (Standard von ``build``).
 MIRROR_FILE = object()
 
@@ -222,17 +223,31 @@ def model_line(profile: Profile) -> str:
     """Welches Modell die Agenten nutzen und ob es lokal laeuft, in einer Zeile.
 
     Zuerst das Standardmodell, dann jeder abweichende Eintrag mit seinen Agenten;
-    ein Modell ausserhalb ohne Freigabe ist als solches gekennzeichnet.
+    ein Modell ausserhalb ohne Freigabe ist als solches gekennzeichnet. Gilt das
+    fuer die meisten Agenten des Standardmodells, steht die Kennzeichnung schon
+    dort und nicht bei jedem Agenten. Liest nur Profil und Freigabe-Datei:
+    keinen Schluessel, keine Anmeldung und keine CLI (das tut ``llm.overview``).
     """
+    consent = llm.load_consent()
+    shown: dict[str, str] = {}
+    for agent in llm.AGENT_CLASSES:
+        text = llm.badge(profile, agent)
+        try:
+            choice = llm.choose(profile.model_for(agent))
+        except llm.LlmError:
+            choice = None
+        if choice is not None and choice.remote and llm.consent_problem(consent, choice.account, agent, where=choice.where):
+            text += UNAPPROVED
+        shown[agent] = text
     base = llm.badge(profile)
+    counts = Counter(shown.values())
+    if counts[base + UNAPPROVED] > counts[base]:
+        base += UNAPPROVED
     other: dict[str, list[str]] = {}
-    for row in llm.overview(profile):
-        shown = llm.badge(profile, row.agent)
-        if row.choice is not None and row.choice.remote and row.consent:
-            shown += " (nicht freigegeben)"
-        if shown != base:
-            other.setdefault(shown, []).append(row.agent)
-    parts = [base, *(f"{', '.join(agents)}: {shown}" for shown, agents in other.items())]
+    for agent, text in shown.items():
+        if text != base:
+            other.setdefault(text, []).append(agent)
+    parts = [base, *(f"{', '.join(agents)}: {text}" for text, agents in other.items())]
     return "Modell: " + "; ".join(parts)
 
 

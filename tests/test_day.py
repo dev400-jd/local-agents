@@ -1,5 +1,6 @@
 """Tests fuer die Tagesansicht: nur Code, ohne Modell, mit nachgebautem Kalender und eigener Datenbank."""
 
+import json
 import os
 import tempfile
 import unittest
@@ -12,7 +13,7 @@ os.environ["LOCAL_AGENTS_ASANA_DB"] = "/gibt/es/nicht/asana.db"  # nie den echte
 from pydantic_ai import models  # noqa: E402
 
 from local_agents import agent as defaults  # noqa: E402
-from local_agents import day  # noqa: E402
+from local_agents import chatgpt_abo, claude_abo, day, llm  # noqa: E402
 from local_agents.asana_mirror import Mirror  # noqa: E402
 from local_agents.calendar_events import CalendarAccessError, Event  # noqa: E402
 from local_agents.planner_agent import MOVE, PREPARATION, plan_range, span_text  # noqa: E402
@@ -286,6 +287,47 @@ class TestLinesAndClean(DayCase):
             f"Modell: {defaults.MODEL_NAME} lokal; termin: qwen3:14b lokal; "
             "nachricht: gpt-oss:120b-cloud über Ollama Cloud (nicht freigegeben)",
         )
+
+    def test_model_line_asks_no_cli_and_no_keychain(self) -> None:
+        def forbidden(*args, **kwargs):
+            raise AssertionError("Die Tagesansicht darf weder CLI noch Schlüsselbund fragen.")
+
+        for target, name in (
+            (llm, "login_problem"), (llm.keychain, "secret"), (llm.keychain, "read_item"),
+            (claude_abo, "login_problem"), (chatgpt_abo, "login_problem"), (chatgpt_abo, "stored"),
+        ):
+            self.enterContext(mock.patch.object(target, name, forbidden))
+        profile = Profile(models={"default": "claude-abo:sonnet", "status": "chatgpt-abo:gpt-5", "nachricht": "openai:gpt-5-mini"})
+        self.assertEqual(
+            day.model_line(profile),
+            "Modell: sonnet über Claude-Abo (nicht freigegeben); status: gpt-5 über ChatGPT-Abo (nicht freigegeben); "
+            "nachricht: gpt-5-mini über OpenAI (nicht freigegeben)",
+        )
+        consent = llm.grant({}, "openai", ["nachricht"], NOW, "test")
+        llm.consent_path().write_text(json.dumps(consent), encoding="utf-8")
+        self.assertEqual(
+            day.model_line(profile),
+            "Modell: sonnet über Claude-Abo (nicht freigegeben); status: gpt-5 über ChatGPT-Abo (nicht freigegeben); "
+            "nachricht: gpt-5-mini über OpenAI",
+        )
+
+    def test_unapproved_default_is_named_once(self) -> None:
+        profile = Profile(models={"default": "gpt-oss:120b-cloud"})
+        self.assertEqual(day.model_line(profile), "Modell: gpt-oss:120b-cloud über Ollama Cloud (nicht freigegeben)")
+        # Sind die meisten freigegeben, stehen die anderen einzeln da.
+        agents = [agent for agent in llm.AGENT_CLASSES if agent != "datei"]
+        consent = llm.grant({}, "ollama-cloud", agents, NOW, "test")
+        llm.consent_path().write_text(json.dumps(consent), encoding="utf-8")
+        self.assertEqual(
+            day.model_line(profile),
+            "Modell: gpt-oss:120b-cloud über Ollama Cloud; datei: gpt-oss:120b-cloud über Ollama Cloud (nicht freigegeben)",
+        )
+        # Ein fremder Ollama ebenso.
+        with mock.patch.object(defaults, "OLLAMA_BASE_URL", "http://192.0.2.1:11434/v1"):
+            self.assertEqual(
+                day.model_line(Profile()),
+                f"Modell: {defaults.MODEL_NAME} über Ollama auf einem anderen Rechner (nicht freigegeben)",
+            )
 
     def test_counts_hold_no_titles(self) -> None:
         self.plan()

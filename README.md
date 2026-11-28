@@ -126,6 +126,12 @@ Die Tagesansicht (`local_agents/day.py`) stellt der Code zusammen, ohne Modell:
 - **Kopf:** Datum und Uhrzeit, eine Zeile zum Stand der Daten und eine zum
   Modell je Agent (lokal oder außerhalb; ein nicht freigegebenes steht als
   solches da, siehe [Cloud-Modelle](#cloud-modelle-und-abos-freiwillig)).
+  Die Modellzeile nennt das Standardmodell und dahinter nur die Agenten, die
+  davon abweichen; ist das Standardmodell für die meisten Agenten nicht
+  freigegeben, steht „(nicht freigegeben)“ einmal dahinter. Sie liest nur
+  Profil und Freigabe, keinen Schlüssel und keine Anmeldung: Die Ansicht
+  fragt weder die claude-CLI noch den Schlüsselbund (das tut
+  `python -m local_agents.llm`).
   Die Zeile zum Stand kommt aus der Frische je Quelle
   (`freshness.status_line`, siehe [Hintergrunddienst](#hintergrunddienst-kalenderwache)):
   Probleme zuerst, etwa „Dienst aus“, wenn der Hintergrunddienst seit drei
