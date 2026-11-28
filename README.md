@@ -276,8 +276,8 @@ Die Textauszüge gehen an das lokale Modell, sonst nirgendwohin.
 
 Der Planungs-Agent liest die Termine der Woche, die als Nächstes ansteht, und
 legt je Termin eine Aufgabe „Vorbereitung" in der Agenten-Datenbank an, fertig
-am Vortag des Termins: Das Daily am Montag, 16.11., ergibt eine Aufgabe, die am Sonntag,
-15.11., fertig sein muss.
+am Vortag des Termins: Das Daily am Montag, 16.11., ergibt eine Aufgabe, die am
+Sonntag, 15.11., fertig sein muss.
 
 Interne Termine, die laut den [Verschiebevorschlägen](#verschiebevorschläge)
 weichen sollten (Kundentag, interner Block bei Stress), bekommen zusätzlich
@@ -321,9 +321,10 @@ sondern gleicht ab:
 - abgesagter oder verschobener Termin → offene Aufgabe wird verworfen (ein
   verschobener Termin bekommt eine neue Aufgabe mit neuem Datum).
 
-Keine Aufgabe bekommen ganztägige Einträge, Feiertage, Termine, die im
-Profil ausgenommen sind, und Termine, die beim Planen schon begonnen haben. Doppelt eingetragene Termine ergeben eine Aufgabe,
-jeder Termin einer Serie eine eigene. Einstellungen im Profil:
+Keine Aufgabe bekommen ganztägige Einträge, Feiertage, Termine, die im Profil
+ausgenommen sind, und Termine, die beim Planen schon begonnen haben. Doppelt
+eingetragene Termine ergeben eine Aufgabe, jeder Termin einer Serie eine
+eigene. Einstellungen im Profil:
 
 ```toml
 [planning]

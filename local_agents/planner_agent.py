@@ -508,6 +508,7 @@ def settle(
     Faellen gilt der Plan danach als abgesegnet (Lauf ``freigabe``). Bricht der
     Nutzer die Eingabe ab, bleibt alles, wie es ist, und das Ergebnis ist None.
     Ueber ``ask`` und ``out`` laeuft die Rueckfrage auch ausserhalb des Terminals.
+    ``model`` ist das Modell fuer die Rueckmeldung (Agent ``rueckmeldung``).
     """
     try:
         answer = ask(PROMPT)
