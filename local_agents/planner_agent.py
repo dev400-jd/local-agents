@@ -11,9 +11,11 @@ Woche. Dann plant der Agent ohne Modell (``plan_range``). Mit Frage ("Plane
 die Woche ab dem 23.11.2026") waehlt das Modell den Zeitraum und kommentiert
 das Ergebnis.
 
-``absegnen`` plant nicht neu: Es zeigt den gespeicherten Plan fuer den
-Zeitraum, um den es gerade geht (etwa im Hintergrund vorgeplant), nach einem
-Kalenderabgleich, und stellt dieselbe Rueckfrage.
+``absegnen`` plant nicht neu: Es zeigt nach einem Kalenderabgleich den
+gespeicherten Plan, der auf Freigabe wartet (etwa im Hintergrund vorgeplant),
+sonst den fuer den Zeitraum, um den es gerade geht, und stellt dieselbe
+Rueckfrage. Eine Antwort segnet nur die Plaene ab, die zu sehen waren; wartet
+danach noch einer, sagt der Agent das zum Schluss.
 
 Nach dem Plan folgt eine kurze Uebersicht der wichtigsten Aufgaben mit der
 Rueckfrage "Passt das so fuer dich?". Ein Ja laesst alles stehen, sonst nimmt
@@ -40,7 +42,7 @@ eine Rueckmeldung aus, die kein schlichtes Ja ist (``settle``).
 import re
 import sys
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 
@@ -390,9 +392,9 @@ def plan_range(
     ist (das erledigt ``settle``). Termine, die um ``now`` schon begonnen haben,
     bekommen keine Aufgabe. Ein zweiter Aufruf fuer denselben Zeitraum legt
     nichts doppelt an, er gleicht ab. Die Kurzfassung des Laufs beginnt mit dem
-    Zeitraum (``run_range``).
+    Zeitraum (``run_ranges``); bis zur Freigabe wartet er (``waiting_ranges``).
     """
-    span = f"{start.isoformat()} bis {end.isoformat()}"
+    span = span_text([(start, end)])
     run_id = store.start_run(AGENT_NAME)
     try:
         plan = plan_events(fetch(start, end), profile, store, start, end, now.date(), now=now)
@@ -404,15 +406,55 @@ def plan_range(
     return plan
 
 
-RUN_RANGE = re.compile(r"(\d{4}-\d\d-\d\d) bis (\d{4}-\d\d-\d\d)")
+# Zeitraeume am Anfang der Kurzfassung der Laeufe ``planner`` und ``freigabe``.
+SPAN = re.compile(r"(\d{4}-\d\d-\d\d) bis (\d{4}-\d\d-\d\d)")
+SPANS = re.compile(rf"{SPAN.pattern}(?:, {SPAN.pattern})*")
+# So viele Laeufe ``planner`` und ``freigabe`` reicht der Blick ins Protokoll zurueck.
+RUN_LOOKBACK = 200
 
 
-def run_range(summary: str) -> tuple[date, date] | None:
-    """Der Zeitraum eines Laufs ``planner`` aus seiner Kurzfassung; None bei aelteren Laeufen."""
-    match = RUN_RANGE.match(summary)
+def span_text(spans: Iterable[tuple[date, date]]) -> str:
+    """Zeitraeume fuer die Kurzfassung eines Laufs, etwa "2026-11-30 bis 2026-12-06"."""
+    return ", ".join(f"{start.isoformat()} bis {end.isoformat()}" for start, end in spans)
+
+
+def run_ranges(summary: str | None) -> list[tuple[date, date]]:
+    """Die Zeitraeume eines Laufs ``planner`` oder ``freigabe``; leer bei aelteren Laeufen."""
+    match = SPANS.match(summary or "")
     if match is None:
-        return None
-    return date.fromisoformat(match[1]), date.fromisoformat(match[2])
+        return []
+    return [(date.fromisoformat(first), date.fromisoformat(last)) for first, last in SPAN.findall(match[0])]
+
+
+def waiting_ranges(store: Store, today: date) -> list[tuple[date, date]]:
+    """Geplante Zeitraeume, die noch nicht vorbei sind und auf Freigabe warten; die fruehesten zuerst.
+
+    Ein Lauf ``planner`` wartet, bis ein spaeterer Lauf ``freigabe`` einen
+    ueberlappenden Zeitraum absegnet. Eine Freigabe ohne Zeitraum (aeltere
+    Laeufe) gilt fuer alles davor; Planungslaeufe ohne Zeitraum stammen aus der
+    Zeit davor und zaehlen nicht.
+    """
+    approved: list[tuple[date, date]] = []
+    waiting: set[tuple[date, date]] = set()
+    for run in store.runs_of((AGENT_NAME, APPROVAL), RUN_LOOKBACK):  # die juengsten zuerst
+        if run["status"] != "ok":
+            continue
+        spans = run_ranges(run["summary"])
+        if run["agent"] == APPROVAL:
+            if not spans:
+                break
+            approved += spans
+            continue
+        waiting.update(
+            span
+            for span in spans
+            if span[1] >= today and not any(_overlap(span, other) for other in approved)
+        )
+    return sorted(waiting)
+
+
+def _overlap(one: tuple[date, date], other: tuple[date, date]) -> bool:
+    return one[0] <= other[1] and other[0] <= one[1]
 
 
 def _plan(deps: PlannerDeps, start: date, end: date) -> str:
@@ -471,10 +513,19 @@ def stored_plan(store: Store, start: date, end: date) -> Plan:
 
 
 def show_stored(deps: PlannerDeps) -> str:
-    """Der gespeicherte Plan des aktuellen Zeitraums als Text; leer, wenn er nicht geplant ist."""
-    if week_to_plan(deps.today, deps.store):
+    """Der gespeicherte Plan als Text, ohne neu zu planen.
+
+    Das ist der frueheste Plan, der auf Freigabe wartet (``waiting_ranges``),
+    auch wenn er der naechsten Woche gilt; sonst der des aktuellen Zeitraums.
+    Leer, wenn nichts wartet und der aktuelle Zeitraum nicht geplant ist.
+    """
+    waiting = waiting_ranges(deps.store, deps.today)
+    if waiting:
+        start, end = waiting[0]
+    elif week_to_plan(deps.today, deps.store):
         return ""
-    start, end = planning_range(deps.today)
+    else:
+        start, end = planning_range(deps.today)
     plan = stored_plan(deps.store, start, end)
     deps.plans.append(plan)
     deps.notes[f"Aufgaben für {start:%d.%m.}–{end:%d.%m.%Y}"] = (
@@ -500,15 +551,20 @@ def settle(
     model,
     ask: Callable[[str], str] = input,
     out: Callable[[str], None] = print,
+    *,
+    spans: Sequence[tuple[date, date]],
 ) -> feedback.Outcome | None:
     """Rueckfrage zum Plan: Antwort auswerten und den Plan als abgesegnet protokollieren.
 
     Ein Ja laesst den Plan stehen und braucht kein Modell; alles andere wertet
-    ``feedback.handle`` mit ``model`` aus (Lauf ``rueckmeldung``). In beiden
-    Faellen gilt der Plan danach als abgesegnet (Lauf ``freigabe``). Bricht der
-    Nutzer die Eingabe ab, bleibt alles, wie es ist, und das Ergebnis ist None.
-    Ueber ``ask`` und ``out`` laeuft die Rueckfrage auch ausserhalb des Terminals.
-    ``model`` ist das Modell fuer die Rueckmeldung (Agent ``rueckmeldung``).
+    ``feedback.handle`` mit ``model`` aus (Lauf ``rueckmeldung``). Nach beidem
+    gelten die Zeitraeume ``spans`` als abgesegnet, also die, deren Plan der
+    Nutzer gesehen hat (Lauf ``freigabe``, die Kurzfassung beginnt mit ihnen);
+    andere wartende Plaene warten weiter. Bricht der Nutzer die Eingabe ab oder
+    scheitert das Modell, wird nichts abgesegnet; bei Abbruch ist das Ergebnis
+    None. Ueber ``ask`` und ``out`` laeuft die Rueckfrage auch ausserhalb des
+    Terminals. ``model`` ist das Modell fuer die Rueckmeldung (Agent
+    ``rueckmeldung``).
     """
     try:
         answer = ask(PROMPT)
@@ -517,10 +573,21 @@ def settle(
         return None
     outcome = feedback.handle(answer, store, profile, today, model)
     # Mit der Antwort gilt der Plan als abgesegnet; darauf baut der Status-Agent auf.
+    counts = f"{outcome.removed} herausgenommen, {outcome.added} ergänzt"
     approval = store.start_run(APPROVAL)
-    store.finish_run(approval, "ok", f"{outcome.removed} herausgenommen, {outcome.added} ergänzt")
+    store.finish_run(approval, "ok", f"{span_text(spans)}: {counts}" if spans else counts)
     out("\n".join([*outcome.lines, outcome.spoken]))
     return outcome
+
+
+def still_waiting(store: Store, today: date) -> str:
+    """Hinweis auf Plaene, die noch auf Freigabe warten; leer, wenn keiner wartet."""
+    spans = waiting_ranges(store, today)
+    if not spans:
+        return ""
+    names = ", ".join(f"{start:%d.%m.}–{end:%d.%m.%Y}" for start, end in spans)
+    which = f"Der Plan für {names} wartet" if len(spans) == 1 else f"Die Pläne für {names} warten"
+    return f"{which} noch auf Freigabe. Absegnen mit: python -m local_agents.planner_agent absegnen"
 
 
 def hear(profile: Profile, listener=listen.listen) -> str:
@@ -608,14 +675,17 @@ def main(
     summary = briefing(deps)
     print(f"\n**Kurzfassung{' (wird vorgelesen)' if aloud else ''}**\n{summary}", flush=True)
     say(summary)
-    if ask is None:
-        if not sys.stdin.isatty():
-            # Ohne Terminal keine Rueckfrage: Der Plan wartet auf Freigabe.
-            return 0
-        ask = spoken_or_typed(profile, aloud)
-    outcome = settle(deps.store, profile, deps.today, model, ask, shown)
-    if outcome is not None:
-        say(outcome.spoken)
+    # Ohne Terminal keine Rueckfrage: Der Plan wartet auf Freigabe.
+    if ask is not None or sys.stdin.isatty():
+        ask = ask or spoken_or_typed(profile, aloud)
+        # Abgesegnet ist nur, was oben stand.
+        spans = [(plan.start, plan.end) for plan in deps.plans]
+        outcome = settle(deps.store, profile, deps.today, model, ask, shown, spans=spans)
+        if outcome is not None:
+            say(outcome.spoken)
+    hint = still_waiting(deps.store, deps.today)
+    if hint:
+        print(f"\n{hint}", flush=True)
     return 0
 
 

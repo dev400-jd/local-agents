@@ -122,7 +122,7 @@ class TestPlanState(StatusCase):
         self.assertEqual(self.state(), ("ok", date(2026, 11, 16), date(2026, 11, 22), 4))
         self.assertEqual(plan_state(self.store, NOW.date()).banner(), "")
 
-    def test_waits_until_the_answer_after_the_last_planning_run(self) -> None:
+    def test_waits_until_this_range_is_approved(self) -> None:
         self.log("freigabe")
         self.log("planner", "2026-11-16 bis 2026-11-22: 4 neu, 0 geändert, 0 unverändert, 0 verworfen")
         state = plan_state(self.store, NOW.date())
@@ -132,17 +132,32 @@ class TestPlanState(StatusCase):
             status_heading(NOW, approved_at(self.store), state),
             "Stand Mo 16.11.2026, 08:30 Uhr (Plan 16.11.–22.11. wartet auf Freigabe, 4 Aufgaben)",
         )
-        self.log("rueckmeldung", "1 herausgenommen, 0 ergänzt")  # auch eine Rueckmeldung beantwortet
+        # Ein Ja zum Plan einer anderen Woche segnet diesen nicht ab.
+        self.log("freigabe", "2026-11-23 bis 2026-11-29: 0 herausgenommen, 0 ergänzt")
+        self.assertEqual(self.state()[0], "wartet")
+        self.log("rueckmeldung", "1 herausgenommen, 0 ergänzt")
+        self.log("freigabe", "2026-11-16 bis 2026-11-22: 1 herausgenommen, 0 ergänzt")
         self.assertEqual(self.state()[0], "ok")
 
-    def test_only_planning_runs_for_this_range_count(self) -> None:
+    def test_waiting_plan_for_next_week_shows_too(self) -> None:
         self.log("freigabe")
         self.log("planner", "2026-11-23 bis 2026-11-29: 3 neu, 0 geändert, 0 unverändert, 0 verworfen")
         self.log("planner", "2026-11-16 bis 2026-11-22", status="fehler")
+        self.assertEqual(self.state(), ("wartet", date(2026, 11, 23), date(2026, 11, 29), 0))
+
+    def test_runs_without_range_and_past_plans_do_not_wait(self) -> None:
+        self.log("planner", "2 neu, 0 geändert, 0 unverändert, 0 verworfen")  # aus der Zeit davor
+        self.log("planner", "2026-11-09 bis 2026-11-15: 2 neu, 0 geändert, 0 unverändert, 0 verworfen")
         self.assertEqual(self.state()[0], "ok")
-        # Aeltere Laeufe ohne Zeitraum zaehlen fuer jeden Zeitraum.
-        self.log("planner", "2 neu, 0 geändert, 0 unverändert, 0 verworfen")
+
+    def test_many_other_runs_do_not_hide_a_waiting_plan(self) -> None:
+        self.log("freigabe", "2026-11-09 bis 2026-11-15: 0 herausgenommen, 0 ergänzt")
+        approved = approved_at(self.store)
+        self.log("planner", "2026-11-16 bis 2026-11-22: 4 neu, 0 geändert, 0 unverändert, 0 verworfen")
+        for _ in range(250):
+            self.log("fragen")
         self.assertEqual(self.state()[0], "wartet")
+        self.assertEqual(approved_at(self.store), approved)
 
     def test_preplanned_week_waits_until_settled(self) -> None:
         store = Store(":memory:")
@@ -152,10 +167,30 @@ class TestPlanState(StatusCase):
         plan_range(store, PROFILE, date(2026, 11, 23), date(2026, 11, 29), datetime(2026, 11, 20, 13), lambda start, end: [daily])
         friday = date(2026, 11, 20)
         self.assertEqual(plan_state(store, friday).banner(), "Plan 23.11.–29.11. wartet auf Freigabe, 1 Aufgabe")
-        settle(store, PROFILE, friday, None, lambda prompt: "ja", lambda text: None)
+        settle(store, PROFILE, friday, None, lambda prompt: "ja", lambda text: None, spans=[(date(2026, 11, 23), date(2026, 11, 29))])
         self.assertEqual(plan_state(store, friday).state, "ok")
         # Am Montag geht es um dieselbe Woche, sie bleibt abgesegnet.
         self.assertEqual(plan_state(store, date(2026, 11, 23)).state, "ok")
+
+    def test_next_week_waits_while_this_week_is_approved(self) -> None:
+        store = Store(":memory:")
+        self.addCleanup(store.close)
+        calendar = [
+            Event(datetime(2026, 11, 18, 10), datetime(2026, 11, 18, 11), "Jour fixe", uid="j"),
+            Event(datetime(2026, 11, 24, 9), datetime(2026, 11, 24, 9, 30), "Daily", uid="d"),
+        ]
+
+        def fetch(start: date, end: date) -> list[Event]:
+            return [event for event in calendar if start <= event.start.date() <= end]
+
+        this_week = (date(2026, 11, 16), date(2026, 11, 22))
+        plan_range(store, PROFILE, *this_week, datetime(2026, 11, 16, 7), fetch)
+        settle(store, PROFILE, date(2026, 11, 16), None, lambda prompt: "ja", lambda text: None, spans=[this_week])
+        # Donnerstag: die naechste Woche geplant, ohne Antwort.
+        plan_range(store, PROFILE, date(2026, 11, 23), date(2026, 11, 29), datetime(2026, 11, 19, 8), fetch)
+        state = plan_state(store, date(2026, 11, 19))
+        self.assertEqual((state.state, state.start, state.end, state.count), ("wartet", date(2026, 11, 23), date(2026, 11, 29), 1))
+        self.assertEqual(state.banner(), "Plan 23.11.–29.11. wartet auf Freigabe, 1 Aufgabe")
 
 
 class TestStatusAgent(StatusCase):

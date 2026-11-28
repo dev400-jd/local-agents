@@ -394,6 +394,14 @@ Alles klar, ich habe eine Aufgabe herausgenommen und eine Aufgabe ergänzt.
 Läuft der Agent ohne Terminal (etwa später als geplanter Lauf), entfällt die
 Rückfrage, und der Plan wartet auf Freigabe (siehe [Status-Agent](#status-agent)).
 
+Ein Ja oder eine Änderung segnet nur den Plan ab, der gerade zu sehen war.
+Wartet danach noch ein anderer, etwa der am Freitag vorgeplante, während du
+am Montag schon die nächste Woche planst, sagt der Agent das zum Schluss:
+
+```text
+Der Plan für 30.11.–06.12.2026 wartet noch auf Freigabe. Absegnen mit: python -m local_agents.planner_agent absegnen
+```
+
 ### Plan später absegnen
 
 ```bash
@@ -402,10 +410,12 @@ Rückfrage, und der Plan wartet auf Freigabe (siehe [Status-Agent](#status-agent
 ```
 
 `absegnen` plant nicht neu. Es gleicht den Kalender ab, zeigt den
-gespeicherten Plan für den Zeitraum aus der Tabelle oben, liest die
-Kurzfassung vor und stellt dieselbe Rückfrage. Gedacht ist es für einen Plan,
-der ohne Rückfrage entstanden ist, etwa im Hintergrund vorgeplant. Ist der
-Zeitraum noch nicht geplant, sagt `absegnen` das und endet mit Exit-Code 1.
+gespeicherten Plan, der auf Freigabe wartet, liest die Kurzfassung vor und
+stellt dieselbe Rückfrage. Gedacht ist es für einen Plan, der ohne Rückfrage
+entstanden ist, etwa im Hintergrund vorgeplant. Warten mehrere, kommt der
+früheste zuerst; wartet keiner, zeigt es den Plan für den Zeitraum aus der
+Tabelle oben. Ist der noch nicht geplant, sagt `absegnen` das und endet mit
+Exit-Code 1.
 
 Andere Agenten nutzen dieselben Bausteine ohne Terminal, aus
 `local_agents/planner_agent.py` und `local_agents/planning.py`:
@@ -415,9 +425,13 @@ Andere Agenten nutzen dieselben Bausteine ohne Terminal, aus
 - `plan_range(store, profile, start, end, now)`: plant ohne Modell, merkt die
   Tage als geplant und schreibt den Lauf `planner`. Abgesegnet ist der Plan
   damit noch nicht.
-- `settle(store, profile, today, model, ask, out)`: Rückfrage und Freigabe über
-  die Funktionen `ask` und `out`. Ein Ja braucht kein Modell; der Lauf
-  `freigabe` wird in jedem Fall geschrieben.
+- `settle(store, profile, today, model, ask, out, spans=[(start, end)])`:
+  Rückfrage und Freigabe über die Funktionen `ask` und `out`. Ein Ja braucht
+  kein Modell. Nach jeder Antwort (Ja oder ausgewertete Änderung) schreibt es
+  den Lauf `freigabe` für die Zeiträume `spans`, also die Pläne, die zu sehen
+  waren; bei Abbruch der Eingabe oder einem Fehler des Modells nicht.
+- `waiting_ranges(store, today)`: die Zeiträume, deren Plan noch nicht vorbei
+  ist und auf Freigabe wartet, der früheste zuerst.
 
 ### Gesprochene Antwort
 
@@ -671,7 +685,7 @@ Repos, weil Termintitel und Kundennamen darin stehen. Anderer Pfad:
 | `briefs` | Einordnung des Termins hinter einer Aufgabe: Terminart, Begründung, Ergebnisse für den Nutzer, Rolle |
 | `story_notes` | Bemerkungen zu User Stories: Story, Feature, Text, Daily-Datum, Status, Kanal, Wortlaut |
 | `preferences` | Vorgaben des Nutzers für einzelne Agenten, aus seinen Korrekturen (bisher: Nachrichten-Agent) |
-| `runs` | Protokoll: welcher Agent wann lief, mit Status und Kurzfassung. Einträge: `planner` (Planungslauf, je Zeitraum; die Kurzfassung beginnt mit dem Zeitraum, etwa `2026-11-30 bis 2026-12-06: 5 neu, …`), `rueckmeldung` (Antwort mit Änderungen ausgewertet), `freigabe` (Plan abgesegnet), `termin` (Termin eingeordnet), `scrum_master` (Nachfrage-Runde), `abgleich` (Kalenderabgleich, nur wenn sich etwas geändert hat), `nachricht` (Entwurf geschrieben) |
+| `runs` | Protokoll: welcher Agent wann lief, mit Status und Kurzfassung. Einträge: `planner` (Planungslauf, je Zeitraum; die Kurzfassung beginnt mit dem Zeitraum, etwa `2026-11-30 bis 2026-12-06: 5 neu, …`), `rueckmeldung` (Antwort mit Änderungen ausgewertet), `freigabe` (Plan abgesegnet; die Kurzfassung beginnt mit den abgesegneten Zeiträumen), `termin` (Termin eingeordnet), `scrum_master` (Nachfrage-Runde), `abgleich` (Kalenderabgleich, nur wenn sich etwas geändert hat), `nachricht` (Entwurf geschrieben) |
 
 Status einer Aufgabe: `offen`, `in_arbeit`, `erledigt`, `verworfen` (Termin
 entfallen) und `abgelehnt` (von dir herausgenommen). Die
@@ -724,11 +738,11 @@ geantwortet hast (mit Ja oder mit Änderungen); der Zeitpunkt steht in der
 Überschrift. Ohne Freigabe läuft der Status-Agent trotzdem und vermerkt „Plan
 noch nicht abgesegnet".
 
-Ist die Woche, um die es beim Planen gerade geht (freitags bis sonntags die
-nächste, sonst der Rest der laufenden), zwar geplant, aber hast du nach dem
-letzten Planungslauf für sie nicht geantwortet, steht stattdessen etwa „Plan
-30.11.–06.12. wartet auf Freigabe, 12 Aufgaben" in der Überschrift. Das
-passiert bei einem Plan ohne Rückfrage; nachholen mit
+Wartet ein Plan, der noch nicht vorbei ist, auf Freigabe, steht stattdessen
+etwa „Plan 30.11.–06.12. wartet auf Freigabe, 12 Aufgaben" in der Überschrift.
+Ein Plan wartet, wenn du nach seinem letzten Planungslauf nicht auf genau
+diesen Plan geantwortet hast: Er entstand ohne Rückfrage, oder du hast nur den
+Plan einer anderen Woche abgesegnet. Nachholen mit
 `python -m local_agents.planner_agent absegnen`.
 
 Ohne Modell liefert das `plan_state(store, today)` aus
@@ -737,10 +751,12 @@ Ohne Modell liefert das `plan_state(store, today)` aus
 | Stand | Bedeutung | `banner()` |
 |---|---|---|
 | `ungeplant` | Mindestens ein Tag der Woche ist ungeplant; dort legt der Kalenderabgleich keine Aufgaben an | `Woche 30.11.–06.12. nicht geplant` |
-| `wartet` | geplant, aber seit dem letzten Planungslauf für die Woche nicht abgesegnet | `Plan 30.11.–06.12. wartet auf Freigabe, 12 Aufgaben` |
+| `wartet` | ein Plan, der noch nicht vorbei ist, seit seinem letzten Planungslauf nicht abgesegnet, auch einer für die nächste Woche; bei mehreren der früheste | `Plan 30.11.–06.12. wartet auf Freigabe, 12 Aufgaben` |
 | `ok` | sonst | leer |
 
-Dazu kommen Zeitraum und Zahl der offenen Aufgaben zu Terminen der Woche.
+Dazu kommen Zeitraum und Zahl der offenen Aufgaben zu Terminen des Zeitraums.
+Ungeplant geht vor wartend: Fehlt die Planung für die anstehende Woche, nennt
+der Hinweis das, auch wenn zugleich ein anderer Plan wartet.
 
 Andere Agenten brauchen dafür kein Modell: `next_task(Store(), datetime.now())`
 aus `local_agents/status_agent.py` liefert die dringendste offene Aufgabe mit

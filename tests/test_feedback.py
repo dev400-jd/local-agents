@@ -23,6 +23,7 @@ PROFILE = Profile(
     )
 )
 TODAY = date(2026, 11, 15)
+WEEK = (date(2026, 11, 16), date(2026, 11, 22))  # der Zeitraum des Plans
 
 
 def answering(*outputs: dict, seen: list | None = None) -> FunctionModel:
@@ -94,7 +95,7 @@ class TestFeedback(unittest.TestCase):
         shown: list[str] = []
         model = answering({"remove": [2]})
         outcome = settle(
-            self.store, PROFILE, TODAY, model, lambda prompt: "die Nachricht an Erika raus", shown.append
+            self.store, PROFILE, TODAY, model, lambda prompt: "die Nachricht an Erika raus", shown.append, spans=[WEEK]
         )
         self.assertEqual(outcome.removed, 1)
         self.assertEqual(
@@ -108,7 +109,10 @@ class TestFeedback(unittest.TestCase):
         # Erst die ausgewertete Rueckmeldung, dann die Freigabe des Plans.
         self.assertEqual(
             [(logged["agent"], logged["summary"]) for logged in reversed(self.store.runs())],
-            [("rueckmeldung", "1 herausgenommen, 0 ergänzt"), ("freigabe", "1 herausgenommen, 0 ergänzt")],
+            [
+                ("rueckmeldung", "1 herausgenommen, 0 ergänzt"),
+                ("freigabe", "2026-11-16 bis 2026-11-22: 1 herausgenommen, 0 ergänzt"),
+            ],
         )
 
     def test_settle_with_failing_model_approves_nothing(self) -> None:
@@ -116,7 +120,7 @@ class TestFeedback(unittest.TestCase):
             raise RuntimeError("Modell aus")
 
         with self.assertRaises(RuntimeError):
-            settle(self.store, PROFILE, TODAY, FunctionModel(broken), lambda prompt: "das Daily raus", print)
+            settle(self.store, PROFILE, TODAY, FunctionModel(broken), lambda prompt: "das Daily raus", print, spans=[WEEK])
         self.assertEqual([(logged["agent"], logged["status"]) for logged in self.store.runs()], [("rueckmeldung", "fehler")])
         self.assertEqual(self.statuses(), {1: OPEN, 2: OPEN})
 
