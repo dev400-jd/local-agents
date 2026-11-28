@@ -323,8 +323,25 @@ class _Part:
     problem: bool = False
 
 
-def _source_part(rows: list[State], source: str, now: datetime) -> _Part | None:
-    """Ein Stueck der Fusszeile: Alter des juengsten guten Stands, gleich von welchem Schreiber."""
+def service_trouble(state: State | None, now: datetime) -> str:
+    """Art der Stoerung, wenn die Zeile des Dienstes ein Problem zeigt, sonst leer.
+
+    Ein Problem sind fehlender Zugang und ein gestoerter Abgleich, offline erst
+    nach ``OFFLINE_ACTION_AFTER``. Abgeschaltet und eine belegte Datenbank nicht.
+    """
+    if state is None or state.ok or state.error_kind in (OFF, WAITING):
+        return ""
+    if state.error_kind == OFFLINE and state.last_ok is not None and now - state.last_ok <= OFFLINE_ACTION_AFTER:
+        return ""
+    return state.error_kind
+
+
+def _source_part(rows: list[State], source: str, now: datetime, alive: bool = True) -> _Part | None:
+    """Ein Stueck der Fusszeile: Alter des juengsten guten Stands, gleich von welchem Schreiber.
+
+    Gelang zuletzt ein Abgleich im Terminal, scheitert aber der laufende Dienst
+    (``alive``), steht das trotzdem als Problem da: „Kalender 1 Min (Dienst: zugang)“.
+    """
     if not rows:
         return None
     label = LABELS[source]
@@ -335,6 +352,9 @@ def _source_part(rows: list[State], source: str, now: datetime) -> _Part | None:
     age = age_text(now - newest) if newest else "nie"
     if not latest.ok:
         return _Part(f"{label} {age} ({latest.error_kind})", problem=True)
+    trouble = service_trouble(find(rows, source, SERVICE), now) if alive else ""
+    if trouble:
+        return _Part(f"{label} {age} (Dienst: {trouble})", problem=True)
     limit = STALE_AFTER.get(source)
     if limit is not None and newest is not None and now - newest > limit:
         return _Part(f"{label} {age} (veraltet)", problem=True)
@@ -374,9 +394,11 @@ def status_line(store: Store, now: datetime) -> str:
 
     Etwa „Asana 3 Std (offline) · Kalender 2 Min · Index 7 Tage · Plan wartet
     auf Freigabe“. Das Alter ist das des juengsten guten Stands, gleich wer
-    abgeglichen hat; der Zusatz in Klammern kommt vom juengsten Versuch.
-    „Dienst aus“ heisst: kein Herzschlag seit drei Minuten. Wirft nie: Ist
-    die Datenbank gerade nicht lesbar, sagt die Zeile das.
+    abgeglichen hat; der Zusatz in Klammern kommt vom juengsten Versuch. Ein
+    Abgleich im Terminal verdeckt aber keinen gestoerten Dienst: dann etwa
+    „Kalender 1 Min (Dienst: zugang)“. „Dienst aus“ heisst: kein Herzschlag
+    seit drei Minuten. Wirft nie: Ist die Datenbank gerade nicht lesbar, sagt
+    die Zeile das.
     """
     now = _aware(now)
     try:
@@ -386,10 +408,11 @@ def status_line(store: Store, now: datetime) -> str:
         return "Stand gerade nicht lesbar (Datenbank belegt)"
     parts: list[_Part] = []
     beat = heartbeat_age(states, now)
-    if beat is None or beat > HEARTBEAT_LIMIT:
+    alive = beat is not None and beat <= HEARTBEAT_LIMIT
+    if not alive:
         parts.append(_Part("Dienst aus", problem=True))
     for source in (CALENDAR, ASANA, INDEX):
-        part = _source_part([s for s in states if s.source == source], source, now)
+        part = _source_part([s for s in states if s.source == source], source, now, alive)
         if part is not None:
             parts.append(part)
     return compose(parts, plan)

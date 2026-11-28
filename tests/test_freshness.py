@@ -160,6 +160,25 @@ class TestStatusLine(FreshCase):
         approved_week(self.store)
         self.assertEqual(freshness.status_line(self.store, NOW), "Kalender <1 Min")
 
+    def test_terminal_does_not_hide_a_failing_service(self) -> None:
+        # Das Fehlerbild vom 17. bis 27.11.: Der Dienst scheitert seit Tagen, im Terminal ging es eben.
+        self.beat(seconds=20)
+        freshness.record_ok(self.store, CALENDAR, SERVICE, ago(days=3))
+        for minutes in range(100, 0, -1):
+            freshness.record_error(self.store, CALENDAR, SERVICE, CalendarAccessError("Kein Zugriff."), now=ago(minutes=minutes))
+        freshness.record_ok(self.store, CALENDAR, TERMINAL, ago(seconds=30))
+        approved_week(self.store)
+        self.assertEqual(freshness.status_line(self.store, NOW), "Kalender <1 Min (Dienst: zugang)")
+        # Kurz offline ist kein Problem, sechs Stunden schon.
+        freshness.record_ok(self.store, CALENDAR, SERVICE, ago(minutes=20))
+        freshness.record_ok(self.store, ASANA, SERVICE, ago(hours=1))
+        freshness.record_error(self.store, ASANA, SERVICE, AsanaAccessError("weg", transient=True), now=ago(minutes=5))
+        freshness.record_ok(self.store, ASANA, TERMINAL, ago(minutes=1))
+        self.assertEqual(freshness.status_line(self.store, NOW), "Kalender <1 Min · Asana 1 Min")
+        freshness.record_ok(self.store, ASANA, SERVICE, ago(hours=7))
+        freshness.record_error(self.store, ASANA, SERVICE, AsanaAccessError("weg", transient=True), now=ago(minutes=5))
+        self.assertEqual(freshness.status_line(self.store, NOW), "Asana 1 Min (Dienst: offline) · Kalender <1 Min")
+
     def test_missing_heartbeat_old_data_and_switched_off_calendar(self) -> None:
         freshness.record_ok(self.store, ASANA, SERVICE, ago(hours=5))
         freshness.record_error(self.store, CALENDAR, SERVICE, "aus", freshness.OFF, ago(minutes=1))

@@ -898,8 +898,11 @@ Asana 3 Std (offline) · Kalender 2 Min · Index 7 Tage · Plan wartet auf Freig
 ```
 
 Das Alter ist das des jüngsten guten Stands, gleich wer abgeglichen hat; der
-Zusatz in Klammern kommt vom jüngsten Versuch. „Dienst aus" steht vorn, wenn
-seit drei Minuten kein Herzschlag kam. `(veraltet)` heißt: älter als
+Zusatz in Klammern kommt vom jüngsten Versuch. Ein Abgleich im Terminal
+verdeckt aber keinen gestörten Dienst: Fehlt dem laufenden Dienst der Zugang,
+ist sein Abgleich gestört oder ist er seit über 6 Stunden offline, steht das
+trotzdem als Problem da, etwa `Kalender 1 Min (Dienst: zugang)`. „Dienst aus"
+steht vorn, wenn seit drei Minuten kein Herzschlag kam. `(veraltet)` heißt: älter als
 45 Minuten (Kalender) oder 2 Stunden (Asana). Am Ende steht der Stand des
 Plans („Plan wartet auf Freigabe", „Woche nicht geplant"). Wird die Zeile zu
 lang, fallen zuerst Quellen ohne Problem weg.
