@@ -323,9 +323,10 @@ class TestCloudModel(LlmCase):
         self.run_agent(self.wrapped([]))
         text = self.protocol.read_text(encoding="utf-8")
         (line,) = [json.loads(row) for row in text.splitlines()]
-        self.assertEqual(set(line), {"zeit", "agent", "konto", "modell", "zeichen"})
+        self.assertEqual(set(line), {"zeit", "agent", "konto", "modell", "zeichen", "antwort"})
         self.assertEqual((line["agent"], line["konto"], line["modell"]), ("fragen", "openai", "beispiel"))
         self.assertGreaterEqual(line["zeichen"], len("Auftrag mit AUFTRAG-GEHEIM") + len("Frage mit KUNDE-ACME"))
+        self.assertEqual(line["antwort"], len("Antwort ANTWORT-0815"))
         for secret in ("AUFTRAG-GEHEIM", "KUNDE-ACME", "ANTWORT-0815"):
             self.assertNotIn(secret, text)
 
@@ -350,6 +351,28 @@ class TestCloudModel(LlmCase):
         with self.assertRaises(ModelAuthenticationError) as caught:
             self.run_agent(model)
         self.assertIn("schluessel openai", errors.explain(caught.exception))
+        (line,) = llm.read_protocol(self.protocol)
+        self.assertEqual((line["fehler"], line["antwort"]), ("ModelAuthenticationError", 0))
+        self.assertNotIn("invalid key", self.protocol.read_text(encoding="utf-8"))
+
+    def test_streamed_requests_are_logged_too(self) -> None:
+        async def stream(messages, info):
+            yield "Antwort "
+            yield "im Strom"
+
+        model = llm.CloudModel(FunctionModel(stream_function=stream), agent="fragen", account="openai",
+                               log_path=self.protocol)
+        agent = Agent(instructions="Auftrag")
+
+        async def run() -> str:
+            async with agent.run_stream("Frage", model=model) as result:
+                return await result.get_output()
+
+        import asyncio
+
+        self.assertEqual(asyncio.run(run()), "Antwort im Strom")
+        (line,) = llm.read_protocol(self.protocol)
+        self.assertEqual(line["antwort"], len("Antwort im Strom"))
 
 
 class TestContextTokens(unittest.TestCase):
@@ -560,16 +583,18 @@ class TestRevokeKeyAndProtocol(LlmCase):
     def test_protocol_lines_and_usage(self) -> None:
         self.assertEqual(llm.protocol_lines([]), ["Noch keine Anfrage hat den Rechner verlassen."])
         entries = [
-            {"zeit": "2026-11-28T14:03:00", "agent": "fragen", "konto": "openai", "modell": "gpt-5-mini", "zeichen": 12345},
+            {"zeit": "2026-11-28T14:03:00", "agent": "fragen", "konto": "openai", "modell": "gpt-5-mini",
+             "zeichen": 12345, "antwort": 1234},
             {"zeit": "2026-11-28T15:00:00", "agent": "status", "konto": "ollama-cloud", "modell": "gpt-oss:120b-cloud",
-             "zeichen": 655},
+             "zeichen": 655, "antwort": 0, "fehler": "ModelConnectionError"},
         ]
         self.protocol.write_text("\n".join(json.dumps(e) for e in entries) + "\nkaputt\n", encoding="utf-8")
         self.assertEqual(
             llm.protocol_lines(llm.read_protocol(self.protocol)),
             [
-                "28.11.2026 14:03  fragen  OpenAI  gpt-5-mini  12.345 Zeichen",
-                "28.11.2026 15:00  status  Ollama Cloud  gpt-oss:120b-cloud  655 Zeichen",
+                "28.11.2026 14:03  fragen  OpenAI  gpt-5-mini  12.345 Zeichen hin, 1.234 zurück",
+                "28.11.2026 15:00  status  Ollama Cloud  gpt-oss:120b-cloud  655 Zeichen hin, 0 zurück, "
+                "Fehler ModelConnectionError",
                 "Gesendet seit 28.11.2026: 2 Anfragen, etwa 13.000 Zeichen. Einzeln: python -m local_agents.llm protokoll",
             ],
         )

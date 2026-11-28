@@ -1796,10 +1796,10 @@ Was der Code dabei erzwingt:
   aus, weder von außen nach lokal noch umgekehrt.
 - **Hinweis je Lauf:** einmal je Prozess und Konto eine Zeile, was den Rechner
   verlässt.
-- **Protokoll ohne Inhalte:** Vor jeder Anfrage schreibt der Code eine Zeile
-  nach `cloud.jsonl` neben der Agenten-Datenbank: Zeit, Agent, Konto, Modell
-  und Zahl der Zeichen. Lässt sich die Zeile nicht schreiben, geht die Anfrage
-  nicht hinaus.
+- **Protokoll ohne Inhalte:** Je Anfrage schreibt der Code eine Zeile nach
+  `cloud.jsonl` neben der Agenten-Datenbank: Zeit, Agent, Konto, Modell,
+  Zeichen hin und zurück und bei einem Fehler dessen Art. Lässt sich die Datei
+  vor dem Senden nicht öffnen, geht die Anfrage nicht hinaus.
 - **Embeddings, Stimme und Spracherkennung bleiben lokal**, ebenso die
   Kalenderwache im Hintergrund.
 - **Harter Schalter:** Mit `LOCAL_AGENTS_NUR_LOKAL=1` läuft nichts außerhalb des

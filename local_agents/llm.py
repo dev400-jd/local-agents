@@ -36,8 +36,8 @@ import json
 import os
 import sys
 import urllib.parse
-from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -177,6 +177,8 @@ ACCOUNTS: dict[str, Account] = {
     )
 }
 PREFIXES = {account.prefix: account for account in ACCOUNTS.values() if account.prefix}
+# Was jeder Anbieter laut eigener Angabe mit den Daten macht (Text, Quelle, Stand), je Konto.
+PROVIDER_NOTES = {account.id: account.note for account in ACCOUNTS.values()}
 
 
 @dataclass(frozen=True)
@@ -478,29 +480,37 @@ def neutral_settings(settings: ModelSettings | None) -> ModelSettings | None:
     return changed  # type: ignore[return-value]
 
 
+def _part_chars(part: object) -> int:
+    if isinstance(part, ToolCallPart):
+        return len(part.args_as_json_str())
+    content = getattr(part, "content", "")
+    return len(content if isinstance(content, str) else json.dumps(content, default=str, ensure_ascii=False))
+
+
 def sent_chars(messages: list[ModelMessage]) -> int:
     """Wie viele Zeichen eine Anfrage hinausschickt (Auftrag, Verlauf, Werkzeugergebnisse), ungefaehr."""
     total = 0
     for message in messages:
         if isinstance(message, ModelRequest):
             total += len(message.instructions or "")
-        for part in message.parts:
-            if isinstance(part, ToolCallPart):
-                total += len(part.args_as_json_str())
-                continue
-            content = getattr(part, "content", "")
-            total += len(content if isinstance(content, str) else json.dumps(content, default=str, ensure_ascii=False))
+        total += sum(_part_chars(part) for part in message.parts)
     return total
+
+
+def received_chars(response: ModelResponse) -> int:
+    """Wie viele Zeichen die Antwort hat, ungefaehr."""
+    return sum(_part_chars(part) for part in response.parts)
 
 
 @dataclass(init=False)
 class CloudModel(WrapperModel):
     """Huelle um ein Modell ausserhalb des Rechners.
 
-    Je Anfrage schreibt sie vor dem Senden eine Zeile ins Protokoll: Zeit, Agent,
-    Konto, Modell und Zahl der Zeichen, nie Inhalte. Laesst sich die Zeile nicht
-    schreiben, geht die Anfrage nicht hinaus. Fehler des Anbieters markiert sie mit
-    dem Konto, damit der Hinweis (errors.explain) den richtigen Weg nennt.
+    Je Anfrage schreibt sie eine Zeile ins Protokoll: Zeit, Agent, Konto, Modell,
+    Zeichen hin und zurueck und gegebenenfalls die Art des Fehlers, nie Inhalte.
+    Die Datei oeffnet sie vor dem Senden; geht das nicht, geht die Anfrage nicht
+    hinaus. Fehler des Anbieters markiert sie mit dem Konto, damit der Hinweis
+    (errors.explain) den richtigen Weg nennt.
     """
 
     agent: str
@@ -524,23 +534,35 @@ class CloudModel(WrapperModel):
     def _outgoing(self, settings: ModelSettings | None) -> ModelSettings | None:
         return neutral_settings(settings) if self.neutral_effort else settings
 
-    def _log(self, messages: list[ModelMessage]) -> None:
+    @contextmanager
+    def _logged(self, messages: list[ModelMessage]) -> Iterator[dict]:
+        """Oeffnet das Protokoll vor dem Senden und schreibt die Zeile, wenn die Anfrage zu Ende ist.
+
+        Der Aufrufer traegt die Zeichen der Antwort in die Zeile ein.
+        """
+        try:
+            self.log_path.parent.mkdir(parents=True, exist_ok=True)
+            file = self.log_path.open("a", encoding="utf-8")
+        except OSError as exc:
+            raise LlmError(f"Das Protokoll {self.log_path} lässt sich nicht öffnen ({exc}); nichts gesendet.") from exc
         line = {
             "zeit": self.clock().isoformat(timespec="seconds"),
             "agent": self.agent,
             "konto": self.account,
             "modell": self.wrapped.model_name,
             "zeichen": sent_chars(messages),
+            "antwort": 0,
         }
-        try:
-            self.log_path.parent.mkdir(parents=True, exist_ok=True)
-            with self.log_path.open("a", encoding="utf-8") as file:
+        with file:
+            try:
+                yield line
+            except BaseException as exc:
+                if isinstance(exc, ModelAPIError):
+                    setattr(exc, ACCOUNT_ATTR, self.account)
+                line["fehler"] = type(exc).__name__  # nur die Art, nie der Text
+                raise
+            finally:
                 file.write(json.dumps(line, ensure_ascii=False) + "\n")
-        except OSError as exc:
-            raise LlmError(f"Das Protokoll {self.log_path} lässt sich nicht schreiben ({exc}); nichts gesendet.") from exc
-
-    def _mark(self, exc: ModelAPIError) -> None:
-        setattr(exc, ACCOUNT_ATTR, self.account)
 
     async def request(
         self,
@@ -548,12 +570,10 @@ class CloudModel(WrapperModel):
         model_settings: ModelSettings | None,
         model_request_parameters: ModelRequestParameters,
     ) -> ModelResponse:
-        self._log(messages)
-        try:
-            return await self.wrapped.request(messages, self._outgoing(model_settings), model_request_parameters)
-        except ModelAPIError as exc:
-            self._mark(exc)
-            raise
+        with self._logged(messages) as line:
+            response = await self.wrapped.request(messages, self._outgoing(model_settings), model_request_parameters)
+            line["antwort"] = received_chars(response)
+            return response
 
     @asynccontextmanager
     async def request_stream(
@@ -563,15 +583,12 @@ class CloudModel(WrapperModel):
         model_request_parameters: ModelRequestParameters,
         run_context: RunContext[Any] | None = None,
     ) -> AsyncIterator[StreamedResponse]:
-        self._log(messages)
-        try:
+        with self._logged(messages) as line:
             async with self.wrapped.request_stream(
                 messages, self._outgoing(model_settings), model_request_parameters, run_context
             ) as stream:
                 yield stream
-        except ModelAPIError as exc:
-            self._mark(exc)
-            raise
+            line["antwort"] = received_chars(stream.get())
 
 
 _NOTICED: set[str] = set()  # Konten, zu denen dieser Prozess den Hinweis schon gezeigt hat
@@ -809,10 +826,11 @@ def protocol_lines(entries: list[dict], limit: int = 50) -> list[str]:
             when = datetime.fromisoformat(when).strftime("%d.%m.%Y %H:%M")
         except (TypeError, ValueError):
             pass
-        chars = entry.get("zeichen") if isinstance(entry.get("zeichen"), int) else 0
+        sent, back = (entry.get(key) if isinstance(entry.get(key), int) else 0 for key in ("zeichen", "antwort"))
+        failed = f", Fehler {entry['fehler']}" if entry.get("fehler") else ""
         lines.append(
             f"{when}  {entry.get('agent', '?')}  {account.label if account else entry.get('konto', '?')}  "
-            f"{entry.get('modell', '?')}  {_number(chars)} Zeichen"
+            f"{entry.get('modell', '?')}  {_number(sent)} Zeichen hin, {_number(back)} zurück{failed}"
         )
     return lines + [usage_line(entries)]
 
