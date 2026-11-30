@@ -387,7 +387,7 @@ class TestGuard(TuiCase):
             self.assertEqual(app.prompt.value, "kürzer")
             self.assertEqual(self.calls, ["nachricht"])  # kein zweiter Entwurf
             self.assertEqual((self.task(MOVE).status, self.task(MOVE).result), (IN_PROGRESS, GOOD))
-            await pilot.press("tab")  # zur Karte: das Angefangene liegt beiseite
+            await pilot.press("escape")  # zur Karte (wie Tab): das Angefangene liegt beiseite
             await self.until(pilot, lambda: app.focused is card, what="Fokus auf der Karte")
             self.assertEqual(app.prompt.value, "")
             self.clock.now += 0.31

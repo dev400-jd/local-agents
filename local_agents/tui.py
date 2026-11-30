@@ -1687,19 +1687,23 @@ class MeinTagApp(App[int]):
             return
         card.focus()
 
-    def focus_card(self, *, from_tab: bool = False) -> None:
+    def focus_card(self) -> None:
         card = self.card
-        if card is None or card.resolved:
-            return
-        card.from_typing = from_tab and bool(self.prompt.value) and not self.text_mode
-        card.focus()
+        if card is not None and not card.resolved:
+            card.focus()
 
     def card_focused(self, card: ApprovalCard) -> None:
-        """Bekommt die Karte den Fokus, legt eigener Text in der Eingabe beiseite; nach der Karte steht er wieder da."""
+        """Bekommt die Karte den Fokus, legt eigener Text in der Eingabe beiseite; nach der Karte steht er wieder da.
+
+        Kam der Fokus aus einer angefangenen Zeile (Tab, Esc oder Klick), oeffnet ein
+        Buchstabe an der Karte keinen eigenen Text: Der Rest der Zeile soll nie zum
+        Aenderungswunsch werden.
+        """
         if card is not self.card or self.text_mode:
             return
         value = self.prompt.value
         if value:
+            card.from_typing = True
             self.parked = value if self.parked is None else self.parked + " " + value
             self.prompt.value = ""
 
@@ -1749,7 +1753,7 @@ class MeinTagApp(App[int]):
         if prompt.complete():
             return
         if self.mode is Mode.CARD and not self.text_mode:
-            self.focus_card(from_tab=True)
+            self.focus_card()
 
     # Esc, Strg+C, Beenden
 
