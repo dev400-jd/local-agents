@@ -17,6 +17,7 @@ Was die Messung der Agenten ergeben hat, steht in
 | Mein Tag | `local_agents/__main__.py` | der Einstieg: `python -m local_agents` |
 | Tagesansicht | `local_agents/day.py` | was heute ansteht, nur aus Code: Termine, Aufgaben, Entwürfe, Asana, Daily, Hinweise |
 | Sitzung | `local_agents/session.py` | Mein Tag: Aufgabe für Aufgabe als Karte, Befehle und Fragen über einen schmalen Kanal |
+| Kanal der Oberfläche | `local_agents/tui_channel.py` | lässt die Sitzung in einem eigenen Thread laufen und spricht mit der Oberfläche nur über Nachrichten |
 | Datei-Agent | `local_agents/agent.py` | beantwortet Fragen zu Dateien eines Verzeichnisses |
 | Kalender-Agent | `local_agents/calendar_agent.py` | fasst Termine aus dem macOS-Kalender zusammen |
 | Terminquelle | `local_agents/calendar_events.py` | liest Termine über EventKit |
