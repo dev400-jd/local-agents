@@ -644,6 +644,21 @@ def received_chars(response: ModelResponse) -> int:
     return sum(_part_chars(part) for part in response.parts)
 
 
+USED = "genutzt"  # Schluessel im Protokoll: das Modell, das laut Antwort gerechnet hat
+
+
+def _answered(line: dict, response: ModelResponse) -> None:
+    """Traegt die Antwort in die Protokollzeile ein: ihre Zeichen und, falls abweichend, das genutzte Modell.
+
+    Ein Kurzname wie "haiku" oder "sonnet" zeigt beim Anbieter auf das jeweils
+    aktuelle Modell; welches das war, steht nur in der Antwort.
+    """
+    line["antwort"] = received_chars(response)
+    used = response.model_name
+    if isinstance(used, str) and used and used != line["modell"]:
+        line[USED] = used
+
+
 @dataclass(init=False)
 class CloudModel(WrapperModel):
     """Huelle um ein Modell ausserhalb des Rechners.
@@ -651,8 +666,8 @@ class CloudModel(WrapperModel):
     Vor jeder Anfrage prueft sie mit ``allowed`` die Freigabe erneut (leer =
     erlaubt, sonst der Grund); fehlt sie inzwischen, geht nichts hinaus
     (CloudNotAllowed). Je Anfrage schreibt sie eine Zeile ins Protokoll: Zeit,
-    Agent, Konto, Modell, Zeichen hin und zurueck und gegebenenfalls die Art des
-    Fehlers, nie Inhalte; kam keine Verbindung zustande, ist die Zeile als nicht
+    Agent, Konto, Modell (dazu das laut Antwort genutzte, wenn es abweicht), Zeichen
+    hin und zurueck und gegebenenfalls die Art des Fehlers, nie Inhalte; kam keine Verbindung zustande, ist die Zeile als nicht
     gesendet markiert (``NOT_SENT``). Die Datei oeffnet sie vor dem Senden; geht das nicht,
     geht die Anfrage nicht hinaus. Fehler des Anbieters markiert sie mit dem
     Konto, damit der Hinweis (errors.explain) den richtigen Weg nennt.
@@ -723,7 +738,7 @@ class CloudModel(WrapperModel):
     ) -> ModelResponse:
         with self._logged(messages) as line:
             response = await self.wrapped.request(messages, self._outgoing(model_settings), model_request_parameters)
-            line["antwort"] = received_chars(response)
+            _answered(line, response)
             return response
 
     @asynccontextmanager
@@ -739,7 +754,7 @@ class CloudModel(WrapperModel):
                 messages, self._outgoing(model_settings), model_request_parameters, run_context
             ) as stream:
                 yield stream
-            line["antwort"] = received_chars(stream.get())
+            _answered(line, stream.get())
 
 
 _NOTICED: set[str] = set()  # Konten, zu denen dieser Prozess den Hinweis schon gezeigt hat
@@ -1034,6 +1049,12 @@ def overview_lines(rows: list[AgentState], entries: list[dict]) -> list[str]:
     return lines
 
 
+def _model_text(entry: dict) -> str:
+    """Das Modell einer Protokollzeile, etwa „haiku → claude-haiku-5-5“, wenn der Kurzname aufgeloest wurde."""
+    asked, used = entry.get("modell", "?"), entry.get(USED)
+    return f"{asked} → {used}" if used else str(asked)
+
+
 def protocol_lines(entries: list[dict], limit: int = 50) -> list[str]:
     """Die letzten Anfragen nach aussen, je eine Zeile, ohne Inhalte."""
     if not entries:
@@ -1053,7 +1074,7 @@ def protocol_lines(entries: list[dict], limit: int = 50) -> list[str]:
         )
         lines.append(
             f"{when}  {entry.get('agent', '?')}  {account.label if account else entry.get('konto', '?')}  "
-            f"{entry.get('modell', '?')}  {amount}{failed}"
+            f"{_model_text(entry)}  {amount}{failed}"
         )
     return lines + [usage_line(entries, hint=False)]
 

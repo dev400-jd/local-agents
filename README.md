@@ -2365,8 +2365,9 @@ Was der Code dabei erzwingt:
 - **Hinweis je Lauf:** einmal je Prozess und Konto eine Zeile, was den Rechner
   verlässt.
 - **Protokoll ohne Inhalte:** Je Anfrage schreibt der Code eine Zeile nach
-  `cloud.jsonl` neben der Agenten-Datenbank: Zeit, Agent, Konto, Modell,
-  Zeichen hin und zurück und bei einem Fehler dessen Art. Kam keine
+  `cloud.jsonl` neben der Agenten-Datenbank: Zeit, Agent, Konto, Modell
+  (bei einem Kurznamen wie `haiku` dazu das Modell, das laut Antwort
+  gerechnet hat, etwa `haiku → claude-haiku-5-5`), Zeichen hin und zurück und bei einem Fehler dessen Art. Kam keine
   Verbindung zustande (ModelConnectionError beim Verbinden), steht die Zeile
   als „nicht gesendet“ da und zählt nicht zum Gesendeten; bricht die
   Verbindung erst beim Senden oder Lesen ab, zählt sie mit, denn die Anfrage

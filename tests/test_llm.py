@@ -554,7 +554,7 @@ class TestClaudeSubscription(LlmCase):
         def cli(argv, **kwargs):
             calls.append({"argv": argv, **kwargs})
             data = {"type": "result", "subtype": "success", "is_error": False, "structured_output": {"text": "Antwort"},
-                    "usage": {"input_tokens": 5, "output_tokens": 3}}
+                    "usage": {"input_tokens": 5, "output_tokens": 3}, "modelUsage": {"claude-sonnet-5-5": {}}}
             return llm.claude_abo.subprocess.CompletedProcess(argv, 0, json.dumps(data), "")
 
         model.wrapped._run = cli
@@ -565,6 +565,9 @@ class TestClaudeSubscription(LlmCase):
         self.assertEqual(argv[argv.index("--effort") + 1], "low")
         (line,) = llm.read_protocol(self.protocol)
         self.assertEqual((line["konto"], line["modell"], line["antwort"]), ("claude-abo", "sonnet", len("Antwort")))
+        # Der Kurzname zeigt auf das jeweils aktuelle Modell; welches gerechnet hat, steht daneben.
+        self.assertEqual(line[llm.USED], "claude-sonnet-5-5")
+        self.assertIn("sonnet → claude-sonnet-5-5", llm.protocol_lines([line])[0])
 
     def test_overview_and_setup_check_the_login_once(self) -> None:
         profile = Profile(models={"fragen": "claude-abo:sonnet", "status": "claude-abo:sonnet"})
