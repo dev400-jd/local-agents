@@ -1,0 +1,885 @@
+"""Tests fuer die Vollbild-Oberflaeche „Mein Tag“ mit Pilot: echte Sitzung im eigenen Thread, geskriptete Modelle.
+
+Ohne Textual werden sie uebersprungen. Gewartet wird nie fest, sondern mit
+Zeitlimit auf einen Zustand (``until``); der Tastenschutz laeuft auf einer Uhr
+zum Einsetzen, langsame Modelle warten auf ein threading.Event.
+"""
+
+import asyncio
+import io
+import os
+import tempfile
+import threading
+import time
+import unittest
+from contextlib import contextmanager
+from datetime import datetime
+from importlib.util import find_spec
+from pathlib import Path
+from unittest import mock
+
+os.environ["LOCAL_AGENTS_ASANA_DB"] = "/gibt/es/nicht/asana.db"  # nie den echten Spiegel lesen
+
+from pydantic_ai import models  # noqa: E402
+from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart  # noqa: E402
+from pydantic_ai.models.function import AgentInfo, FunctionModel  # noqa: E402
+
+from local_agents import agent as defaults  # noqa: E402
+from local_agents import ask, errors, llm, runtime, session  # noqa: E402
+from local_agents.asana_actions import Journal  # noqa: E402
+from local_agents.planner_agent import MOVE, PREPARATION  # noqa: E402
+from local_agents.profile import Profile  # noqa: E402
+from local_agents.session import Card, Option  # noqa: E402
+from local_agents.store import DONE, IN_PROGRESS, OPEN, Store  # noqa: E402
+from tests.test_asana_actions import FakeAsana, wishing  # noqa: E402
+from tests.test_session import GOOD, NOW, PROFILE, STEERING, SessionCase, failing, meeting, replying, writing  # noqa: E402
+
+models.ALLOW_MODEL_REQUESTS = False
+
+HAS_TEXTUAL = find_spec("textual") is not None
+if HAS_TEXTUAL:
+    from textual.content import Content
+    from textual.widgets import Static
+
+    from local_agents import tui, tui_channel
+
+WIDE = (120, 40)
+CLOSE_ASANA = "/asana Schließe Angebot prüfen ab"
+PREPARED = {"type": "sonstiges", "reason": "Steuerkreis.", "deliverables": ["Stand"]}
+
+
+class FakeClock:
+    """Die Uhr des Tastenschutzes; steht still, bis der Test sie vorstellt."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def held(gate: threading.Event, text: str, asked: threading.Event | None = None) -> FunctionModel:
+    """Ein Modell, das erst antwortet, wenn ``gate`` gesetzt ist (aus dem Test-Thread)."""
+
+    async def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        if asked is not None:
+            asked.set()
+        while not gate.is_set():
+            await asyncio.sleep(0.01)
+        return ModelResponse(parts=[TextPart(text)])
+
+    return FunctionModel(respond)
+
+
+def slow() -> FunctionModel:
+    async def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        await asyncio.sleep(30)
+        return ModelResponse(parts=[TextPart(GOOD)])
+
+    return FunctionModel(respond)
+
+
+@unittest.skipUnless(HAS_TEXTUAL, "Textual fehlt: pip install -e '.[ui]'")
+class TuiCase(unittest.IsolatedAsyncioTestCase):
+    status_seconds = 3600.0
+
+    def setUp(self) -> None:
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.dict(os.environ, {"LOCAL_AGENTS_DB": str(self.folder / "agents.db")}))
+        self.enterContext(mock.patch.object(defaults, "OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1"))
+        self.store = Store(":memory:")
+        self.addCleanup(self.store.close)
+        self.calendar: list = []
+        self.copied: list[str] = []
+        self.calls: list[str] = []
+        self.models: dict[str, object] = {}
+        self.asked: list[str] = []
+        self.answer_gate: threading.Event | None = None
+        self.asana = FakeAsana()
+        self.clock = FakeClock()
+        self.status_threads: list[threading.Thread] = []
+        self.profile = PROFILE
+
+    async def asyncSetUp(self) -> None:
+        # IsolatedAsyncioTestCase laeuft im Debug-Modus; ein Neuaufbau des Schirms darf laenger als 0,1 s dauern.
+        asyncio.get_running_loop().slow_callback_duration = 2.0
+
+    # wie SessionCase in tests/test_session.py
+    fetch = SessionCase.fetch
+    plan = SessionCase.plan
+
+    def model_for(self, profile: Profile, agent: str, **options):
+        self.calls.append(agent)
+        return self.models[agent]
+
+    def task(self, kind: str):
+        return next(task for task in self.store.tasks() if task.kind == kind)
+
+    def conversation(self, meeting: session.Session):
+        test = self
+
+        class Chat:
+            def ask(self, question: str) -> ask.Answer:
+                test.asked.append(question)
+                if test.answer_gate is not None:
+                    test.answer_gate.wait(5)
+                return ask.Answer(f"Antwort auf {question}", ask.CODE, ask.Selection())
+
+        return Chat()
+
+    @contextmanager
+    def asana_tools(self, meeting: session.Session):
+        # Das Protokoll entsteht im Sitzungs-Thread (sqlite mit check_same_thread) und schliesst dort.
+        journal = Journal(str(self.folder / "journal.db"))
+        try:
+            yield session.AsanaTools(self.asana.read, self.asana.write, journal)
+        finally:
+            journal.close()
+
+    def status(self, now: datetime) -> str:
+        self.status_threads.append(threading.current_thread())
+        return f"Stand {len(self.status_threads)}"
+
+    def make_app(self, run=None, **extra) -> "tui.MeinTagApp":
+        def live(channel: "tui_channel.TextualChannel") -> int:
+            options = dict(
+                fetch=self.fetch, mirror=None, copy=lambda text: self.copied.append(text) or True,
+                on_view=channel.show_view, conversation=self.conversation, stories=lambda profile: [],
+                asana=self.asana_tools,
+            )
+            options.update(extra)
+            current = session.Session(channel, lambda: NOW, self.store, self.profile, self.model_for, **options)
+            return tui_channel.run_session(channel, current)
+
+        return tui.MeinTagApp(
+            self.profile, run or live, status_source=self.status, now=lambda: NOW, clock=self.clock,
+            status_seconds=self.status_seconds,
+        )
+
+    # Warten ohne feste Zeiten
+
+    async def until(self, pilot, condition, timeout: float = 5.0, what: str = "") -> None:
+        deadline = time.monotonic() + timeout
+        while not condition():
+            if time.monotonic() > deadline:
+                self.fail(f"nicht erreicht: {what}\n--- Verlauf ---\n{self.transcript(pilot.app)}")
+            await pilot.pause(0.02)
+
+    async def ready(self, pilot) -> None:
+        await self.until(pilot, lambda: pilot.app.mode is tui.Mode.READY, what="bereit")
+
+    async def focus_card(self, pilot) -> "tui.ApprovalCard":
+        """Wartet auf eine offene Karte, bis sie den Fokus hat (die Uhr laeuft dafuer weiter); noch nicht scharf."""
+        app = pilot.app
+        await self.until(pilot, lambda: app.card is not None, what="Karte")
+        card = app.card
+        deadline = time.monotonic() + 5
+        while app.focused is not card:
+            if time.monotonic() > deadline:
+                self.fail("Die Karte bekam keinen Fokus")
+            self.clock.now += 0.31
+            await pilot.pause(0.05)
+        return card
+
+    async def open_card(self, pilot) -> "tui.ApprovalCard":
+        """Wartet auf eine Karte mit Fokus und stellt die Uhr ueber den Tastenschutz hinaus."""
+        card = await self.focus_card(pilot)
+        self.clock.now += 0.31
+        return card
+
+    @staticmethod
+    def transcript(app) -> str:
+        return "\n".join(app.history.lines)
+
+    async def send(self, pilot, text: str) -> None:
+        """Eine lange Zeile auf einmal in die Eingabe, dann Enter (Tippen Zeichen fuer Zeichen ist langsam)."""
+        pilot.app.prompt.value = text
+        await pilot.press("enter")
+
+    async def type_slowly(self, pilot, text: str, pause: float = 0.35) -> None:
+        """Tippen mit Pausen: Jede Taste kommt ``pause`` Sekunden (Uhr des Tastenschutzes) nach der vorigen."""
+        for character in text:
+            self.clock.now += pause
+            await pilot.press(character)
+            await pilot.pause(0.02)
+
+
+class TestQuestionsAndDrafts(TuiCase):
+    async def test_a_question_goes_to_the_conversation_and_back(self) -> None:
+        app = self.make_app()
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            await pilot.press(*"Was steht an?", "enter")
+            await self.until(pilot, lambda: "Antwort auf Was steht an?" in self.transcript(app), what="Antwort")
+            await self.ready(pilot)
+            self.assertEqual(self.asked, ["Was steht an?"])
+            text = self.transcript(app)
+            self.assertIn("› Was steht an?", text)
+            self.assertIn(session.QUESTION_HINT, text)
+            self.assertEqual(app.prompt.value, "")
+            self.assertIs(app.focused, app.prompt)
+            await pilot.press("ctrl+q")
+
+    async def test_enter_takes_the_draft(self) -> None:
+        self.plan(STEERING)
+        self.models["nachricht"] = writing(GOOD)
+        app = self.make_app()
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            await pilot.press("enter")
+            card = await self.open_card(pilot)
+            self.assertIn("Entwurf freigeben?", card.transcript)
+            self.assertEqual(card.selected.decision, "uebernehmen")  # die Vorgabe ist hervorgehoben
+            await pilot.press("enter")
+            await self.ready(pilot)
+            self.assertEqual(card.result, "→ Übernehmen")
+        move = self.task(MOVE)
+        self.assertEqual((move.status, move.result, self.copied), (DONE, GOOD, [GOOD]))
+
+    async def test_n_and_enter_drop_the_draft(self) -> None:
+        self.plan(STEERING)
+        self.models["nachricht"] = writing(GOOD)
+        app = self.make_app()
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            await pilot.press("enter")
+            card = await self.open_card(pilot)
+            await pilot.press("n")
+            await pilot.pause(0.05)
+            self.assertFalse(card.resolved)  # eine Taste waehlt nur vor
+            self.assertEqual(card.selected.decision, "verwerfen")
+            self.assertIn("Enter: Verwerfen", card.hint_text)
+            self.assertEqual(self.task(MOVE).status, IN_PROGRESS)
+            await pilot.press("enter")
+            await self.ready(pilot)
+            self.assertIn("Entwurf verworfen", self.transcript(app))
+        move = self.task(MOVE)
+        self.assertEqual((move.status, move.result, self.copied), (OPEN, "", []))
+
+    async def test_a_typed_change_wish_redrafts(self) -> None:
+        self.plan(STEERING)
+        self.models["nachricht"] = writing(GOOD)
+        app = self.make_app()
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            await pilot.press("enter")
+            card = await self.open_card(pilot)
+            await pilot.press("k")  # keine Option: der eigene Text beginnt in der Eingabe
+            await self.until(pilot, lambda: app.text_mode and app.focused is app.prompt, what="Textmodus")
+            self.assertEqual(app.prompt.value, "k")
+            self.assertEqual(app.prompt.placeholder, tui.TEXT_PLACEHOLDER)
+            await self.send(pilot, app.prompt.value + "ürzer bitte")
+            await self.until(pilot, lambda: card.resolved, what="entschieden")
+            self.assertEqual(card.result, "→ eigener Text: „kürzer bitte“")
+            second = await self.open_card(pilot)  # der neue Entwurf
+            self.assertIsNot(second, card)
+            await pilot.press("enter")
+            merken = await self.open_card(pilot)  # „merken?“ fuer den Aenderungswunsch
+            self.assertIn("merken", merken.transcript)
+            await pilot.press("enter")  # Vorgabe: nein
+            await self.ready(pilot)
+        self.assertEqual(self.task(MOVE).status, DONE)
+        self.assertEqual(self.store.preferences("nachricht"), [])
+        self.assertEqual(len(self.store.runs_of(("nachricht",))), 2)
+
+    async def test_esc_sets_the_card_aside(self) -> None:
+        self.plan(STEERING)
+        self.models["nachricht"] = writing(GOOD)
+        self.models["termin"] = replying(PREPARED)
+        app = self.make_app()
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            await pilot.press("enter")
+            card = await self.open_card(pilot)
+            await pilot.press("escape")
+            await self.ready(pilot)
+            move = self.task(MOVE)
+            self.assertEqual(card.result, tui.SET_ASIDE)
+            self.assertIn(f"#{move.id} später; der Entwurf bleibt gespeichert", self.transcript(app))
+            await pilot.press("enter")
+            choice = await self.open_card(pilot)
+            self.assertEqual(choice.kind, "choose")  # die Vorbereitung, nicht wieder der Entwurf
+            self.assertIn(f"#{self.task(PREPARATION).id} Vorbereitung", self.transcript(app))
+            await pilot.press("ctrl+d")  # an einer Karte wie Esc
+            await self.ready(pilot)
+            self.assertEqual(choice.result, tui.SET_ASIDE)
+        self.assertEqual((self.task(MOVE).status, self.task(MOVE).result), (IN_PROGRESS, GOOD))
+        self.assertEqual(self.task(PREPARATION).status, OPEN)
+
+    async def test_space_chooses_nothing(self) -> None:
+        self.plan(STEERING)
+        self.models["nachricht"] = writing(GOOD)
+        app = self.make_app()
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            await pilot.press("enter")
+            card = await self.open_card(pilot)
+            await pilot.press("space")
+            await pilot.pause(0.05)
+            self.assertFalse(card.resolved)
+            self.assertEqual(card.hint_text, tui.SPACE_HINT)
+            self.assertEqual(self.copied, [])
+            await pilot.press("escape")
+            await self.ready(pilot)
+            await self.send(pilot, "/plan")
+            plan = await self.open_card(pilot)
+            self.assertIn("Plan absegnen?", plan.transcript)
+            await pilot.press("space")
+            await pilot.pause(0.05)
+            self.assertFalse(plan.resolved)
+            await pilot.press("escape")
+            await self.ready(pilot)
+            self.assertIn("Nicht abgesegnet; der Plan wartet weiter.", self.transcript(app))
+        self.assertEqual(self.task(MOVE).status, IN_PROGRESS)
+
+
+class TestGuard(TuiCase):
+    async def test_keys_before_the_guard_do_nothing(self) -> None:
+        self.plan(STEERING)
+        self.models["nachricht"] = writing(GOOD)
+        app = self.make_app()
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            await pilot.press("enter")
+            card = await self.focus_card(pilot)  # Fokus, aber noch nicht scharf
+            await pilot.press("n", "enter")
+            await pilot.pause(0.05)
+            self.assertFalse(card.resolved)
+            self.assertEqual(card.typed, "")
+            self.clock.now += 0.2  # 0,3 s nach dem Fokus, aber nur 0,2 s nach der letzten Taste
+            await pilot.press("n", "enter")
+            await pilot.pause(0.05)
+            self.assertFalse(card.resolved)
+            self.assertEqual(self.task(MOVE).status, IN_PROGRESS)
+            self.clock.now += 0.31
+            await pilot.press("n")
+            self.clock.now += 0.05
+            await pilot.press("enter")
+            await self.ready(pilot)
+        self.assertEqual((self.task(MOVE).status, self.task(MOVE).result), (OPEN, ""))
+
+    async def test_typing_while_a_draft_appears_decides_nothing(self) -> None:
+        self.plan(STEERING)
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        self.models["nachricht"] = held(gate, GOOD)
+        app = self.make_app()
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            await pilot.press("enter")
+            await self.type_slowly(pilot, "kü")  # waehrend das Modell schreibt
+            gate.set()
+            await self.until(pilot, lambda: app.card is not None, what="Karte")
+            await self.type_slowly(pilot, "rzer")
+            await pilot.pause(0.3)
+            card = app.card
+            self.assertIs(app.focused, app.prompt)  # wer tippt, dem nimmt die Karte den Fokus nicht
+            self.assertEqual(app.prompt.value, "kürzer")
+            self.assertIn(tui.TO_CARD, card.query_one(".fuss", Static).content.plain)
+            self.clock.now += 0.35
+            await pilot.press("enter")
+            await pilot.pause(0.05)
+            self.assertFalse(card.resolved)
+            self.assertEqual(card.hint_text, tui.CARD_FIRST)
+            self.assertEqual(app.prompt.value, "kürzer")
+            self.assertEqual(self.calls, ["nachricht"])  # kein zweiter Entwurf
+            self.assertEqual((self.task(MOVE).status, self.task(MOVE).result), (IN_PROGRESS, GOOD))
+            await pilot.press("tab")  # zur Karte: das Angefangene liegt beiseite
+            await self.until(pilot, lambda: app.focused is card, what="Fokus auf der Karte")
+            self.assertEqual(app.prompt.value, "")
+            self.clock.now += 0.31
+            await pilot.press("x")  # Fokus kam aus einer angefangenen Zeile: kein Textmodus ueber Buchstaben
+            await pilot.pause(0.05)
+            self.assertFalse(app.text_mode)
+            self.assertEqual(card.hint_text, tui.TAB_FOR_TEXT)
+            await pilot.press("escape")
+            await self.ready(pilot)
+            self.assertEqual(app.prompt.value, "kürzer")  # wieder da, nicht gesendet
+        self.assertEqual(self.asked, [])
+        self.assertEqual((self.task(MOVE).status, self.task(MOVE).result, self.copied), (IN_PROGRESS, GOOD, []))
+
+    async def test_typing_while_an_asana_card_appears_writes_nothing(self) -> None:
+        self.models["asana_aktion"] = wishing({"aktion": "abschliessen", "aufgabe": "Angebot prüfen"})
+        app = self.make_app()
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            await self.send(pilot, CLOSE_ASANA)
+            await self.until(pilot, lambda: app.card is not None, what="Karte")
+            await self.type_slowly(pilot, "ja")  # die Karte kam gerade, als getippt wurde
+            await pilot.press("enter")
+            await pilot.pause(0.05)
+            self.assertFalse(app.card.resolved)
+            self.assertEqual(app.prompt.value, "ja")
+            self.assertEqual(self.asana.written, [])
+            await pilot.press("tab")
+            card = app.card
+            await self.until(pilot, lambda: app.focused is card, what="Fokus")
+            self.clock.now += 0.31
+            await self.type_slowly(pilot, "ja bitte")  # ein Satz mit j ist kein j
+            await pilot.press("enter")
+            await self.ready(pilot)
+            self.assertEqual(card.result, tui.NOT_DONE)
+            self.assertIn("Abgebrochen, nichts geändert.", self.transcript(app))
+        self.assertEqual(self.asana.written, [])
+
+
+class TestAsana(TuiCase):
+    async def test_j_executes_in_asana_and_enter_does_not(self) -> None:
+        self.models["asana_aktion"] = wishing({"aktion": "abschliessen", "aufgabe": "Angebot prüfen"})
+        app = self.make_app()
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            await self.send(pilot, CLOSE_ASANA)
+            card = await self.open_card(pilot)
+            self.assertIn("In Asana ausführen?", card.transcript)
+            self.assertIsNone(card.selected)  # keine Vorgabe: Enter allein fuehrt nicht aus
+            await pilot.click(card)  # ein Klick entscheidet nichts
+            for chip in card.query(tui.OptionChip):
+                await pilot.click(chip)
+            await pilot.pause(0.05)
+            self.assertFalse(card.resolved)
+            await pilot.press("enter")
+            await self.ready(pilot)
+            self.assertEqual(card.result, tui.NOT_DONE)
+            self.assertIn("Abgebrochen, nichts geändert.", self.transcript(app))
+            self.assertEqual(self.asana.written, [])
+            await self.send(pilot, CLOSE_ASANA)
+            card = await self.open_card(pilot)
+            await pilot.press("j")
+            await pilot.pause(0.05)
+            self.assertEqual(self.asana.written, [])  # erst Enter entscheidet
+            await pilot.press("enter")
+            await self.ready(pilot)
+            self.assertEqual(card.result, "→ Ja")
+            self.assertFalse(app.host.writing)  # nach der naechsten Eingabe wieder frei
+            self.assertIn("Zurücknehmen: /asana rueckgaengig", self.transcript(app))
+        self.assertEqual(self.asana.written, [("PUT", "/tasks/t1", {"completed": True})])
+
+
+class TestCancel(TuiCase):
+    async def test_esc_cancels_a_slow_model_and_nothing_is_saved(self) -> None:
+        self.plan(STEERING)
+        self.models["nachricht"] = slow()
+        app = self.make_app()
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            await pilot.press("enter")
+            await self.until(pilot, lambda: any(line.startswith("◐ nachricht") for line in app.history.lines), what="Schritt")
+            self.assertIn("◐ nachricht", app.status_bar.text)
+            started = time.monotonic()
+            await pilot.press("escape")
+            await self.ready(pilot)
+            self.assertLess(time.monotonic() - started, 5)
+            text = self.transcript(app)
+            move = self.task(MOVE)
+            self.assertIn(errors.CANCELLED, text)
+            self.assertIn(f"#{move.id} zurückgelegt", text)
+            self.assertIn("✕ nachricht · abgebrochen nach", text)
+            self.assertNotIn(tui.NO_MODEL_TO_CANCEL, text)
+            self.assertIn("● gpt-oss:20b lokal", app.status_bar.text)
+        move = self.task(MOVE)
+        self.assertEqual((move.status, move.result), (OPEN, ""))
+        self.assertEqual(self.store.runs_of(("nachricht",))[0]["status"], "fehler")
+
+    async def test_esc_without_a_model_says_so(self) -> None:
+        self.answer_gate = threading.Event()
+        self.addCleanup(self.answer_gate.set)
+        app = self.make_app()
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            await self.send(pilot, "Frage")
+            await self.until(pilot, lambda: self.asked == ["Frage"], what="gefragt")
+            await pilot.press("escape")
+            self.answer_gate.set()
+            await self.ready(pilot)
+            self.assertIn(tui.NO_MODEL_TO_CANCEL, self.transcript(app))
+
+    async def test_a_model_error_is_a_problem_card_and_the_app_goes_on(self) -> None:
+        self.plan(STEERING)
+        self.models["nachricht"] = failing()
+        app = self.make_app()
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            await pilot.press("enter")
+            await self.until(pilot, lambda: list(app.query(tui.ProblemNote)), what="Problem")
+            note = app.query_one(tui.ProblemNote)
+            self.assertIn("Das Sprachmodell", note.transcript)
+            self.assertIn("✕ nachricht · Fehler nach", self.transcript(app))
+            await self.ready(pilot)
+            await self.send(pilot, "/aufgaben")
+            await self.until(pilot, lambda: "fertig bis" in self.transcript(app).split("› /aufgaben")[-1], what="Aufgaben")
+            await self.ready(pilot)
+            await pilot.press("ctrl+q")
+
+
+class TestQueue(TuiCase):
+    async def test_typed_ahead_line_never_answers_a_card_and_is_not_sent_after_it(self) -> None:
+        self.plan(STEERING)
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        self.models["nachricht"] = held(gate, GOOD)
+        app = self.make_app()
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            await pilot.press("enter")
+            await pilot.press("enter")  # Enter im Voraus holt nie die naechste Karte
+            await self.send(pilot, "Frage eins")
+            await pilot.pause(0.05)
+            self.assertEqual(app.queued, "Frage eins")
+            self.assertIn(tui.QUEUED.format(text="Frage eins"), self.transcript(app))
+            gate.set()
+            card = await self.open_card(pilot)
+            self.assertIsNone(app.queued)
+            self.assertIn("⧗ nicht gesendet: Frage eins", self.transcript(app))
+            self.assertFalse(card.resolved)
+            await pilot.press("n", "enter")
+            await self.ready(pilot)
+            await pilot.pause(0.1)
+            self.assertEqual(self.asked, [])  # nicht von selbst gesendet
+            self.assertEqual(app.prompt.value, "")
+            await pilot.press("up")
+            self.assertEqual(app.prompt.value, "Frage eins")  # ↑ holt sie zurueck
+        self.assertEqual(self.task(MOVE).status, OPEN)
+
+    async def test_a_queued_line_goes_out_when_no_card_came(self) -> None:
+        self.answer_gate = threading.Event()
+        self.addCleanup(self.answer_gate.set)
+        app = self.make_app()
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            await self.send(pilot, "erste")
+            await self.until(pilot, lambda: self.asked == ["erste"], what="erste Frage")
+            await self.send(pilot, "zweite")
+            await self.send(pilot, "dritte")  # eine neuere Zeile ersetzt die eingereihte
+            self.answer_gate.set()
+            await self.until(pilot, lambda: self.asked == ["erste", "dritte"], what="eingereihte Frage")
+            await self.ready(pilot)
+            self.assertNotIn("zweite", self.transcript(app))
+
+    async def test_esc_returns_the_queued_line_to_the_prompt(self) -> None:
+        self.plan(STEERING)
+        self.models["nachricht"] = slow()
+        app = self.make_app()
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            await pilot.press("enter")
+            await self.until(pilot, lambda: app.step is not None and app.step.running, what="Schritt")
+            await self.send(pilot, "/aufgaben")
+            self.assertEqual(app.queued, "/aufgaben")
+            await pilot.press("escape")
+            await self.ready(pilot)
+            self.assertEqual(app.prompt.value, "/aufgaben")
+            self.assertNotIn("› /aufgaben", self.transcript(app))
+
+
+class TestStatusAndQuit(TuiCase):
+    async def test_the_status_line_refreshes(self) -> None:
+        self.status_seconds = 0.05
+        app = self.make_app()
+        async with app.run_test(size=WIDE) as pilot:
+            await self.until(pilot, lambda: len(self.status_threads) >= 3, what="Stand dreimal gelesen")
+            await self.until(pilot, lambda: "Stand " in app.status_bar.text, what="Stand sichtbar")
+            self.assertNotIn(threading.main_thread(), self.status_threads)  # nie im Thread der App
+            await pilot.press("ctrl+q")
+        self.status_seconds = 3600.0
+        self.status_threads.clear()
+        app = self.make_app()
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            await self.until(pilot, lambda: len(self.status_threads) >= 2, what="Start und erste Eingabe")
+            before = len(self.status_threads)
+            await self.send(pilot, "/aufgaben")
+            await self.until(pilot, lambda: len(self.status_threads) > before, what="nach dem Befehl neu gelesen")
+            await self.until(pilot, lambda: f"Stand {len(self.status_threads)}" in app.status_bar.text, what="angezeigt")
+            await pilot.press("ctrl+q")
+
+    async def test_quit_unblocks_the_session_thread(self) -> None:
+        self.plan(STEERING)
+        self.models["asana_aktion"] = wishing({"aktion": "abschliessen", "aufgabe": "Angebot prüfen"})
+        self.models["nachricht"] = slow()
+
+        async def at_rest(pilot) -> None:
+            await self.ready(pilot)
+
+        async def at_an_asana_card(pilot) -> None:
+            await self.ready(pilot)
+            await self.send(pilot, CLOSE_ASANA)
+            await self.open_card(pilot)
+
+        async def during_a_slow_model(pilot) -> None:
+            await self.ready(pilot)
+            await pilot.press("enter")
+            await self.until(pilot, lambda: pilot.app.step is not None and pilot.app.step.running, what="Schritt")
+
+        for name, reach in (("bereit", at_rest), ("Asana-Karte", at_an_asana_card), ("Modell", during_a_slow_model)):
+            with self.subTest(name):
+                app = self.make_app()
+                async with app.run_test(size=WIDE) as pilot:
+                    await reach(pilot)
+                    await pilot.press("ctrl+q")
+                self.assertTrue(app.host.join(5))
+                self.assertEqual(self.asana.written, [])
+                self.assertEqual(self.store.runs_of(("einstieg",))[0]["status"], "ok")
+
+    async def test_ctrl_d_on_an_empty_line_ends_the_session(self) -> None:
+        app = self.make_app()
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            await pilot.press("ctrl+d")
+            await self.until(pilot, lambda: app.mode is tui.Mode.ENDED, what="beendet")
+        self.assertTrue(app.host.join(5))
+        self.assertEqual(app.return_code, 0)
+        self.assertEqual(self.store.runs_of(("einstieg",))[0]["status"], "ok")
+
+    async def test_a_failing_session_is_shown_and_ends_the_app(self) -> None:
+        def broken(channel) -> int:
+            raise OSError("Datenbank gesperrt")
+
+        app = self.make_app(run=broken)
+        async with app.run_test(size=WIDE) as pilot:
+            await self.until(pilot, lambda: app.mode is tui.Mode.ENDED, what="beendet")
+        self.assertIn("Datenbank gesperrt", app.failure)
+        self.assertEqual(app.return_code, 1)
+
+
+class TestForeignText(TuiCase):
+    TITLE = "[b]Achtung[/b] \x1b[31mrot\x1b]52;c;Z2VoZWlt\x07 [@click=app.quit]x"
+
+    def assert_plain(self, text: str) -> None:
+        self.assertIn("[b]Achtung[/b]", text)
+        self.assertIn("[@click=app.quit]x", text)
+        self.assertNotIn("\x1b", text)
+        self.assertNotIn("Z2VoZWlt", text)  # die OSC-52-Folge ist ganz weg
+
+    def assert_only_content(self, app) -> None:
+        for widget in app.query(Static):
+            if widget.ancestors_with_self and any(
+                getattr(node, "id", None) in ("verlauf", "heute", "fusszeile") for node in widget.ancestors_with_self
+            ):
+                self.assertIsInstance(widget.content, Content, widget)  # nie ein roher str, der Markup waere
+
+    async def test_foreign_text_stays_plain_text(self) -> None:
+        self.calendar = [meeting(datetime(2026, 11, 30, 9, 0), self.TITLE)]
+        title = self.TITLE
+        # Ohne Escape-Folge: Im Testmodus gibt Textual print zusaetzlich auf das echte Terminal aus.
+        printed = "[b]Achtung[/b] [@click=app.quit]x"
+
+        class Chat:
+            def ask(self, question: str) -> ask.Answer:
+                print(printed)  # etwa eine Bibliothek im Sitzungs-Thread
+                return ask.Answer(title, ask.CODE, ask.Selection())
+
+        app = self.make_app(conversation=lambda meeting: Chat())
+        app._original_stdout = io.StringIO()  # im Testmodus gaebe Textual print auch auf das echte Terminal aus
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            await self.until(pilot, lambda: "Achtung" in app.panel.text, what="Panel")
+            self.assert_plain(app.panel.text)
+            self.assert_plain(self.transcript(app))
+            await self.send(pilot, "Was ist das")
+            await self.until(pilot, lambda: self.transcript(app).count("[@click=app.quit]x") >= 3, what="Antwort und print")
+            await self.ready(pilot)
+            self.assert_plain(self.transcript(app).split("› Was ist das")[-1])
+            self.assertTrue(list(app.history.query(".print")))
+            self.assert_only_content(app)
+            self.assertIs(app.mode, tui.Mode.READY)  # die Aktion im Titel hat nichts ausgeloest
+            await pilot.press("ctrl+q")
+
+    async def test_card_lines_and_prompts_stay_plain_text(self) -> None:
+        def run(channel) -> int:
+            channel.approve(Card(f"Frage {self.TITLE}", (session.YES,), lines=(self.TITLE,)))
+            channel.choose(f"Wahl {self.TITLE}", (session.YES, session.NO))
+            return 0
+
+        app = self.make_app(run=run)
+        async with app.run_test(size=WIDE) as pilot:
+            card = await self.open_card(pilot)
+            self.assert_plain(card.transcript)
+            self.assert_only_content(app)
+            await pilot.press("escape")
+            choice = await self.open_card(pilot)
+            self.assert_plain(choice.transcript)
+            await pilot.press("escape")
+            await self.until(pilot, lambda: app.mode is tui.Mode.ENDED, what="beendet")
+
+
+class TestLayout(TuiCase):
+    async def test_panel_follows_width_and_ctrl_t(self) -> None:
+        app = self.make_app()
+        async with app.run_test(size=(90, 30)) as pilot:
+            await self.ready(pilot)
+            self.assertFalse(app.panel.display)
+            await pilot.press("ctrl+t")
+            self.assertTrue(app.panel.display)
+            await pilot.resize_terminal(120, 30)
+            await pilot.pause(0.1)
+            self.assertTrue(app.panel.display)  # gewaehlt ist gewaehlt
+            await pilot.press("ctrl+t")
+            await pilot.resize_terminal(130, 30)
+            await pilot.pause(0.1)
+            self.assertFalse(app.panel.display)
+            await pilot.press("ctrl+q")
+        app = self.make_app()
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            self.assertTrue(app.panel.display)
+            await pilot.resize_terminal(80, 30)
+            await pilot.pause(0.1)
+            self.assertFalse(app.panel.display)
+            await pilot.press("ctrl+q")
+
+    async def test_the_panel_shows_today(self) -> None:
+        self.plan(STEERING)
+        self.store.set_status(self.task(MOVE).id, IN_PROGRESS, GOOD)  # ein gespeicherter Entwurf wartet
+        self.calendar = [*self.calendar, meeting(datetime(2026, 11, 30, 7, 0), "Frühstück"), meeting(datetime(2026, 11, 30, 9, 0), "Daily")]
+        self.models["termin"] = replying(PREPARED)
+        app = self.make_app()
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            text = app.panel.text
+            self.assertIn("Heute · Mo 30.11.", text)
+            self.assertIn("07:00 Frühstück", text)
+            self.assertIn("09:00 Daily", text)
+            self.assertIn("überfällig", text)  # die Vorbereitung auf das Daily
+            self.assertIn("heute fällig", text)
+            self.assertIn(f"#{self.task(MOVE).id} Nachricht an Muster, Erika", text)
+            self.assertIn("Entwürfe warten (1)", text)
+            self.assertIn("1 Entwurf wartet", app.status_bar.text)
+            self.assertIn("kein Spiegel", text)
+            await pilot.press("enter")
+            card = await self.open_card(pilot)  # die Vorbereitung auf das Daily: e/s/a
+            await pilot.press("s", "enter")
+            await self.ready(pilot)
+            self.assertEqual(card.result, "→ Später")
+            await self.until(pilot, lambda: "1 später" in app.panel.text, what="später im Panel")
+            self.assertNotIn("Vorbereitung: Daily", app.panel.query_one("#dran", Static).content.plain)
+            self.assertIn("1 später", app.status_bar.text)
+            await pilot.press("ctrl+q")
+
+    async def test_palette_lists_the_session_commands_in_german(self) -> None:
+        app = self.make_app()
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            provider = tui.SessionCommands(app.screen)
+            found = [hit async for hit in provider.discover()]
+            shown = [hit.display.plain for hit in found]
+            for command in session.COMMANDS:
+                self.assertTrue(any(text.startswith(f"/{command.name}") for text in shown), command.name)
+            self.assertIn("/aufgaben [alle]", shown)
+            self.assertIn("/notizen [Text]", shown)
+            self.assertFalse(any(word in " ".join(shown) for word in ("Quit", "Theme", "Keys", "Screenshot")))
+            for hit in found:
+                self.assertIn(Content.from_markup(hit.help).plain, {help for _, help, _ in provider.entries()})
+            nothing = [hit async for hit in provider.search("xyz")]
+            self.assertEqual([hit.text for hit in nothing], [tui.NO_MATCH])
+            plan = [hit async for hit in provider.search("plan")]
+            self.assertIn("/plan", [hit.text for hit in plan])
+            self.assertNotIn(tui.NO_MATCH, [hit.text for hit in plan])
+            aufgaben = [hit async for hit in provider.search("aufg")]
+            self.assertEqual(aufgaben[0].match_display.plain, "/aufgaben [alle]")
+            await pilot.press("ctrl+p")
+            await self.until(pilot, lambda: type(app.screen).__name__ == "CommandPalette", what="Palette")
+            await pilot.press(*"heute")
+            await pilot.pause(0.3)
+            await pilot.press("enter")
+            await self.until(pilot, lambda: "› /heute" in self.transcript(app), what="/heute gesendet")
+            await self.ready(pilot)
+            await pilot.press("ctrl+q")
+
+    async def test_history_and_tab_completion(self) -> None:
+        app = self.make_app()
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            await pilot.press(*"/au")
+            await pilot.pause(0.1)
+            await pilot.press("tab")
+            self.assertEqual(app.prompt.value, "/aufgaben ")
+            await pilot.press("enter")
+            await self.ready(pilot)
+            await pilot.press(*"/mod", "tab", "enter")
+            await self.ready(pilot)
+            await pilot.press("up")
+            self.assertEqual(app.prompt.value, "/modell")
+            await pilot.press("up")
+            self.assertEqual(app.prompt.value, "/aufgaben")
+            await pilot.press("down", "down")
+            self.assertEqual(app.prompt.value, "")
+            await pilot.press("ctrl+q")
+
+    async def test_help_overlay_opens_with_question_mark(self) -> None:
+        self.models["asana_aktion"] = wishing({"aktion": "abschliessen", "aufgabe": "Angebot prüfen"})
+        app = self.make_app()
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            await pilot.press("question_mark")
+            await self.until(pilot, lambda: isinstance(app.screen, tui.HelpScreen), what="Hilfe")
+            for command in session.COMMANDS:
+                self.assertIn(f"/{command.name}", app.screen.text)
+            self.assertIn("Was andere sehen (Asana), geschieht nur mit j.", app.screen.text)
+            await pilot.press("escape")
+            await self.until(pilot, lambda: not isinstance(app.screen, tui.HelpScreen), what="Hilfe zu")
+            self.assertEqual(app.prompt.value, "")
+            await self.send(pilot, CLOSE_ASANA)
+            card = await self.open_card(pilot)
+            await pilot.press("question_mark")
+            await self.until(pilot, lambda: isinstance(app.screen, tui.HelpScreen), what="Hilfe an der Karte")
+            await pilot.press("escape")
+            await self.until(pilot, lambda: not isinstance(app.screen, tui.HelpScreen), what="Hilfe zu")
+            self.assertFalse(card.resolved)
+            self.assertEqual(self.asana.written, [])
+            await pilot.press("ctrl+q")
+
+
+class TestTexts(unittest.TestCase):
+    @unittest.skipUnless(HAS_TEXTUAL, "Textual fehlt")
+    def test_options_have_german_labels(self) -> None:
+        options = [
+            *session.DRAFT_CARD.options, *session.PLAN_CARD.options, *session.CHOICES, session.YES, session.NO,
+            Option("keine", ("", "n", "nein", "keine")),  # Anhaenge (session.asana_confirm)
+        ]
+        for option in options:
+            self.assertIn(option.decision, tui.OPTION_LABELS)
+        self.assertEqual(tui.option_keys(session.DRAFT_CARD.options[0]), "Enter/j")
+        self.assertEqual(tui.option_keys(session.YES), "j")
+
+    @unittest.skipUnless(HAS_TEXTUAL, "Textual fehlt")
+    def test_step_lines_name_where_the_model_runs(self) -> None:
+        state = tui.StepState("termin", "gpt-oss:20b", "")
+        self.assertEqual(tui.step_text(state, 3.24), "◐ termin · gpt-oss:20b lokal · 3,2 s")
+        state.requests, state.tools = 2, ["lies_termine"]
+        self.assertEqual(tui.step_text(state, 3.24), "◐ termin · gpt-oss:20b lokal · 3,2 s · Anfrage 2 · Werkzeug lies_termine")
+        state.status, state.seconds = tui.FINISHED, 1.4
+        self.assertEqual(tui.step_text(state, 0), "● termin · gpt-oss:20b lokal · 1,4 s · 2 Anfragen · Werkzeug: lies_termine")
+        cloud = tui.StepState("termin", "haiku", "claude-abo", status=tui.CANCEL_ASKED)
+        self.assertEqual(
+            tui.step_text(cloud, 4.0),
+            f"◐ termin · haiku über Claude-Abo · 4,0 s · {tui.CANCEL_REQUESTED} · {tui.CLAUDE_WAITS}",
+        )
+        self.assertEqual(tui.step_text(tui.StepState("", "", "", status=tui.CANCELLED, started=False), 0),
+                         "✕ Modell · abgebrochen, bevor das Modell gefragt wurde")
+        failed = tui.StepState("nachricht", "gpt-oss:20b", "", status=tui.FAILED, seconds=0.4, error="ModelConnectionError")
+        self.assertEqual(tui.step_text(failed, 0), "✕ nachricht · Fehler nach 0,4 s (ModelConnectionError)")
+        # Ein Konto, das sich nicht bestimmen laesst, ist nie „lokal“.
+        self.assertEqual(tui.model_text("gpt-4.1", runtime.UNKNOWN), "gpt-4.1 außerhalb")
+        self.assertEqual(tui.model_text("x", "gibt-es-nicht"), "x außerhalb")
+        self.assertEqual(tui.model_text("gpt-5", "openai"), f"gpt-5 über {llm.ACCOUNTS['openai'].label}")
+
+    @unittest.skipUnless(HAS_TEXTUAL, "Textual fehlt")
+    def test_the_badge_warns_when_content_leaves_the_machine(self) -> None:
+        self.assertEqual(tui.model_badge(Profile()), ("● gpt-oss:20b lokal", False))
+        text, cloud = tui.model_badge(Profile(models={"default": "gpt-oss:120b-cloud"}))
+        self.assertTrue(cloud)
+        self.assertTrue(text.startswith("☁ ") and text.endswith("Inhalte verlassen den Rechner"), text)
+        text, cloud = tui.model_badge(Profile(models={"fragen": "gpt-oss:120b-cloud"}))
+        self.assertEqual((text, cloud), ("● gpt-oss:20b lokal · ☁ 1 Agent außerhalb", True))
+
+    @unittest.skipUnless(HAS_TEXTUAL, "Textual fehlt")
+    def test_help_lists_every_command(self) -> None:
+        text = "\n".join(tui.help_lines())
+        for command in session.COMMANDS:
+            self.assertIn(f"/{command.name}", text)
+        self.assertIn("Esc", text)
+
+
+if __name__ == "__main__":
+    unittest.main()
