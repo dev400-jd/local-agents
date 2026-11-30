@@ -60,6 +60,7 @@ START, REQUEST, TOOL, DONE, CANCELLED, FAILED = "start", "anfrage", "werkzeug", 
 NOT_STARTED = "Abgebrochen, bevor das Modell gefragt wurde."
 # Konto eines Modells, das sich nicht bestimmen laesst (nur ein Name): nie als lokal ausgeben.
 UNKNOWN = "?"
+MAX_WRAPPERS = 20  # so viele Huellen um ein Modell durchlaeuft model_identity hoechstens
 
 
 @dataclass(frozen=True)
@@ -169,13 +170,15 @@ def model_identity(model: object) -> tuple[str, str]:
     if isinstance(model, str):
         return model, UNKNOWN
     name = str(getattr(model, "model_name", "") or "")
-    current, seen = model, 0
-    while current is not None and seen < 20:  # Schutz vor einer Huelle, die auf sich selbst zeigt
+    current = model
+    for _ in range(MAX_WRAPPERS):
+        if current is None:
+            return name, ""
         account = getattr(current, "account", "")
         if isinstance(account, str) and account:
             return name, account
-        current, seen = getattr(current, "wrapped", None), seen + 1
-    return name, ""
+        current = getattr(current, "wrapped", None)
+    return name, UNKNOWN  # zu viele Huellen (oder eine, die auf sich selbst zeigt): nicht bestimmbar
 
 
 class StepReport(AbstractCapability[Any]):

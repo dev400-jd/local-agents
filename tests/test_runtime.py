@@ -183,6 +183,10 @@ class TestModelIdentity(unittest.TestCase):
         # Nur ein Name: nicht bestimmbar, also nie „lokal“.
         self.assertEqual(runtime.model_identity("openai:gpt-5"), ("openai:gpt-5", runtime.UNKNOWN))
         self.assertEqual(runtime.model_identity(None), ("", ""))
+        # Eine Huelle, die auf sich selbst zeigt: nicht bestimmbar, nicht „lokal“.
+        loop = mock.Mock(spec=["model_name", "wrapped"], model_name="kreis")
+        loop.wrapped = loop
+        self.assertEqual(runtime.model_identity(loop), ("kreis", runtime.UNKNOWN))
 
     def test_the_request_step_names_the_account(self) -> None:
         steps: list[Step] = []
