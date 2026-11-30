@@ -775,6 +775,28 @@ class TestLayout(TuiCase):
             self.assertIn("1 später", app.status_bar.text)
             await pilot.press("ctrl+q")
 
+    async def test_the_panel_shows_asana_from_the_mirror(self) -> None:
+        from dataclasses import replace
+
+        from local_agents.asana_mirror import MirroredTask
+        from local_agents.day import AsanaSection
+
+        app = self.make_app()
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            late = MirroredTask("t1", "[b]Angebot[/b] \x1b[31mprüfen", due="2026-11-27", mine=True)
+            today = MirroredTask("t2", "Folien bauen", due="2026-11-30", mine=True)
+            synced = datetime(2026, 11, 30, 7, 56).astimezone()
+            app.panel.show_view(replace(app.panel.view, asana=AsanaSection((late,), (today,), synced)))
+            await pilot.pause(0.05)
+            asana = app.panel.query_one("#asana", Static).content.plain
+            self.assertIn("Spiegel vor 4 Min abgeglichen", asana)
+            self.assertIn("überfällig 1 · heute 1", asana)
+            self.assertIn("! [b]Angebot[/b] prüfen", asana)
+            self.assertIn("· Folien bauen", asana)
+            self.assertNotIn("\x1b", asana)
+            await pilot.press("ctrl+q")
+
     async def test_palette_lists_the_session_commands_in_german(self) -> None:
         app = self.make_app()
         async with app.run_test(size=WIDE) as pilot:
