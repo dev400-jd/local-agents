@@ -18,7 +18,9 @@ Eintragen:
 
 Lesen:
 
-- ``status_line`` fuer eine Fusszeile (hoechstens 80 Zeichen, Probleme zuerst).
+- ``status_line`` fuer eine Fusszeile (hoechstens 80 Zeichen, Probleme zuerst);
+  ``read_status`` dasselbe ueber eine eigene, nur lesende Verbindung, etwa im
+  Thread einer Oberflaeche.
 - ``health_lines`` fuer ``watch status``: Zeilen und Exit-Code. Bewertet
   werden Kalender, Asana und Vorplanung nur nach den Zeilen des Dienstes;
   Index und Zeilen aus dem Terminal stehen nur zur Information da.
@@ -36,6 +38,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from pathlib import Path
 
 from local_agents.asana_source import AsanaAccessError
 from local_agents.calendar_events import CalendarAccessError
@@ -64,6 +67,8 @@ HEARTBEAT_EVERY = timedelta(minutes=1)
 HEARTBEAT_LIMIT = timedelta(minutes=3)
 MAX_STATUS_CHARS = 80
 SEPARATOR = " · "
+# Fusszeile, wenn read_status die Datei gar nicht oeffnen kann (fehlt oder belegt).
+UNREADABLE = "Stand gerade nicht lesbar"
 
 # Netzfehler unterhalb von Asana und Ollama: der Rechner ist offline oder der Dienst nicht erreichbar.
 NETWORK_ERRORS = (
@@ -391,6 +396,23 @@ def compose(parts: list[_Part], tail: _Part | None = None, limit: int = MAX_STAT
             break
         rest.pop()
     return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def read_status(path: Path, now: datetime) -> str:
+    """``status_line`` ueber eine eigene, nur lesende Verbindung, die es oeffnet und wieder schliesst.
+
+    Fuer die Fusszeile einer Oberflaeche in einem eigenen Thread: Die Verbindung
+    der Sitzung bleibt unberuehrt. Wirft nie; ist die Datei nicht lesbar (fehlt,
+    belegt), ``UNREADABLE``.
+    """
+    try:
+        store = Store.reader(path)
+    except sqlite3.Error:
+        return UNREADABLE
+    try:
+        return status_line(store, now)
+    finally:
+        store.close()
 
 
 def status_line(store: Store, now: datetime) -> str:

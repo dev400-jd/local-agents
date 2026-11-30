@@ -1,5 +1,6 @@
 """Tests fuer die Agenten-Datenbank (SQLite im Arbeitsspeicher)."""
 
+import sqlite3
 import tempfile
 import unittest
 from datetime import date, datetime
@@ -140,6 +141,32 @@ class TestStore(unittest.TestCase):
         second = Store(path)
         self.addCleanup(second.close)
         self.assertEqual(len(second.events(date(2026, 11, 16), date(2026, 11, 16))), 1)
+
+    def test_reader_reads_but_never_writes(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "agents.db"
+        writer = Store(path)  # bleibt offen, wie die Sitzung neben der Fusszeile
+        self.addCleanup(writer.close)
+        writer.upsert_event(event("a", 16))
+        reader = Store.reader(path)
+        self.addCleanup(reader.close)
+        self.assertEqual(len(reader.events(date(2026, 11, 16), date(2026, 11, 16))), 1)
+        with self.assertRaises(sqlite3.OperationalError):
+            reader.upsert_event(event("b", 17))
+        with self.assertRaises(sqlite3.OperationalError):
+            reader.db.execute("INSERT INTO runs (agent, started_at) VALUES ('x', 'y')")
+        self.assertEqual(writer.runs(), [])
+        writer.upsert_event(event("b", 17))  # der Leser sperrt den Schreiber nicht
+        self.assertEqual(len(reader.events(date(2026, 11, 16), date(2026, 11, 17))), 2)
+
+    def test_reader_of_a_missing_file_creates_nothing(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "fehlt" / "agents.db"
+        with self.assertRaises(sqlite3.OperationalError):
+            Store.reader(path)
+        self.assertFalse(path.parent.exists())
 
 
 if __name__ == "__main__":

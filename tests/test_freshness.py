@@ -3,6 +3,7 @@
 import os
 import sqlite3
 import tempfile
+import threading
 import unittest
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -207,6 +208,25 @@ class TestStatusLine(FreshCase):
         closed = Store(":memory:")
         closed.close()
         self.assertEqual(freshness.status_line(closed, NOW), "Stand gerade nicht lesbar (Datenbank belegt)")
+
+    def test_read_status_of_a_missing_file(self) -> None:
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.assertEqual(freshness.read_status(folder / "fehlt.db", NOW), "Stand gerade nicht lesbar")
+        self.assertEqual(list(folder.iterdir()), [])  # keine Datei angelegt
+
+    def test_read_status_reads_beside_an_open_writer_in_another_thread(self) -> None:
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "agents.db"
+        writer = Store(path)  # bleibt offen, wie die Sitzung
+        self.addCleanup(writer.close)
+        freshness.record_ok(writer, HEARTBEAT, SERVICE, ago(seconds=30), "PID 4711")
+        freshness.record_ok(writer, CALENDAR, SERVICE, ago(minutes=2))
+        approved_week(writer)
+        seen: list[str] = []
+        thread = threading.Thread(target=lambda: seen.append(freshness.read_status(path, NOW)))
+        thread.start()
+        thread.join(5)
+        self.assertEqual(seen, [freshness.status_line(writer, NOW)])
+        self.assertEqual(seen, ["Kalender 2 Min"])
 
     def test_age_text(self) -> None:
         cases = {timedelta(seconds=-5): "<1 Min", timedelta(minutes=12): "12 Min", timedelta(hours=47): "47 Std",

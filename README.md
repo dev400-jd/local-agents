@@ -1168,7 +1168,10 @@ selbst erledigen; bisher füllt sie niemand. Je Termin und Art gibt es höchsten
 eine Aufgabe, daran erkennt der Planungs-Agent, was schon da ist.
 
 Andere Agenten greifen über `local_agents/store.py` zu (`Store().tasks(...)`,
-`set_status`, `start_run`). Direkt hineinsehen geht mit
+`set_status`, `start_run`). Nur lesen, etwa für eine Fußzeile in einem eigenen
+Thread, geht mit `Store.reader()`: Diese Verbindung (`mode=ro`) legt nichts an
+und schreibt nie; `freshness.read_status` öffnet sie dafür und schließt sie
+gleich wieder. Direkt hineinsehen geht mit
 `sqlite3 ~/.local/share/local-agents/agents.db "select * from tasks"`.
 
 Alle Dateien des Projekts (`agents.db`, `asana.db`, `search.db`) öffnet

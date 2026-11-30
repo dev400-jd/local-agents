@@ -209,6 +209,22 @@ class Store:
                 monday = day - timedelta(days=day.weekday())
                 self.mark_planned(monday, monday + timedelta(days=6))
 
+    @classmethod
+    def reader(cls, path: Path | str | None = None) -> "Store":
+        """Nur lesender Zugriff auf die bestehende Datei (``mode=ro``): legt kein Schema an und schreibt nie.
+
+        Fuer eine Anzeige in einem eigenen Thread neben dem Schreiber, etwa die
+        Fusszeile einer Oberflaeche: je Aufruf oeffnen und im selben Thread wieder
+        schliessen. Im WAL-Betrieb sperrt der Leser keinen Schreiber. Fehlt die
+        Datei, kommt sqlite3.OperationalError, und es entsteht keine; ein Versuch zu
+        schreiben gibt ebenfalls sqlite3.OperationalError.
+        """
+        path = db_path() if path is None else path
+        store = cls.__new__(cls)
+        store.db = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True, timeout=1.0)
+        store.db.row_factory = sqlite3.Row
+        return store
+
     def close(self) -> None:
         self.db.close()
 
