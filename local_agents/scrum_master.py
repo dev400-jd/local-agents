@@ -46,6 +46,7 @@ from local_agents.errors import guarded
 from local_agents.holidays import WEEKDAYS, is_public_holiday
 from local_agents.meeting_types import keyword_hint
 from local_agents.profile import Profile, ProfileError, load_profile
+from local_agents.runtime import run_model
 from local_agents.store import NOTE_DONE, NOTE_OPEN, NOTE_REMOVED, Store, StoryNote
 from local_agents.stories import STORY_HEADING, Story, load_features
 
@@ -179,7 +180,7 @@ class RemarkDeps:
 
 
 remark_agent = Agent(
-    deps_type=RemarkDeps, output_type=structured(Remarks), model_settings=MODEL_SETTINGS, retries=2
+    name=AGENT_NAME, deps_type=RemarkDeps, output_type=structured(Remarks), model_settings=MODEL_SETTINGS, retries=2
 )
 
 
@@ -304,7 +305,7 @@ class ScrumMaster:
         # Was woertlich in der Antwort steht, geht vor: Kuerzel und Tage liest der Code selbst.
         keys_in_answer = mentioned_stories(answer, stories)
         try:
-            remarks = remark_agent.run_sync(answer, deps=deps, model=self.model).output.remarks
+            remarks = run_model(remark_agent, answer, deps=deps, model=self.model).output.remarks
         except UnexpectedModelBehavior:
             remarks = []
         if not remarks:

@@ -18,6 +18,8 @@ from pydantic_ai import Agent, ModelRetry, NativeOutput, RunContext
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.ollama import OllamaProvider
 
+from local_agents.runtime import run_model
+
 MODEL_NAME = os.environ.get("LOCAL_AGENTS_MODEL", "gpt-oss:20b")
 OLLAMA_BASE_URL = os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
 # Kontextbudget ist 16K: Dateiinhalte werden gekuerzt, Antworten begrenzt.
@@ -71,7 +73,7 @@ def answer_with_notes(agent: Agent, question: str, deps, model) -> str:
     der Code formuliert. Er geht am Modell vorbei, weil kleine Modelle Listen
     beim Wiedergeben veraendern.
     """
-    output = agent.run_sync(question, model=model, deps=deps).output.rstrip()
+    output = run_model(agent, question, model=model, deps=deps).output.rstrip()
     return output + format_notes(deps.notes)
 
 
@@ -83,6 +85,7 @@ def format_notes(notes: dict[str, list[str]]) -> str:
 
 
 agent = Agent(
+    name="datei",
     deps_type=Deps,
     instructions=INSTRUCTIONS,
     model_settings=MODEL_SETTINGS,
@@ -122,7 +125,7 @@ def main(argv: list[str]) -> int:
     from local_agents.profile import load_profile
 
     root = Path(argv[2]) if len(argv) == 3 else Path.cwd()
-    result = agent.run_sync(argv[1], model=llm.model_for(load_profile(), "datei"), deps=Deps(root=root))
+    result = run_model(agent, argv[1], model=llm.model_for(load_profile(), "datei"), deps=Deps(root=root))
     print(result.output)
     return 0
 

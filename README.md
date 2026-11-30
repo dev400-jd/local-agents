@@ -270,6 +270,12 @@ Laufen ohne Ollama; ein geskriptetes Modell ersetzt das lokale Modell.
 .venv/bin/python -m unittest discover -s tests -v
 ```
 
+Ein Agent läuft immer über `runtime.run_model(agent, …)`, nie direkt über
+`agent.run_sync(…)`; ein Test sucht danach. Ohne Oberfläche ist das genau
+`run_sync`, mit ihr lässt sich der Lauf abbrechen und zeigt Schrittzeilen.
+Ausnahme ist nur die Messung (`eval_suites.py`). Jeder Agent trägt als `name`
+seinen Eintrag aus der Liste unter [Modell je Agent](#modell-je-agent).
+
 ## Agent ausführen
 
 Ollama muss das Modell mit 16K Kontext laden, siehe

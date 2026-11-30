@@ -69,6 +69,7 @@ from local_agents.asana_tasks import _words as _all_words
 from local_agents.db import connect
 from local_agents.errors import guarded, wants_help
 from local_agents.profile import Profile, ProfileError, load_profile
+from local_agents.runtime import run_model
 from local_agents.store import db_path
 
 AGENT_NAME = "asana_aktion"
@@ -177,7 +178,9 @@ class WishDeps:
     sections: list[str] = field(default_factory=list)
 
 
-wish_agent = Agent(deps_type=WishDeps, output_type=structured(Wish), model_settings=MODEL_SETTINGS, retries=2)
+wish_agent = Agent(
+    name=AGENT_NAME, deps_type=WishDeps, output_type=structured(Wish), model_settings=MODEL_SETTINGS, retries=2
+)
 
 
 @wish_agent.instructions
@@ -999,7 +1002,7 @@ def named_task(sentence: str, wish: Wish, state: ProjectState) -> Wish:
 
 def interpret(sentence: str, state: ProjectState, model) -> Wish:
     try:
-        return wish_agent.run_sync(sentence, deps=WishDeps([name for _, name in state.sections]), model=model).output
+        return run_model(wish_agent, sentence, deps=WishDeps([name for _, name in state.sections]), model=model).output
     except UnexpectedModelBehavior:
         return Wish(aktion=UNCLEAR)
 

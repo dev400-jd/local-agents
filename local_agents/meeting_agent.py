@@ -19,6 +19,7 @@ from local_agents.agent import MODEL_SETTINGS, structured
 from local_agents.holidays import WEEKDAYS
 from local_agents.meeting_types import BY_ID, MEETING_TYPES, OTHER_TYPE, keyword_hint
 from local_agents.profile import CUSTOMER, Profile
+from local_agents.runtime import run_model
 from local_agents.store import Brief, Store, StoredEvent, Task
 
 AGENT_NAME = "termin"
@@ -47,6 +48,7 @@ class MeetingDeps:
 # woertlich oder erfand Projektdetails; mit mittlerem bezieht es sie auf die
 # Rolle (9-20 s statt 2-10 s je Termin, gemessen 2026-11-15).
 meeting_agent = Agent(
+    name=AGENT_NAME,
     deps_type=MeetingDeps,
     output_type=structured(MeetingAnalysis),
     model_settings={**MODEL_SETTINGS, "max_tokens": 4096, "openai_reasoning_effort": "medium"},
@@ -139,8 +141,8 @@ def analyse(task: Task, event: StoredEvent, profile: Profile, store: Store, mode
     try:
         deps = MeetingDeps(event=event, profile=profile)
         try:
-            analysis = meeting_agent.run_sync(
-                "Ordne den Termin ein und nenne die Ergebnisse.", deps=deps, model=model
+            analysis = run_model(
+                meeting_agent, "Ordne den Termin ein und nenne die Ergebnisse.", deps=deps, model=model
             ).output
         except UnexpectedModelBehavior:
             # Das Modell liefert nichts Brauchbares: Stichwort im Titel oder "sonstiges",

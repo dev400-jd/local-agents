@@ -1,10 +1,13 @@
 """Tests fuer die Laufzeit der Modellaufrufe: Haken, Abbruch und Schrittmeldungen (nur FunctionModel)."""
 
 import asyncio
+import importlib
+import re
 import tempfile
 import threading
 import time
 import unittest
+from datetime import date
 from pathlib import Path
 from unittest import mock
 
@@ -292,6 +295,89 @@ class TestCancel(unittest.TestCase):
                     self.assertFalse(hooks.cancel())
                 self.assertTrue(hooks.cancelled)
                 self.assertIsNone(hooks.begin())  # der Befehl bleibt abgebrochen
+
+
+PACKAGE = Path(runtime.__file__).parent
+# Wo ``.run_sync(`` bleiben darf, und warum.
+DIRECT_RUN_SYNC = {
+    "runtime.py": "run_model selbst",
+    "eval_suites.py": "die Messung ruft die Agenten unveraendert auf; dort sind nie Haken gesetzt",
+}
+ANYIO = "to_thread.run_sync("  # anyio: ein Thread fuer blockierenden Code, kein Agent
+
+
+class TestCallSites(unittest.TestCase):
+    def test_no_direct_run_sync_left(self) -> None:
+        # Jeder Lauf eines Agenten geht ueber run_model, sonst bricht Esc ihn nicht ab und die Schrittzeile fehlt.
+        found = []
+        for path in sorted(PACKAGE.rglob("*.py")):
+            if path.name in DIRECT_RUN_SYNC:
+                continue
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                if re.search(r"\.run(_stream)?_sync\(", line) and ANYIO not in line:
+                    found.append(f"{path.relative_to(PACKAGE.parent)}:{number}: {line.strip()}")
+        self.assertEqual(found, [], "Statt agent.run_sync(...) bitte runtime.run_model(agent, ...) nehmen.")
+
+    def test_the_exceptions_still_exist(self) -> None:
+        for name in DIRECT_RUN_SYNC:
+            self.assertTrue((PACKAGE / name).is_file(), name)
+
+    def test_every_agent_has_the_name_of_its_model_entry(self) -> None:
+        agents = {}
+        for path in sorted(PACKAGE.glob("*.py")):
+            for variable in re.findall(r"^(\w+) = Agent\(", path.read_text(encoding="utf-8"), re.MULTILINE):
+                module = importlib.import_module(f"local_agents.{path.stem}")
+                agent = getattr(module, variable)
+                self.assertIsInstance(agent, Agent, f"{path.stem}.{variable}")
+                agents[f"{path.stem}.{variable}"] = agent.name
+        self.assertEqual(len(agents), 14, agents)
+        for where, name in agents.items():
+            self.assertIn(name, llm.AGENT_CLASSES, where)
+        self.assertEqual(sorted(agents.values()), sorted(llm.AGENT_CLASSES))  # je Eintrag genau ein Agent
+
+    def test_answers_with_notes_report_their_agent(self) -> None:
+        # Kalender-, Asana-, Planungs- und Status-Agent laufen ueber agent.answer_with_notes.
+        from local_agents import status_agent
+        from local_agents.agent import answer_with_notes
+
+        steps: list[Step] = []
+        deps = mock.Mock(notes={})
+        with runtime.hooks(RunHooks(on_event=steps.append)):
+            with mock.patch.object(status_agent.status_agent, "run_sync") as run_sync:
+                run_sync.return_value.output = "Als Nächstes: #1"
+                self.assertEqual(answer_with_notes(status_agent.status_agent, "Was jetzt?", deps, answering()), "Als Nächstes: #1")
+        self.assertEqual([(step.kind, step.agent) for step in steps], [(START, "status"), (DONE, "status")])
+
+
+class TestCancelledDraft(unittest.TestCase):
+    def test_a_cancelled_draft_saves_nothing(self) -> None:
+        from local_agents import message_agent
+        from local_agents.store import OPEN, Store
+        from tests.test_message import EVENT, PROFILE, TITLE
+
+        store = Store(":memory:")
+        self.addCleanup(store.close)
+        store.upsert_event(EVENT)
+        store.upsert_task("e", "verschieben", TITLE, "intern", date(2026, 11, 15), "planner")
+        task = store.tasks()[0]
+        requested = threading.Event()
+        steps: list[Step] = []
+        hooks = RunHooks(on_event=steps.append)
+
+        def work():
+            with runtime.hooks(hooks):
+                return message_agent.draft(task, EVENT, PROFILE, store, slow(requested))
+
+        thread, out = in_thread(work)
+        self.assertTrue(requested.wait(WAIT))
+        hooks.cancel()
+        thread.join(WAIT)
+        self.assertIsInstance(out.get("error"), RunCancelled)
+        again = store.tasks()[0]
+        self.assertEqual((again.status, again.result), (OPEN, ""))
+        run = store.runs()[0]
+        self.assertEqual((run["agent"], run["status"]), ("nachricht", "fehler"))
+        self.assertEqual([(step.kind, step.agent) for step in steps], [(START, "nachricht"), (REQUEST, "nachricht"), (CANCELLED, "nachricht")])
 
 
 if __name__ == "__main__":

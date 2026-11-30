@@ -344,7 +344,7 @@ class PlannerDeps:
         return self.now or datetime.combine(self.today, time.min)
 
 
-planner_agent = Agent(deps_type=PlannerDeps, model_settings=MODEL_SETTINGS, retries=2)
+planner_agent = Agent(name=AGENT_NAME, deps_type=PlannerDeps, model_settings=MODEL_SETTINGS, retries=2)
 
 
 @planner_agent.instructions

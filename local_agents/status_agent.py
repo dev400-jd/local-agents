@@ -234,7 +234,7 @@ class StatusDeps:
     item: StatusItem | None = None
 
 
-status_agent = Agent(deps_type=StatusDeps, model_settings=MODEL_SETTINGS)
+status_agent = Agent(name=AGENT_NAME, deps_type=StatusDeps, model_settings=MODEL_SETTINGS)
 
 
 @status_agent.instructions

@@ -44,6 +44,7 @@ from local_agents.dates import DAY_WORDS, mentioned_dates
 from local_agents.errors import guarded, wants_help
 from local_agents.holidays import WEEKDAYS
 from local_agents.profile import ProfileError, load_profile
+from local_agents.runtime import run_model
 
 AGENT_NAME = "asana_aufgaben"
 MAX_LISTED = 40
@@ -357,7 +358,9 @@ def adjusted(question: str, wanted: TaskFilter) -> TaskFilter:
     return wanted.model_copy(update=changes) if changes else wanted
 
 
-task_agent = Agent(deps_type=TaskDeps, output_type=structured(TaskFilter), model_settings=MODEL_SETTINGS, retries=3)
+task_agent = Agent(
+    name=AGENT_NAME, deps_type=TaskDeps, output_type=structured(TaskFilter), model_settings=MODEL_SETTINGS, retries=3
+)
 
 
 @task_agent.instructions
@@ -408,7 +411,7 @@ def answer(question: str, mirror: Mirror, model, now: datetime) -> str:
     today = now.astimezone().date()
     projects = sorted({project for task in tasks for project, _ in task.projects})
     try:
-        wanted = task_agent.run_sync(question, deps=TaskDeps(tasks, today, projects, question), model=model).output
+        wanted = run_model(task_agent, question, deps=TaskDeps(tasks, today, projects, question), model=model).output
     except UnexpectedModelBehavior:
         return (
             "Die Frage konnte ich nicht in einen Filter übersetzen. Versuch es mit einer klaren Angabe, etwa: "

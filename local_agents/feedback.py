@@ -29,6 +29,7 @@ from local_agents.agent import MODEL_SETTINGS, structured
 from local_agents.dates import mentioned_dates
 from local_agents.holidays import WEEKDAYS
 from local_agents.profile import Profile
+from local_agents.runtime import run_model
 from local_agents.store import IN_PROGRESS, OPEN, REJECTED, Store, Task
 
 AGENT_NAME = "rueckmeldung"
@@ -79,7 +80,7 @@ class Outcome:
 
 
 feedback_agent = Agent(
-    deps_type=FeedbackDeps, output_type=structured(Feedback), model_settings=MODEL_SETTINGS, retries=2
+    name=AGENT_NAME, deps_type=FeedbackDeps, output_type=structured(Feedback), model_settings=MODEL_SETTINGS, retries=2
 )
 
 
@@ -228,7 +229,7 @@ def handle(answer: str, store: Store, profile: Profile, today: date, model) -> O
     try:
         tasks = store.tasks((OPEN, IN_PROGRESS))
         deps = FeedbackDeps(today=today, tasks=tasks)
-        feedback = feedback_agent.run_sync(answer, deps=deps, model=model).output
+        feedback = run_model(feedback_agent, answer, deps=deps, model=model).output
         outcome = apply(checked(feedback, tasks, answer, today), tasks, store, profile, today)
     except BaseException:
         store.finish_run(run_id, "fehler")

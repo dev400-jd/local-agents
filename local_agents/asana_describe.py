@@ -32,6 +32,7 @@ from pydantic_ai.exceptions import UnexpectedModelBehavior
 from local_agents import search
 from local_agents.agent import MODEL_SETTINGS
 from local_agents.checks import invented_numbers
+from local_agents.runtime import run_model
 from local_agents.search import DOCUMENT, Embedder, Index, Passage
 
 AGENT_NAME = "asana_beschreibung"
@@ -174,7 +175,7 @@ def material_text(deps: DescribeDeps) -> str:
     return "\n\n".join(blocks)
 
 
-describe_agent = Agent(deps_type=DescribeDeps, model_settings=MODEL_SETTINGS, retries=3)
+describe_agent = Agent(name=AGENT_NAME, deps_type=DescribeDeps, model_settings=MODEL_SETTINGS, retries=3)
 
 
 @describe_agent.instructions
@@ -280,7 +281,7 @@ def draft(
     material, total = choose_material(index, document, task, budget, embedder)
     deps = DescribeDeps(task, document, material, index.key_prefixes())
     try:
-        text = describe_agent.run_sync("Schreibe die Beschreibung.", deps=deps, model=model).output
+        text = run_model(describe_agent, "Schreibe die Beschreibung.", deps=deps, model=model).output
     except UnexpectedModelBehavior as exc:
         raise NoDescription(
             f"Aus „{document}“ hat das Modell keine belegte Beschreibung geliefert. Nichts geändert."

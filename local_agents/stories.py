@@ -36,6 +36,7 @@ from local_agents import llm
 from local_agents.agent import MODEL_SETTINGS, structured
 from local_agents.errors import guarded
 from local_agents.profile import Profile, ProfileError, load_profile
+from local_agents.runtime import run_model
 
 AGENT_NAME = "stories"
 INDEX_FILE = "stories-index.json"
@@ -163,7 +164,7 @@ class OutlineDeps:
 
 
 outline_agent = Agent(
-    deps_type=OutlineDeps, output_type=structured(OutlineAnalysis), model_settings=MODEL_SETTINGS, retries=2
+    name=AGENT_NAME, deps_type=OutlineDeps, output_type=structured(OutlineAnalysis), model_settings=MODEL_SETTINGS, retries=2
 )
 
 
@@ -210,8 +211,8 @@ def model_stories(sections: list[Section], model) -> set[int]:
     if not sections:
         return set()
     try:
-        result = outline_agent.run_sync(
-            "Welche Ueberschriften sind Stories?", deps=OutlineDeps(sections), model=model
+        result = run_model(
+            outline_agent, "Welche Ueberschriften sind Stories?", deps=OutlineDeps(sections), model=model
         )
     except UnexpectedModelBehavior:
         return set()

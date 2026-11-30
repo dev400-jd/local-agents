@@ -42,6 +42,7 @@ from local_agents.errors import guarded
 from local_agents.holidays import WEEKDAYS
 from local_agents.planner_agent import ANNOUNCE, ASK, DECLINE, MOVE, parse_move_title
 from local_agents.profile import Profile, ProfileError, load_profile
+from local_agents.runtime import run_model
 from local_agents.store import DISCARDED, DONE, IN_PROGRESS, OPEN, REJECTED, Store, StoredEvent, Task
 
 AGENT_NAME = "nachricht"
@@ -238,7 +239,7 @@ class MessageDeps:
     change: str = ""  # sein Aenderungswunsch
 
 
-message_agent = Agent(deps_type=MessageDeps, model_settings=MODEL_SETTINGS, retries=3)
+message_agent = Agent(name=AGENT_NAME, deps_type=MessageDeps, model_settings=MODEL_SETTINGS, retries=3)
 
 
 @message_agent.instructions
@@ -290,7 +291,7 @@ def write(request: Request, preferences: list[str], model, previous: str = "", c
     """Laesst das Modell den Entwurf schreiben; scheitert es, gilt die Vorlage."""
     deps = MessageDeps(request, preferences, previous, change)
     try:
-        text = message_agent.run_sync("Schreibe die Nachricht.", deps=deps, model=model).output
+        text = run_model(message_agent, "Schreibe die Nachricht.", deps=deps, model=model).output
     except UnexpectedModelBehavior:
         return Draft(template(request), TEMPLATE)
     return Draft(text, MODEL)

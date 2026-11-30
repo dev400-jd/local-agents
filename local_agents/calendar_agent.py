@@ -48,6 +48,7 @@ class CalendarDeps:
 
 
 calendar_agent = Agent(
+    name="kalender",
     deps_type=CalendarDeps,
     model_settings=MODEL_SETTINGS,
     retries=2,

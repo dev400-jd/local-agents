@@ -43,7 +43,7 @@ class AsanaDeps:
     notes: dict[str, list[str]] = field(default_factory=dict)
 
 
-asana_agent = Agent(deps_type=AsanaDeps, model_settings=MODEL_SETTINGS, retries=2)
+asana_agent = Agent(name="asana", deps_type=AsanaDeps, model_settings=MODEL_SETTINGS, retries=2)
 
 
 @asana_agent.instructions

@@ -46,6 +46,7 @@ from local_agents.asana_mirror import Mirror, mirror_path
 from local_agents.checks import invented_numbers
 from local_agents.errors import explain, guarded
 from local_agents.profile import ProfileError, load_profile
+from local_agents.runtime import run_model
 from local_agents.search import DOCUMENT, REMARK, STORY, Embedder, Index, Passage
 from local_agents.store import Store
 
@@ -465,7 +466,7 @@ def facts(deps: AskDeps) -> str:
     return "\n\n".join(part for part in parts if part)
 
 
-ask_agent = Agent(deps_type=AskDeps, model_settings=MODEL_SETTINGS, retries=3)
+ask_agent = Agent(name=AGENT_NAME, deps_type=AskDeps, model_settings=MODEL_SETTINGS, retries=3)
 
 
 @ask_agent.instructions
@@ -621,7 +622,7 @@ class Conversation:
             deps = AskDeps(selection, question, list(self.history), self.index.key_prefixes())
             run = self.store.start_run(AGENT_NAME) if self.store else None
             try:
-                text = ask_agent.run_sync(question, deps=deps, model=self.model).output
+                text = run_model(ask_agent, question, deps=deps, model=self.model).output
                 answer = Answer(text, MODEL, selection)
             except UnexpectedModelBehavior:
                 answer = Answer(fallback_text(selection), FALLBACK, selection)
