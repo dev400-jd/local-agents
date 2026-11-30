@@ -26,7 +26,9 @@ lesbar), steht ein Hinweis da, und die Sitzung geht weiter. Je Sitzung steht
 ein Lauf ``einstieg`` im Protokoll.
 
 Ein- und Ausgabe laufen ueber einen schmalen Kanal (``Channel``): ``say``,
-``ask_text``, ``choose`` und ``approve``. Eine Freigabe ist eine Karte mit
+``problem`` (Hinweis zu einem Fehler, im Terminal wie ``say``), ``ask_text``,
+``choose`` und ``approve``. Jede Tagesansicht geht zusaetzlich an ``on_view``,
+falls gesetzt (etwa fuer ein Panel einer Oberflaeche). Eine Freigabe ist eine Karte mit
 festen Woertern je Option, denn "a" heisst bei einer Nachricht "ablehnen", bei
 Anhaengen dagegen "alle". Ohne Terminal (Ein- oder Ausgabe umgeleitet) lehnt
 der Kanal jede Freigabe ab, auch beim Aufruf ``python -m local_agents.session``.
@@ -144,6 +146,10 @@ class Channel(Protocol):
 
     def say(self, text: str) -> None: ...
 
+    def problem(self, text: str) -> None:
+        """Hinweis zu einem Fehler; die Sitzung geht weiter (im Terminal wie say)."""
+        ...
+
     def ask_text(self, prompt: str) -> str:
         """Freier Text; EOFError am Ende der Eingabe."""
         ...
@@ -197,6 +203,9 @@ class TerminalChannel:
     def say(self, text: str) -> None:
         # Alles, was auf den Schirm kommt, ohne Steuerzeichen: Auch Modell und Asana koennen fremden Text enthalten.
         self.out(day.clean(text, keep_newlines=True))
+
+    def problem(self, text: str) -> None:
+        self.say(text)
 
     def ask_text(self, prompt: str) -> str:
         return self.ask(prompt)
@@ -417,8 +426,10 @@ class Session:
         conversation: Callable[["Session"], ask.Conversation] = live_conversation,
         stories: Callable[[Profile], list] = scrum_master.all_stories,
         journal: Callable[[], Journal] = Journal,
+        on_view: Callable[[day.DayView], None] | None = None,
     ) -> None:
         self.channel, self.now, self.store, self.profile = channel, now, store, profile
+        self.on_view = on_view  # bekommt jede Tagesansicht (/heute), etwa fuer ein Panel; im Terminal leer
         self.model_for = model_for
         self.fetch, self.mirror, self.status_line = fetch, mirror, status_line
         self.copy, self.asana_tools, self.conversation, self.stories = copy, asana, conversation, stories
@@ -468,7 +479,7 @@ class Session:
         except KeyboardInterrupt:
             self.channel.say("Abgebrochen.")
         except Exception as exc:
-            self.channel.say(problem_text(exc))
+            self.channel.problem(problem_text(exc))
         return True
 
     def dispatch(self, text: str) -> Callable[[], object]:
@@ -501,6 +512,8 @@ class Session:
         view = day.build(now, self.store, self.profile, fetch=self.fetch, mirror=self.mirror, status_line=self.status_line)
         self.synced_at = now
         self.channel.say("\n".join(day.lines(view)))
+        if self.on_view is not None:
+            self.on_view(view)
 
     def next_card(self, argument: str = "") -> None:
         """Die naechste offene Aufgabe als Karte; Aufgaben, die fuer spaeter zurueckgelegt sind, nicht."""
@@ -527,7 +540,7 @@ class Session:
         except Exception as exc:
             # Scheitert das Modell (Ollama aus, Freigabe fehlt), kaeme Enter sonst immer wieder zu dieser Karte.
             self.later.add(item.task.id)
-            self.channel.say(problem_text(exc))
+            self.channel.problem(problem_text(exc))
             self.channel.say(f"#{item.task.id} zurückgelegt; Enter zeigt die nächste Aufgabe, nach einem neuen Start ist sie wieder dabei.")
 
     def message_card(self, item: StatusItem) -> None:

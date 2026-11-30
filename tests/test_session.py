@@ -18,7 +18,7 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart  # noqa: 
 from pydantic_ai.models.function import AgentInfo, FunctionModel  # noqa: E402
 
 from local_agents import agent as defaults  # noqa: E402
-from local_agents import ask, llm, message_agent, session  # noqa: E402
+from local_agents import ask, day, llm, message_agent, runtime, session  # noqa: E402
 from local_agents.asana_actions import ATTACH_HINT, ATTACH_QUESTION, EXECUTE_QUESTION, Journal  # noqa: E402
 from local_agents.asana_describe import NoDescription  # noqa: E402
 from local_agents.asana_source import AsanaAccessError  # noqa: E402
@@ -250,6 +250,62 @@ class TestMessageCard(SessionCase):
         self.assertEqual(self.copied, [])
         self.assertEqual(self.text().count(session.REFUSED), 2)
         self.assertEqual(len(self.store.runs_of(("freigabe",))), 1)  # nur die aus setUp
+
+    def test_a_cancelled_command_sets_the_card_aside_and_saves_nothing(self) -> None:
+        # Haken, wie sie eine Oberflaeche je Befehl setzt; schon abgebrochen: Das Modell wird nicht gefragt.
+        hooks = runtime.RunHooks()
+        hooks.cancel()
+        with runtime.hooks(hooks):
+            self.run_session("", "/ende")
+        move = self.task(MOVE)
+        self.assertEqual((move.status, move.result, self.copied), (OPEN, "", []))
+        self.assertIn(runtime.NOT_STARTED, self.printed)
+        self.assertIn(f"#{move.id} zurückgelegt; Enter zeigt die nächste Aufgabe", self.text())
+        self.assertEqual(self.store.runs_of(("nachricht",))[0]["status"], "fehler")
+        self.assertEqual(self.store.runs_of(("einstieg",))[0]["status"], "ok")
+
+
+class Recording(session.TerminalChannel):
+    """Terminal-Kanal, der Hinweise zu Fehlern zusaetzlich mitschreibt."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.problems: list[str] = []
+
+    def problem(self, text: str) -> None:
+        self.problems.append(text)
+        super().problem(text)
+
+
+class TestChannelHooks(SessionCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.plan(STEERING)
+
+    def test_on_view_gets_the_day_view(self) -> None:
+        views: list = []
+        self.run_session("/ende", on_view=views.append)
+        self.assertEqual(len(views), 1)
+        self.assertIsInstance(views[0], day.DayView)
+        self.assertEqual(views[0].now, NOW)
+        views.clear()
+        self.run_session("/heute", "/aufgaben", "/ende", on_view=views.append)
+        self.assertEqual(len(views), 2)  # Start und /heute, nicht /aufgaben
+
+    def test_problems_go_through_channel_problem(self) -> None:
+        self.models["nachricht"] = failing()
+        printed_before: list[str] = []
+        plain = session.TerminalChannel(Script("", "/ende"), printed_before.append, discard=lambda: None)
+        session.Session(plain, lambda: NOW, self.store, self.profile, self.model_for, fetch=self.fetch, mirror=None,
+                        copy=lambda text: True).run()
+        self.store.set_status(self.task(MOVE).id, OPEN, "")
+        channel = Recording(Script("", "/ende"), self.printed.append, discard=lambda: None)
+        session.Session(channel, lambda: NOW, self.store, self.profile, self.model_for, fetch=self.fetch, mirror=None,
+                        copy=lambda text: True).run()
+        self.assertEqual(len(channel.problems), 1)
+        self.assertTrue(channel.problems[0].startswith("Das Sprachmodell antwortet nicht"), channel.problems[0])
+        self.assertEqual(self.printed, printed_before)  # im Terminal genau wie vorher
+        self.assertIn(channel.problems[0], self.printed)
 
 
 class TestOtherCards(SessionCase):

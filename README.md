@@ -240,6 +240,10 @@ Was der Code dabei festhält:
 
 Grenzen: Die Sitzung ist eine einfache Eingabeschleife im Terminal; eine
 Oberfläche mit Verlauf und Freigabe-Karten soll auf demselben Kern folgen.
+Dafür hat der Kern schon die Anschlüsse: Hinweise zu Fehlern gehen über
+`Channel.problem` (im Terminal wie jede andere Ausgabe), jede Tagesansicht
+zusätzlich an `on_view`, und Modellaufrufe lassen sich über
+`runtime.RunHooks` abbrechen und melden ihre Schritte.
 Freier Text geht immer an das Gespräch, eine Weiterleitung an andere Agenten
 gibt es noch nicht. Den Tagesabschluss fragt die Sitzung nicht von selbst ab.
 
