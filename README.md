@@ -103,15 +103,18 @@ Code die Datenbank vor jedem Lesen der Aufgaben mit dem Kalender ab, siehe
 
 ## Mein Tag: der Einstieg
 
-Vorher einmal: [Einrichtung](#einrichtung) mit dem Extra `calendar`.
+Vorher einmal: [Einrichtung](#einrichtung) mit den Extras `calendar` und `ui`.
 
 ```bash
-.venv/bin/python -m local_agents          # Mein Tag: Tagesansicht, dann Aufgabe für Aufgabe
-.venv/bin/python -m local_agents heute    # nur die Tagesansicht, ohne Modell und ohne Rückfrage
+.venv/bin/python -m local_agents            # Mein Tag im Vollbild: Tagesansicht, dann Aufgabe für Aufgabe
+.venv/bin/python -m local_agents --einfach  # dieselbe Sitzung als einfache Eingabe, ohne Vollbild
+.venv/bin/python -m local_agents heute      # nur die Tagesansicht, ohne Modell und ohne Rückfrage
 ```
 
 „Mein Tag“ verbindet die Schritte oben zu einer Sitzung im Terminal
-(`local_agents/session.py`). Sie beginnt mit der Tagesansicht:
+(`local_agents/session.py`). Im Vollbild ([Vollbild-Oberfläche](#vollbild-oberfläche))
+und in der einfachen Eingabe ist es dieselbe Sitzung mit denselben Befehlen und
+Karten. Sie beginnt mit der Tagesansicht:
 
 ```text
 Mein Tag · Mo 30.11.2026, 08:00 Uhr
@@ -190,7 +193,7 @@ Danach:
   nichts, nach einem neuen Start ist die Aufgabe wieder dabei. Ein Befehl wie
   `/ende` an einer Karte oder ein einzelner Buchstabe, der dort nichts
   bedeutet (etwa `e` an einem Entwurf), ist nie ein Änderungswunsch: Die Karte
-  fragt noch einmal, Strg+C bricht sie ab.
+  fragt noch einmal. Strg+C bricht sie ab (im Vollbild legt Esc sie beiseite).
 - **Freier Text** ist eine Frage an den [Gesprächs-Agenten](#gesprächs-agent),
   auch eine Listenfrage zu Asana. Er liest nur; das Gespräch behält seinen
   Verlauf, solange die Sitzung läuft. Den Suchindex gleicht es beim ersten
@@ -229,7 +232,8 @@ Was der Code dabei festhält:
   übernimmt keinen Entwurf.
 - **Vorgetippte Tasten zählen nicht:** Vor jeder Freigabe verwirft die Sitzung,
   was getippt wurde, während etwa das Modell noch schrieb; ein zweites Enter
-  übernimmt also keinen Entwurf, den du noch nicht gesehen hast.
+  übernimmt also keinen Entwurf, den du noch nicht gesehen hast. Im Vollbild
+  sorgen Tastenschutz und Fokus dafür (siehe unten).
 - **Fremder Text ohne Steuerzeichen:** Was auf den Schirm kommt (Termintitel,
   Asana, Antworten des Modells), erscheint ohne Escape-Folgen.
 - **Fehler beenden die Sitzung nicht:** Läuft Ollama nicht, fehlt eine
@@ -240,21 +244,117 @@ Was der Code dabei festhält:
   sie ohne Modell. Strg+C bricht den laufenden Befehl ab.
 - Je Sitzung steht ein Lauf `einstieg` im Protokoll der Agenten-Datenbank.
 
-Grenzen: Die Sitzung ist eine einfache Eingabeschleife im Terminal; eine
-Oberfläche mit Verlauf und Freigabe-Karten soll auf demselben Kern folgen.
-Dafür hat der Kern schon die Anschlüsse: Hinweise zu Fehlern gehen über
-`Channel.problem` (im Terminal wie jede andere Ausgabe), jede Tagesansicht
-zusätzlich an `on_view`, und Modellaufrufe lassen sich über
-`runtime.RunHooks` abbrechen und melden ihre Schritte.
-Freier Text geht immer an das Gespräch, eine Weiterleitung an andere Agenten
-gibt es noch nicht. Den Tagesabschluss fragt die Sitzung nicht von selbst ab.
+### Vollbild-Oberfläche
+
+`python -m local_agents` öffnet „Mein Tag“ im Vollbild (`local_agents/tui.py`,
+gebaut mit [Textual](https://textual.textualize.io/)), wenn das Extra `ui`
+installiert ist und Ein- und Ausgabe an einem Terminal hängen. Fehlt das Extra,
+läuft dieselbe Sitzung als einfache Eingabe, mit dem Hinweis
+`pip install -e '.[ui]'`; `--einfach` wählt sie ausdrücklich.
+
+```text
+ Mein Tag · Mo 30.11.2026, 08:00 Uhr                 ▕ Heute · Mo 30.11.
+ Dienst aus · Kalender 2 Min · Asana 3 Min           ▕
+ Modell: gpt-oss:20b lokal                           ▕ Termine
+ …                                                   ▕ 09:00 Daily · Intern
+ › Enter: nächste Aufgabe                            ▕ 14:00 Steuerkreis intern
+                                                     ▕
+ #2 Nachricht an Muster, Erika: Steuerkreis intern … ▕ Jetzt dran
+ ● nachricht · gpt-oss:20b lokal · 6,2 s             ▕ heute fällig
+ Hallo Erika, …                                      ▕  #2 Nachricht an Muster, …
+ ╭─ Freigabe ──────────────────────────────────────╮ ▕
+ │ Entwurf freigeben? Ein Änderungswunsch: einfach │ ▕ Entwürfe warten (1)
+ │ lostippen oder Tab.                             │ ▕  #2 Steuerkreis intern
+ │  Übernehmen Enter/j   Später s   Verwerfen n  … │ ▕
+ │ Taste wählt vor · Enter bestätigt · Tab: …      │ ▕ Asana
+ ╰─────────────────────────────────────────────────╯ ▕ kein Spiegel
+ ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Karte offen: Tab oder Esc wechselt zur Karte
+ ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁
+ ● gpt-oss:20b lokal   Dienst aus · Kalender 2 Min       1 Entwurf wartet · Karte offen · ? Hilfe
+```
+
+- **Links der Verlauf:** was die Sitzung sagt, deine Eingaben (`›`), eine
+  Zeile je Modelllauf und die Karten. Die Schrittzeile nennt nur Agent,
+  Modell, wo es läuft, Dauer, Zahl der Anfragen und Namen der Werkzeuge, nie
+  Inhalte: `◐` läuft, `●` fertig, `✕` abgebrochen oder Fehler. Ein Fehler
+  steht als Kasten „Problem“ mit Abhilfe da; die Sitzung geht weiter.
+- **Rechts das Panel „Heute“:** Termine (vorbei: blass, gerade: `▸`), was
+  jetzt dran ist nach Dringlichkeit, wartende Entwürfe, Asana und „N später“.
+  Es steht ab 100 Spalten von selbst da; Strg+T schaltet es ein oder aus.
+- **Unten die Eingabe und die Fußzeile:** links das Modell (grün lokal; in
+  Warnfarbe mit ☁, wenn ein Agent außerhalb des Rechners läuft, und während
+  eines Laufs dessen Agent und Modell), in der Mitte der Stand der Daten (alle
+  30 Sekunden und nach jedem Befehl, über eine eigene, nur lesende Verbindung
+  zur Datenbank), rechts was offen ist.
+
+| Taste | Wirkung |
+|---|---|
+| Enter | senden; auf leerer Zeile die nächste Aufgabe als Karte |
+| Esc | bricht einen laufenden Modellaufruf ab · legt eine Karte beiseite · leert die Eingabe |
+| Strg+C | wie Esc, solange nichts mit der Maus markiert ist (sonst kopiert es) |
+| ↑ / ↓ | frühere Eingaben dieser Sitzung (nur im Speicher, nie in einer Datei) |
+| Tab | Befehl vervollständigen (`/pl` → `/plan`); an einer Karte eigener Text |
+| Bild ↑ / Bild ↓ | im Verlauf blättern |
+| Strg+P | Befehle suchen, deutsch |
+| Strg+T | Panel „Heute“ ein/aus |
+| `?` | Hilfe (auf leerer Zeile; auch `/hilfe`) |
+| Strg+D auf leerer Zeile, `/ende`, Strg+Q | beenden |
+
+Was die Oberfläche dabei festhält:
+
+- **An Karten zählen nur Tasten, Asana nur mit `j`:** Eine Karte liest, was
+  du tippst, wie das Terminal eine Zeile. Eine Taste wählt vor (die Option ist
+  hervorgehoben), erst Enter entscheidet; Enter allein nimmt die Vorgabe der
+  Karte (beim Entwurf „übernehmen“, beim Plan „passt“, bei Asana nichts).
+  Asana führt nur `j` und Enter aus; ein `j` mitten in einem Satz, die
+  Leertaste oder ein Mausklick entscheiden nichts. ← und → wechseln die Wahl.
+  Wo die Karte eigenen Text nimmt (Änderungswunsch, Plan, Anhänge), wird
+  Getipptes, das zu keiner Option passt, zum Text in der Eingabe; Tab tut
+  dasselbe. Esc legt die Karte beiseite und entscheidet nichts: Der Entwurf
+  bleibt gespeichert, der Plan wartet, Asana bleibt unverändert.
+- **Tastenschutz:** Eine Karte nimmt Tasten erst 0,3 Sekunden, nachdem sie den
+  Fokus bekommen hat; jede frühere Taste verlängert die Sperre. Den Fokus nimmt
+  sie sich nur, wenn die Eingabe leer ist und gerade niemand tippt. Wer beim
+  Erscheinen der Karte schreibt, schreibt in der Eingabe weiter; Tab oder Esc
+  wechselt zur Karte, das Angefangene liegt so lange beiseite und steht danach
+  wieder in der Eingabe.
+- **Eingaben während der Arbeit:** Eine Zeile, die du abschickst, während ein
+  Befehl läuft, wird eingereiht (`⧗ wartet`) und geht ab, sobald die Sitzung
+  bereit ist. Kommt vorher eine Karte, geht sie nie an die Karte und auch
+  danach nicht von selbst ab (↑ holt sie zurück); nach Esc steht sie wieder in
+  der Eingabe. Enter auf leerer Zeile während der Arbeit holt keine Karte.
+- **Esc bricht Modellaufrufe ab:** Die Antwort des Modells wird verworfen,
+  gespeichert wird nichts, und weitere Modellaufrufe desselben Befehls starten
+  nicht. Ollama und die OpenAI-API brechen sofort ab; beim Claude-Abo endet die
+  laufende Anfrage erst von selbst, ihre Antwort wird verworfen. Fragte der
+  Schritt gar kein Modell (Kalender, Asana, Suche), läuft er zu Ende, und die
+  Zeile „Esc: Dieser Schritt fragt kein Modell“ sagt das; ein Modell fragt
+  dieser Befehl danach nicht mehr.
+- **Fremder Text bleibt Text:** Termintitel, Asana, Antworten und Ausgaben von
+  Bibliotheken erscheinen ohne Steuerzeichen und werden nie als Markup gelesen.
+- **Beenden:** Strg+Q schließt sofort; läuft noch ein Schritt, wartet das
+  Programm bis zu 10 Sekunden und sagt das. Wird gerade nach einem `j` in Asana
+  geschrieben, wartet es, bis Asana und Protokoll fertig sind.
+
+Grenzen: Die Eingabe ist einzeilig (Strg+J tut nichts), Schritte lassen sich
+nicht aufklappen, und der Verlauf geht mit dem Programm zu Ende (keine
+Mitschrift in einer Datei, kein `--weiter`). Antworten kommen in einem Stück,
+nicht Wort für Wort. Strg+C kopiert Markiertes über OSC 52, das Terminal.app
+nicht kennt; Entwürfe legt „übernehmen“ weiter mit `pbcopy` in die
+Zwischenablage. Freier Text geht immer an das Gespräch, eine Weiterleitung an
+andere Agenten gibt es noch nicht. Den Tagesabschluss fragt die Sitzung nicht
+von selbst ab.
 
 ## Einrichtung
 
 ```bash
 python3 -m venv .venv
-.venv/bin/pip install -e '.[calendar]'
+.venv/bin/pip install -e '.[calendar,ui]'
 ```
+
+Das Extra `ui` bringt Textual für die [Vollbild-Oberfläche](#vollbild-oberfläche)
+von „Mein Tag“; ohne es läuft „Mein Tag“ als einfache Eingabe.
 
 Das Extra `calendar` bringt EventKit (nur macOS): „Mein Tag“, `/plan`, der
 Planungs-Agent und der Hintergrunddienst lesen darüber den Kalender. Ohne es

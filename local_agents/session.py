@@ -1,6 +1,6 @@
 """Mein Tag: die Sitzung im Terminal, die durch den Tag fuehrt.
 
-Aufruf: python -m local_agents
+Aufruf: python -m local_agents (Vollbild, tui.py) oder python -m local_agents --einfach
 
 Zuerst steht die Tagesansicht da (day.py). Danach:
 
@@ -32,7 +32,7 @@ falls gesetzt (etwa fuer ein Panel einer Oberflaeche). Eine Freigabe ist eine Ka
 festen Woertern je Option, denn "a" heisst bei einer Nachricht "ablehnen", bei
 Anhaengen dagegen "alle". Ohne Terminal (Ein- oder Ausgabe umgeleitet) lehnt
 der Kanal jede Freigabe ab, auch beim Aufruf ``python -m local_agents.session``.
-Eine spaetere Oberflaeche braucht nur einen weiteren Kanal.
+Die Vollbild-Oberflaeche ist ein weiterer Kanal (tui_channel.py); die Sitzung bleibt dieselbe.
 """
 
 import re

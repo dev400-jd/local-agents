@@ -6,6 +6,7 @@ zum Einsetzen, langsame Modelle warten auf ein threading.Event.
 """
 
 import asyncio
+import contextlib
 import io
 import os
 import tempfile
@@ -872,6 +873,13 @@ class TestTexts(unittest.TestCase):
         self.assertTrue(text.startswith("☁ ") and text.endswith("Inhalte verlassen den Rechner"), text)
         text, cloud = tui.model_badge(Profile(models={"fragen": "gpt-oss:120b-cloud"}))
         self.assertEqual((text, cloud), ("● gpt-oss:20b lokal · ☁ 1 Agent außerhalb", True))
+
+    @unittest.skipUnless(HAS_TEXTUAL, "Textual fehlt")
+    def test_more_than_one_argument_shows_the_call(self) -> None:
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(tui.main(["local_agents", "zuviel"], profile=PROFILE), 2)
+        self.assertIn("Aufruf:", err.getvalue())
 
     @unittest.skipUnless(HAS_TEXTUAL, "Textual fehlt")
     def test_help_lists_every_command(self) -> None:
