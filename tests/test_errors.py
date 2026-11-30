@@ -22,10 +22,12 @@ from pydantic_ai.exceptions import (
     ModelRateLimitError,
     ModelRequestTimeout,
     ModelTimeoutError,
+    RunCancelled,
+    RunTimedOut,
     UserError,
 )
 
-from local_agents import errors
+from local_agents import errors, runtime
 from local_agents.profile import Profile, ProfileError
 
 
@@ -73,6 +75,16 @@ class TestExplain(unittest.TestCase):
         circular = ImportError("cannot import name 'x' from partially initialized module 'y'")
         for exc in (KeyError("x"), TypeError("y"), UserError("z"), sqlite3.OperationalError("no such table"), circular):
             self.assertIsNone(errors.explain(exc), exc)
+
+    def test_a_cancel_is_explained(self) -> None:
+        # Esc in der Oberflaeche: kein „Unerwarteter Fehler“, und es steht da, dass nichts gespeichert ist.
+        for exc in (RunCancelled("x"), RunTimedOut("x")):
+            text = errors.explain(exc)
+            self.assertTrue(text.startswith("Abgebrochen:"), text)
+            self.assertIn("gespeichert wurde nichts", text)
+        # Kam der Abbruch, bevor das Modell gefragt wurde, ist auch keine Antwort verworfen.
+        self.assertEqual(errors.explain(RunCancelled(runtime.NOT_STARTED)), runtime.NOT_STARTED)
+        self.assertNotIn("Antwort", runtime.NOT_STARTED)
 
     def test_problem_separates_text_and_remedy(self) -> None:
         found = errors.problem(ModelConnectionError("gpt-oss:20b", "Connection error."))

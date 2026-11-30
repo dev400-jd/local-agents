@@ -6,7 +6,8 @@ Zwei Funktionen fuer alle Einstiege:
   hilft), sonst None. Bekannt sind die Fehler des Sprachmodells (Ollama laeuft
   nicht, Modell fehlt, Schluessel fehlt oder ist falsch, Anmeldung beim Abo
   fehlt, Drosselung, Kontingent bzw. Limit des Abos, zu grosse Anfrage, keine
-  brauchbare Antwort der claude-CLI), ein fehlendes Paket, eine gesperrte
+  brauchbare Antwort der claude-CLI), ein abgebrochener Modelllauf (Esc in der
+  Oberflaeche, runtime.py), ein fehlendes Paket, eine gesperrte
   Datenbank und die eigenen Fehler des Projekts (Profil, Freigabe fuer
   Cloud-Modelle, Anmeldung beim ChatGPT-Abo, Schluesselbund, Kalender, Asana,
   Telegram), die ihren deutschen Text schon mitbringen.
@@ -39,9 +40,11 @@ from pydantic_ai.exceptions import (
     ModelRateLimitError,
     ModelRequestTimeout,
     ModelTimeoutError,
+    RunCancelled,
 )
 
 from local_agents.claude_abo import ClaudeCliError
+from local_agents.runtime import NOT_STARTED
 
 DEBUG_ENV = "LOCAL_AGENTS_DEBUG"
 # So markiert die Cloud-Huelle (llm.CloudModel) einen Fehler mit dem Konto, ueber das die Anfrage lief.
@@ -49,6 +52,8 @@ ACCOUNT_ATTR = "llm_account"
 LOCAL = "ollama"  # Konto des lokalen Ollama
 DEBUG_HINT = f"Einzelheiten mit {DEBUG_ENV}=1."
 HELP = ("-h", "--help", "--hilfe", "hilfe")
+# Ein Modelllauf, den der Nutzer abgebrochen hat (runtime.py); die Aufrufstellen speichern erst nach der Antwort.
+CANCELLED = "Abgebrochen: Die Antwort des Modells ist verworfen, gespeichert wurde nichts."
 
 
 @dataclass(frozen=True)
@@ -212,6 +217,10 @@ def problem(exc: BaseException) -> Problem | None:
     """Der Hinweis zu einem bekannten Fehler; None bei einem unbekannten."""
     if isinstance(exc, ModelAPIError):
         return _model_problem(exc)
+    if isinstance(exc, RunCancelled):  # Abbruch ueber runtime.RunHooks; auch RunTimedOut, timeout= nutzt das Projekt nicht
+        if str(exc) == NOT_STARTED:
+            return Problem(NOT_STARTED)
+        return Problem(CANCELLED)
     if _own(type(exc)):
         # Eigene Fehler des Projekts (ProfileError, die Freigabe-Fehler aus llm,
         # CalendarAccessError, AsanaAccessError, ...) bringen ihren Text mit.
