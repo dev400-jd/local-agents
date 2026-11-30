@@ -1,9 +1,12 @@
 """Tests fuer die Sitzung „Mein Tag“: geskriptete Eingaben, geskriptete Modelle, eigene Datenbank."""
 
+import asyncio
 import contextlib
 import io
 import os
 import tempfile
+import threading
+import time
 import unittest
 from contextlib import nullcontext
 from datetime import date, datetime, timedelta
@@ -18,7 +21,7 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart  # noqa: 
 from pydantic_ai.models.function import AgentInfo, FunctionModel  # noqa: E402
 
 from local_agents import agent as defaults  # noqa: E402
-from local_agents import ask, day, llm, message_agent, runtime, session  # noqa: E402
+from local_agents import ask, day, errors, llm, message_agent, runtime, session  # noqa: E402
 from local_agents.asana_actions import ATTACH_HINT, ATTACH_QUESTION, EXECUTE_QUESTION, Journal  # noqa: E402
 from local_agents.asana_describe import NoDescription  # noqa: E402
 from local_agents.asana_source import AsanaAccessError  # noqa: E402
@@ -306,6 +309,56 @@ class TestChannelHooks(SessionCase):
         self.assertTrue(channel.problems[0].startswith("Das Sprachmodell antwortet nicht"), channel.problems[0])
         self.assertEqual(self.printed, printed_before)  # im Terminal genau wie vorher
         self.assertIn(channel.problems[0], self.printed)
+
+    def test_cancel_from_another_thread_ends_the_command_and_the_session_goes_on(self) -> None:
+        # Wie die Oberflaeche: Die Sitzung laeuft in einem eigenen Thread, der Kanal setzt je Befehl frische
+        # Haken (in ask_text, also im Thread der Sitzung), Esc kommt aus einem anderen Thread.
+        requested = threading.Event()
+
+        async def slow(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            requested.set()
+            await asyncio.sleep(30)
+            return ModelResponse(parts=[TextPart(GOOD)])
+
+        self.models["nachricht"] = FunctionModel(slow)
+        steps: list[runtime.Step] = []
+        commands: list[runtime.RunHooks] = []
+
+        class Hooked(session.TerminalChannel):
+            def ask_text(self, prompt: str) -> str:
+                text = super().ask_text(prompt)
+                commands.append(runtime.RunHooks(on_event=steps.append))
+                runtime.RUN_HOOKS.set(commands[-1])
+                return text
+
+        channel = Hooked(Script("", "/ende"), self.printed.append, discard=lambda: None)
+        meeting = session.Session(channel, lambda: NOW, self.store, self.profile, self.model_for, fetch=self.fetch,
+                                  mirror=None, copy=lambda text: self.copied.append(text) or True)
+        codes: list[int] = []
+
+        def main() -> None:
+            try:
+                codes.append(meeting.run())
+            finally:
+                runtime.close_thread_loop()
+
+        thread = threading.Thread(target=main, daemon=True)
+        thread.start()
+        self.assertTrue(requested.wait(5))
+        started = time.monotonic()
+        self.assertTrue(commands[-1].cancel())
+        thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.assertLess(time.monotonic() - started, 2.0)
+        self.assertEqual(codes, [0])
+        move = self.task(MOVE)
+        self.assertEqual((move.status, move.result, self.copied), (OPEN, "", []))
+        self.assertIn(errors.CANCELLED, self.printed)
+        self.assertIn(f"#{move.id} zurückgelegt; Enter zeigt die nächste Aufgabe", self.text())
+        self.assertEqual([(step.kind, step.agent) for step in steps],
+                         [(runtime.START, "nachricht"), (runtime.REQUEST, "nachricht"), (runtime.CANCELLED, "nachricht")])
+        self.assertEqual(self.store.runs_of(("nachricht",))[0]["status"], "fehler")
+        self.assertEqual(self.store.runs_of(("einstieg",))[0]["status"], "ok")
 
 
 class TestOtherCards(SessionCase):
