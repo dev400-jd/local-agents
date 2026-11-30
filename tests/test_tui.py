@@ -26,7 +26,7 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart  # noqa: 
 from pydantic_ai.models.function import AgentInfo, FunctionModel  # noqa: E402
 
 from local_agents import agent as defaults  # noqa: E402
-from local_agents import ask, errors, llm, runtime, session  # noqa: E402
+from local_agents import ask, asana_actions, errors, llm, runtime, session  # noqa: E402
 from local_agents.asana_actions import Journal  # noqa: E402
 from local_agents.planner_agent import MOVE, PREPARATION  # noqa: E402
 from local_agents.profile import Profile  # noqa: E402
@@ -457,6 +457,82 @@ class TestAsana(TuiCase):
             self.assertFalse(app.host.writing)  # nach der naechsten Eingabe wieder frei
             self.assertIn("Zurücknehmen: /asana rueckgaengig", self.transcript(app))
         self.assertEqual(self.asana.written, [("PUT", "/tasks/t1", {"completed": True})])
+
+    async def arrows_then_enter(self, pilot, card: "tui.ApprovalCard") -> None:
+        """← oder →, dann Enter: Die Karte waehlt nichts vor und fuehrt nichts aus."""
+        for key in ("right", "left", "right"):
+            await pilot.press(key)
+            await pilot.pause(0.02)
+            self.assertIsNone(card.selected)
+            self.assertEqual(card.typed, "")
+        self.assertEqual(card.hint_text, tui.ARROWS_NOT_YES)
+        self.assertFalse(any(chip.has_class("-gewaehlt") for chip in card.query(tui.OptionChip)))
+        await pilot.press("enter")
+
+    async def test_arrows_and_enter_never_execute_in_asana(self) -> None:
+        self.models["asana_aktion"] = wishing({"aktion": "abschliessen", "aufgabe": "Angebot prüfen"})
+        app = self.make_app()
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            for first in ("right", "left"):
+                await self.send(pilot, CLOSE_ASANA)
+                card = await self.open_card(pilot)
+                await pilot.press(first)
+                await pilot.pause(0.02)
+                self.assertIsNone(card.selected)
+                await self.arrows_then_enter(pilot, card)
+                await self.ready(pilot)
+                self.assertEqual(card.result, tui.NOT_DONE)
+                self.assertEqual(self.asana.written, [])
+            await self.send(pilot, CLOSE_ASANA)
+            card = await self.open_card(pilot)
+            await pilot.press("j", "enter")
+            await self.ready(pilot)
+            self.assertEqual(len(self.asana.written), 1)
+            await self.send(pilot, "/asana rueckgaengig")  # das Zuruecknehmen ist auch fuer andere sichtbar
+            undo = await self.open_card(pilot)
+            await self.arrows_then_enter(pilot, undo)
+            await self.ready(pilot)
+            self.assertEqual(undo.result, tui.NOT_DONE)
+        self.assertEqual(self.asana.written, [("PUT", "/tasks/t1", {"completed": True})])
+
+    async def test_arrows_never_confirm_attachments(self) -> None:
+        answers: list[str] = []
+
+        def run(channel) -> int:
+            answers.append(session.asana_confirm(channel)(asana_actions.ATTACH_QUESTION))
+            return 0
+
+        app = self.make_app(run=run)
+        async with app.run_test(size=WIDE) as pilot:
+            choice = await self.open_card(pilot)
+            await pilot.press("right")  # die Auswahl hat nur „keine“: Enter
+            self.assertEqual(choice.selected.decision, "keine")
+            await pilot.press("1")  # eine Nummer ist eigener Text
+            await self.until(pilot, lambda: app.text_mode, what="Textmodus")
+            await pilot.press("enter")
+            again = await self.open_card(pilot)
+            self.assertIn("Anhängen (1)? Ausführen?", again.transcript)
+            await self.arrows_then_enter(pilot, again)
+            await self.until(pilot, lambda: bool(answers), what="Antwort")
+            self.assertEqual(again.result, tui.NOT_DONE)
+        self.assertEqual(answers, ["n"])
+
+    async def test_arrows_still_move_between_local_options(self) -> None:
+        self.plan(STEERING)
+        self.models["nachricht"] = writing(GOOD)
+        app = self.make_app()
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            await pilot.press("enter")
+            card = await self.open_card(pilot)
+            await pilot.press("right", "right")
+            self.assertEqual(card.selected.decision, "verwerfen")
+            await pilot.press("left")
+            self.assertEqual(card.selected.decision, "spaeter")
+            await pilot.press("escape")
+            await self.ready(pilot)
+        self.assertEqual(self.copied, [])
 
 
 class TestCancel(TuiCase):

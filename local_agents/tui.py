@@ -16,7 +16,8 @@ Was hier festgehalten ist:
   Text (``plain``): ohne Steuerzeichen und nie als Markup.
 - An einer Karte waehlt eine Taste nur vor, Enter bestaetigt (wie Buchstabe und
   Enter im Terminal); Enter allein nimmt die Vorgabe der Karte. Was andere sehen
-  (Asana), geschieht nur mit j und Enter. Mausklicks entscheiden nichts.
+  (Asana), geschieht nur mit einem getippten j und Enter: ← und → waehlen dort
+  nichts vor. Mausklicks entscheiden nichts.
 - Tastenschutz: Eine Karte nimmt Tasten erst ``KEY_GUARD`` Sekunden, nachdem sie
   den Fokus bekommen hat; jede zu fruehe Taste verlaengert die Sperre. Den Fokus
   bekommt sie von selbst nur, wenn die Eingabe leer ist und gerade niemand
@@ -121,6 +122,7 @@ JOIN_GAVE_UP = "Nicht abgewartet: Der Schritt endet mit dem Programm; der Lauf �
 WRITING_WAIT = "Asana wird noch geschrieben … das Programm endet, sobald Asana und Protokoll fertig sind."
 SPACE_HINT = "Leertaste wählt hier nichts."
 NO_TEXT_HINT = "Diese Karte nimmt keinen eigenen Text: Taste wählen, Enter bestätigt, Esc legt beiseite."
+ARROWS_NOT_YES = "← und → wählen hier nichts: Ausführen nur mit j, dann Enter."
 TAB_FOR_TEXT = "Eigener Text: erst Tab drücken."
 TO_CARD = "Tab oder Esc: zur Karte"
 WRITING_FOOTER = "Eigener Text in der Eingabe: Enter schickt ihn ab · Esc: zurück zur Karte"
@@ -306,7 +308,7 @@ def help_sections() -> list[tuple[str, list[tuple[str, str]]]]:
             [
                 ("Taste der Option", "wählt vor (etwa n), erst Enter entscheidet; ⌫ löscht"),
                 ("Enter allein", "nimmt die Vorgabe der Karte (hervorgehoben)"),
-                ("← / →", "Wahl wechseln"),
+                ("← / →", "Wahl wechseln; „Ja“ in Asana nie, das nur mit j"),
                 ("Tab", "eigener Text, wo die Karte ihn nimmt (oder einfach lostippen)"),
                 ("Esc", "beiseitelegen; nichts wird entschieden"),
             ],
@@ -487,6 +489,11 @@ class ApprovalCard(Widget, can_focus=True):
         """Die Option, die Enter jetzt waehlte."""
         return self.card.pick(self.typed)
 
+    @property
+    def outward(self) -> bool:
+        """Die Karte fuehrt nach „ja“ etwas aus, das andere sehen (Asana): Das zaehlt nur getippt."""
+        return self.kind == "approve" and session.YES in self.card.options
+
     def compose(self) -> ComposeResult:
         question = self.question
         if question:
@@ -613,10 +620,17 @@ class ApprovalCard(Widget, can_focus=True):
             self._type(event.character or "")
 
     def _move(self, step: int) -> None:
-        """← und →: die naechste Option vorwaehlen, als haette man ihre Taste getippt."""
-        options = self.card.options
+        """← und →: die naechste Option vorwaehlen, als haette man ihre Taste getippt.
+
+        „Ja“ an einer Karte, die nach aussen wirkt (``outward``), waehlen sie nie:
+        Was andere sehen, geschieht nur nach einem getippten j.
+        """
+        options = [option for option in self.card.options if not (self.outward and option == session.YES)]
+        if not options:
+            self.show_hint(ARROWS_NOT_YES)
+            return
         selected = self.selected
-        index = options.index(selected) + step if selected is not None else (0 if step > 0 else len(options) - 1)
+        index = options.index(selected) + step if selected in options else (0 if step > 0 else len(options) - 1)
         option = options[max(0, min(len(options) - 1, index))]
         self.typed = "" if "" in option.words else min(option.words, key=len)
         self._show_typed()
@@ -1730,12 +1744,7 @@ class MeinTagApp(App[int]):
         if hooks is not None:
             self.hooks = hooks
             self.cancel_asked = self.cancel_hit = self.cancel_seen = False
-        if (
-            card.kind == "approve"
-            and not card.card.free_text
-            and isinstance(value, Decision)
-            and value.option == session.YES
-        ):
+        if card.outward and isinstance(value, Decision) and value.option == session.YES:
             self.host.writing = True  # Asana wird geschrieben: beim Beenden ohne Frist abwarten
         self.card = None
         self.text_mode = False

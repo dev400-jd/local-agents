@@ -307,8 +307,9 @@ Was die Oberfläche dabei festhält:
   du tippst, wie das Terminal eine Zeile. Eine Taste wählt vor (die Option ist
   hervorgehoben), erst Enter entscheidet; Enter allein nimmt die Vorgabe der
   Karte (beim Entwurf „übernehmen“, beim Plan „passt“, bei Asana nichts).
-  Asana führt nur `j` und Enter aus; ein `j` mitten in einem Satz, die
-  Leertaste oder ein Mausklick entscheiden nichts. ← und → wechseln die Wahl.
+  Asana führt nur ein getipptes `j` und Enter aus; ein `j` mitten in einem
+  Satz, die Leertaste, ein Mausklick oder ← und → entscheiden dort nichts.
+  Sonst wechseln ← und → die Wahl, „Ja“ an einer Asana-Karte wählen sie nie vor.
   Wo die Karte eigenen Text nimmt (Änderungswunsch, Plan, Anhänge), wird
   Getipptes, das zu keiner Option passt, zum Text in der Eingabe; Tab tut
   dasselbe. Esc legt die Karte beiseite und entscheidet nichts: Der Entwurf
