@@ -624,6 +624,21 @@ class TestStatusAndQuit(TuiCase):
                 self.assertEqual(self.asana.written, [])
                 self.assertEqual(self.store.runs_of(("einstieg",))[0]["status"], "ok")
 
+    async def test_ctrl_c_clears_the_line_and_does_not_quit(self) -> None:
+        app = self.make_app()
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            app.prompt.value = "halbe Frage"
+            await pilot.press("ctrl+c")
+            self.assertEqual(app.prompt.value, "")
+            await pilot.press("ctrl+c")
+            self.assertEqual(app.hints[-1], tui.QUIT_HINT)  # statt des englischen Hinweises von Textual
+            self.assertIs(app.mode, tui.Mode.READY)
+            app.prompt.value = "noch eine"
+            await pilot.press("escape")
+            self.assertEqual(app.prompt.value, "")
+            await pilot.press("ctrl+q")
+
     async def test_ctrl_d_on_an_empty_line_ends_the_session(self) -> None:
         app = self.make_app()
         async with app.run_test(size=WIDE) as pilot:

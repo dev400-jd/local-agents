@@ -261,12 +261,12 @@ läuft dieselbe Sitzung als einfache Eingabe, mit dem Hinweis
                                                      ▕
  #2 Nachricht an Muster, Erika: Steuerkreis intern … ▕ Jetzt dran
  ● nachricht · gpt-oss:20b lokal · 6,2 s             ▕ heute fällig
- Hallo Erika, …                                      ▕  #2 Nachricht an Muster, …
+ ▌ Hallo Erika, …                                    ▕  #2 Nachricht an Muster, …
  ╭─ Freigabe ──────────────────────────────────────╮ ▕
  │ Entwurf freigeben? Ein Änderungswunsch: einfach │ ▕ Entwürfe warten (1)
  │ lostippen oder Tab.                             │ ▕  #2 Steuerkreis intern
  │  Übernehmen Enter/j   Später s   Verwerfen n  … │ ▕
- │ Taste wählt vor · Enter bestätigt · Tab: …      │ ▕ Asana
+ │ Taste, dann Enter · Tab: eigener Text · Esc: …  │ ▕ Asana
  ╰─────────────────────────────────────────────────╯ ▕ kein Spiegel
  ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
   Karte offen: Tab oder Esc wechselt zur Karte
