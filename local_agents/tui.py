@@ -123,6 +123,7 @@ SPACE_HINT = "Leertaste wählt hier nichts."
 NO_TEXT_HINT = "Diese Karte nimmt keinen eigenen Text: Taste wählen, Enter bestätigt, Esc legt beiseite."
 TAB_FOR_TEXT = "Eigener Text: erst Tab drücken."
 TO_CARD = "Tab oder Esc: zur Karte"
+WRITING_FOOTER = "Eigener Text in der Eingabe: Enter schickt ihn ab · Esc: zurück zur Karte"
 PANEL_ENTRY = "Panel „Heute“ ein/aus"
 NOTICE_TITLE = "Mein Tag"
 # Hinweise der Sitzung, die an einer Karte der Oberflaeche anders lauten.
@@ -168,6 +169,13 @@ class Mode(enum.Enum):
     ENDED = "beendet"
 
 
+# Ueber der Eingabe, auch wenn sie schon Text hat: was Enter gerade tut.
+PROMPT_TITLES: dict[object, str] = {
+    Mode.STARTING: "startet",
+    Mode.BUSY: "arbeitet · Esc bricht ab · Enter reiht ein",
+    Mode.CARD: "Karte offen · Tab oder Esc: zur Karte",
+    "text": "eigener Text zur Karte · Enter schickt ab · Esc: zurück zur Karte",
+}
 PLACEHOLDERS = {
     Mode.STARTING: STARTING_PLACEHOLDER,
     Mode.READY: READY_PLACEHOLDER,
@@ -419,12 +427,17 @@ class OptionChip(Static):
 
     def __init__(self, option: Option) -> None:
         self.option = option
-        keys = option_keys(option)
-        super().__init__(
-            Content.assemble((option_label(option), "bold"), ("  " + keys if keys else "", MUTED)),
-            classes="option",
-            markup=False,
-        )
+        super().__init__(self._content(False), classes="option", markup=False)
+
+    def _content(self, chosen: bool) -> Content:
+        keys = option_keys(self.option)
+        return Content.assemble((option_label(self.option), "bold"), ("  " + keys if keys else "", "" if chosen else MUTED))
+
+    def choose(self, chosen: bool) -> None:
+        """Hervorgehoben (das waehlte Enter jetzt); die Tasten bleiben auf der Farbe lesbar."""
+        if chosen != self.has_class("-gewaehlt"):
+            self.set_class(chosen, "-gewaehlt")
+            self.update(self._content(chosen))
 
 
 class ApprovalCard(Widget, can_focus=True):
@@ -517,11 +530,14 @@ class ApprovalCard(Widget, can_focus=True):
         hint = self.query_one(".hinweis", Static)
         hint.update(plain(card_hint(text)))
         hint.set_class(warning, "-warnung")
+        hint.display = bool(text)
 
     def _show_selection(self) -> None:
-        selected = self.selected
+        # Im Textmodus schickt Enter den eigenen Text: dann ist keine Option hervorgehoben.
+        writing = cast("MeinTagApp", self.app).text_mode and self.app.focused is not self
+        selected = None if writing else self.selected
         for chip in self.query(OptionChip):
-            chip.set_class(chip.option == selected, "-gewaehlt")
+            chip.choose(chip.option == selected)
 
     def _show_typed(self) -> None:
         self._show_selection()
@@ -538,15 +554,19 @@ class ApprovalCard(Widget, can_focus=True):
     def show_footer(self) -> None:
         if self.resolved:
             return
-        if self.app.focused is not self and not cast("MeinTagApp", self.app).text_mode:
-            text = TO_CARD
-        else:
-            parts = ["Taste wählt vor", "Enter bestätigt"]
+        app = cast("MeinTagApp", self.app)
+        if app.focused is self:
+            parts = ["Taste, dann Enter"]
             if self.kind == "approve" and self.card.free_text:
-                parts.append("Tab: eigener Text")
+                parts.append("Tab: weiter am eigenen Text" if app.text_mode else "Tab: eigener Text")
             parts.append("Esc: beiseitelegen")
             text = " · ".join(parts)
+        elif app.text_mode:
+            text = WRITING_FOOTER
+        else:
+            text = TO_CARD
         self.query_one(".fuss", Static).update(Content(text))
+        self._show_selection()
 
     def _flash(self) -> None:
         self.add_class("-zu-frueh")
@@ -660,7 +680,7 @@ class ApprovalCard(Widget, can_focus=True):
         self.add_class("-entschieden")
         self.set_class(shown in (SET_ASIDE, NOT_DONE), "-ohne")
         self.query_one(".optionen").display = False
-        self.query_one(".hinweis", Static).update(Content(""))
+        self.query_one(".hinweis", Static).display = False
         self.query_one(".fuss", Static).update(plain(shown))
         cast("MeinTagApp", self.app).card_decided(self, value, real=real)
 
@@ -710,6 +730,12 @@ class History(VerticalScroll, can_focus=False):
                     return True
                 return False
         return False
+
+    def mark_subject(self) -> None:
+        """Hebt den Text direkt vor einer Freigabe hervor (Entwurf, Plan, Aktion in Asana): darum geht es."""
+        last = self.children[-1] if self.children else None
+        if isinstance(last, Entry) and last.has_class("text") and not last.has_class("tag"):
+            last.add_class("vorlage")
 
     def _trim(self) -> None:
         extra = len(self.children) - MAX_ENTRIES
@@ -1091,6 +1117,11 @@ class MeinTagApp(App[int]):
     #verlauf > .tag {
         margin-bottom: 1;
     }
+    #verlauf > .vorlage {
+        border-left: outer $primary 70%;
+        padding-left: 1;
+        margin-top: 1;
+    }
     #verlauf > .schritt {
         color: $text-muted;
     }
@@ -1164,6 +1195,7 @@ class MeinTagApp(App[int]):
     ApprovalCard .hinweis {
         color: $text-muted;
         height: auto;
+        display: none;
     }
     ApprovalCard .hinweis.-warnung {
         color: $text-warning;
@@ -1206,6 +1238,8 @@ class MeinTagApp(App[int]):
     #eingabe {
         margin: 0 1;
         border: tall $border-blurred;
+        border-title-color: $text-muted;
+        border-title-align: right;
     }
     #eingabe:focus {
         border: tall $primary;
@@ -1373,10 +1407,21 @@ class MeinTagApp(App[int]):
         self.mode = mode
         prompt = self.prompt
         prompt.placeholder = TEXT_PLACEHOLDER if self.text_mode else PLACEHOLDERS[mode]
+        self._show_prompt_title()
         prompt.set_class(mode in (Mode.BUSY, Mode.STARTING), "-arbeitet")
         prompt.set_class(self.text_mode, "-textmodus")
         self._show_open()
         self._show_running()
+
+    def _show_prompt_title(self) -> None:
+        """Ueber der Eingabe, sobald sie Text hat (leer sagt es der Platzhalter): was Enter gerade tut."""
+        prompt = self.prompt
+        title = PROMPT_TITLES["text"] if self.text_mode else PROMPT_TITLES.get(self.mode)
+        prompt.border_title = title if prompt.value else None
+
+    def on_input_changed(self, message: Input.Changed) -> None:
+        if message.input is self.prompt:
+            self._show_prompt_title()
 
     def _show_open(self) -> None:
         parts = []
@@ -1432,7 +1477,7 @@ class MeinTagApp(App[int]):
     # Nachrichten der Sitzung
 
     def on_said(self, message: Said) -> None:
-        text = message.text
+        text = message.text.rstrip()  # etwa der Entwurf mit "\n" am Ende: keine leere Zeile im Verlauf
         if not text.strip():
             return
         if text in (session.START_HINT, session.QUESTION_HINT) or text.startswith("→ "):
@@ -1450,7 +1495,7 @@ class MeinTagApp(App[int]):
         view = message.view
         self.panel.show_view(view)
         text = "\n".join(day.lines(view))
-        self.history.restyle_last(day.clean(text, keep_newlines=True), day_content(text))
+        self.history.restyle_last(day.clean(text, keep_newlines=True).rstrip(), day_content(text.rstrip()))
         self.inbox_count = len(view.inbox)
         self._show_open()
 
@@ -1623,6 +1668,8 @@ class MeinTagApp(App[int]):
         widget = ApprovalCard(card, reply, kind=kind, clock=self.clock, guard=self.key_guard)
         self.card = widget
         self._set_mode(Mode.CARD)
+        if kind == "approve":
+            self.history.mark_subject()
         self.history.add(widget, follow=True)
 
     def card_mounted(self, card: ApprovalCard) -> None:

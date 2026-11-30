@@ -231,6 +231,8 @@ class TestQuestionsAndDrafts(TuiCase):
             card = await self.open_card(pilot)
             self.assertIn("Entwurf freigeben?", card.transcript)
             self.assertEqual(card.selected.decision, "uebernehmen")  # die Vorgabe ist hervorgehoben
+            subject = app.history.query_one(".vorlage")  # der Entwurf direkt ueber der Karte ist hervorgehoben
+            self.assertEqual(subject.transcript, GOOD)
             await pilot.press("enter")
             await self.ready(pilot)
             self.assertEqual(card.result, "→ Übernehmen")
@@ -738,6 +740,7 @@ class TestLayout(TuiCase):
         async with app.run_test(size=WIDE) as pilot:
             await self.ready(pilot)
             text = app.panel.text
+            self.assertIn("Mein Tag · Mo 30.11.2026", app.history.query_one(".tag").transcript)  # Tagesansicht gesetzt
             self.assertIn("Heute · Mo 30.11.", text)
             self.assertIn("07:00 Frühstück", text)
             self.assertIn("09:00 Daily", text)
