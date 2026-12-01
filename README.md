@@ -299,7 +299,7 @@ läuft dieselbe Sitzung als einfache Eingabe, mit dem Hinweis
 | Bild ↑ / Bild ↓ | im Verlauf blättern |
 | Strg+P | Befehle suchen, deutsch |
 | Strg+T | Panel „Heute“ ein/aus |
-| `?` | Hilfe (auf leerer Zeile; auch `/hilfe`) |
+| `?` | Hilfe (auf leerer Zeile; auch `/hilfe`); an einer Karte stehen deren Tasten oben; Esc, `q` oder `?` schließt |
 | Strg+D auf leerer Zeile, `/ende`, Strg+Q | beenden |
 
 Was die Oberfläche dabei festhält:

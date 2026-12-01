@@ -1126,6 +1126,32 @@ class TestLayout(TuiCase):
             self.assertEqual(self.asana.written, [])
             await pilot.press("ctrl+q")
 
+    async def test_at_a_card_the_help_shows_the_card_keys_on_a_small_screen(self) -> None:
+        self.models["asana_aktion"] = wishing({"aktion": "abschliessen", "aufgabe": "Angebot prüfen"})
+        app = self.make_app()
+        async with app.run_test(size=(80, 24)) as pilot:
+            await self.ready(pilot)
+            await self.send(pilot, CLOSE_ASANA)
+            card = await self.open_card(pilot)
+            await pilot.press("question_mark")
+            await self.until(pilot, lambda: isinstance(app.screen, tui.HelpScreen), what="Hilfe an der Karte")
+            await pilot.pause(0.1)
+            box = app.screen.query_one("#hilfe")
+            self.assertEqual(box.border_subtitle, tui.HELP_CLOSE)  # immer sichtbar, auch ohne Blaettern
+            self.assertEqual(app.screen.query(".abschnitt").first().content.plain, tui.AT_CARD_SECTION)
+            closing = app.screen.query_one(".schluss")
+            self.assertEqual(box.scroll_y, 0)
+            self.assertLessEqual(closing.virtual_region.bottom, box.scrollable_content_region.height)  # ohne Blaettern zu sehen
+            await pilot.press("down")  # blaettert in der Hilfe, waehlt nichts an der Karte
+            await pilot.pause(0.05)
+            self.assertGreater(box.scroll_y, 0)
+            await pilot.press("q")
+            await self.until(pilot, lambda: not isinstance(app.screen, tui.HelpScreen), what="Hilfe zu")
+            self.assertIsNone(card.selected)
+            self.assertFalse(card.resolved)
+            await pilot.press("ctrl+q")
+        self.assertEqual(self.asana.written, [])
+
 
 class TestTexts(unittest.TestCase):
     @unittest.skipUnless(HAS_TEXTUAL, "Textual fehlt")
@@ -1203,6 +1229,14 @@ class TestTexts(unittest.TestCase):
         for command in session.COMMANDS:
             self.assertIn(f"/{command.name}", text)
         self.assertIn("Esc", text)
+        rows = [row for _, section in tui.help_sections() for row in section]
+        self.assertEqual([key for key, _ in rows].count("Enter"), 1)  # nicht doppelt
+        self.assertTrue(dict(rows)["freier Text"].endswith(tui.USES_MODEL))  # auch freier Text fragt ein Modell
+        self.assertEqual(tui.help_sections()[-1][0], tui.AT_CARD_SECTION)
+        at_card = tui.help_lines(at_card=True)
+        self.assertEqual(at_card[0], tui.AT_CARD_SECTION)  # an einer Karte oben, mit dem Satz zu Asana
+        self.assertLess(at_card.index(tui.HELP_CLOSING), at_card.index("Befehle"))
+        self.assertEqual(at_card[-1], tui.HELP_CLOSE)
 
 
 if __name__ == "__main__":

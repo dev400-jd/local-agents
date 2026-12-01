@@ -285,27 +285,42 @@ def option_keys(option: Option) -> str:
 
 
 HELP_CLOSING = "An einer Karte zählt nur die Taste der Option. Was andere sehen (Asana), geschieht nur mit j."
+HELP_CLOSE = "Esc, q oder ? schließt · ↑ ↓ Bild ↑ Bild ↓ blättern"
+AT_CARD_SECTION = "An einer Karte"
+USES_MODEL = " · fragt ein Modell"
 
 
-def help_sections() -> list[tuple[str, list[tuple[str, str]]]]:
-    """Die Hilfe als Abschnitte mit (Taste oder Befehl, Erklaerung); die Befehle wie /hilfe der Sitzung."""
+def help_sections(at_card: bool = False) -> list[tuple[str, list[tuple[str, str]]]]:
+    """Die Hilfe als Abschnitte mit (Taste oder Befehl, Erklaerung); die Befehle wie /hilfe der Sitzung.
+
+    ``at_card``: an einer offenen Karte steht ihr Abschnitt oben, sonst unten.
+    """
     commands = [
-        (f"/{command.name}" + (f" {command.hint}" if command.hint else ""), command.help + (" · fragt ein Modell" if command.uses_model else ""))
+        (f"/{command.name}" + (f" {command.hint}" if command.hint else ""), command.help + (USES_MODEL if command.uses_model else ""))
         for command in session.COMMANDS
     ]
-    return [
+    card = (
+        AT_CARD_SECTION,
+        [
+            ("Taste der Option", "wählt vor (etwa n), erst Enter entscheidet; ⌫ löscht"),
+            ("Enter allein", "nimmt die Vorgabe der Karte (hervorgehoben)"),
+            ("← / →", "Wahl wechseln; „Ja“ in Asana nie, das nur mit j"),
+            ("Tab", "eigener Text, wo die Karte ihn nimmt (oder einfach lostippen)"),
+            ("Esc", "beiseitelegen, nichts wird entschieden; an einer Asana-Karte: nicht ausführen"),
+        ],
+    )
+    sections = [
         (
             "Befehle",
             [
-                ("Enter", "auf leerer Zeile: nächste Aufgabe als Karte"),
-                ("freier Text", "Frage zu den Unterlagen, nur lesend"),
+                ("Enter", "senden; auf leerer Zeile: nächste Aufgabe als Karte"),
+                ("freier Text", "Frage zu den Unterlagen, nur lesend" + USES_MODEL),
                 *commands,
             ],
         ),
         (
             "Tasten",
             [
-                ("Enter", "senden; auf leerer Zeile die nächste Aufgabe"),
                 ("Esc", "Modellaufruf abbrechen · Eingabe leeren · bei offener Karte: zur Karte"),
                 ("Strg+C", "wie Esc, solange nichts markiert ist (sonst kopiert es)"),
                 ("↑ / ↓", "frühere Eingaben dieser Sitzung"),
@@ -317,28 +332,21 @@ def help_sections() -> list[tuple[str, list[tuple[str, str]]]]:
                 ("Strg+D, /ende", "beenden (Strg+D auf leerer Zeile); Strg+Q schließt sofort"),
             ],
         ),
-        (
-            "An einer Karte",
-            [
-                ("Taste der Option", "wählt vor (etwa n), erst Enter entscheidet; ⌫ löscht"),
-                ("Enter allein", "nimmt die Vorgabe der Karte (hervorgehoben)"),
-                ("← / →", "Wahl wechseln; „Ja“ in Asana nie, das nur mit j"),
-                ("Tab", "eigener Text, wo die Karte ihn nimmt (oder einfach lostippen)"),
-                ("Esc", "beiseitelegen, nichts wird entschieden; an einer Asana-Karte: nicht ausführen"),
-            ],
-        ),
     ]
+    return [card, *sections] if at_card else [*sections, card]
 
 
-def help_lines() -> list[str]:
-    """Die Hilfe als reiner Text, Zeile fuer Zeile."""
+def help_lines(at_card: bool = False) -> list[str]:
+    """Die Hilfe als reiner Text, Zeile fuer Zeile; der Satz zu Asana steht direkt beim Abschnitt der Karte."""
     lines: list[str] = []
-    for title, rows in help_sections():
+    for title, rows in help_sections(at_card):
         if lines:
             lines.append("")
         lines.append(title)
         lines += [f"  {key.ljust(20)}{text}" for key, text in rows]
-    return [*lines, "", HELP_CLOSING]
+        if title == AT_CARD_SECTION:
+            lines.append(HELP_CLOSING)
+    return [*lines, "", HELP_CLOSE]
 
 
 # --- Schrittzeilen
@@ -1077,25 +1085,34 @@ class Prompt(Input):
 
 
 class HelpScreen(ModalScreen[None]):
-    """Die Hilfe ueber allem; Esc, q oder ? schliessen sie."""
+    """Die Hilfe ueber allem; Esc, q oder ? schliessen sie (das steht immer sichtbar im Rahmen).
+
+    An einer offenen Karte (``at_card``) steht deren Abschnitt oben: Wer dort ?
+    drueckt, sucht die Tasten der Karte.
+    """
 
     BINDINGS = [Binding("escape,q,question_mark", "close", show=False)]
 
+    def __init__(self, at_card: bool = False) -> None:
+        super().__init__()
+        self.at_card = at_card
+
     def compose(self) -> ComposeResult:
-        with VerticalScroll(id="hilfe"):
+        with VerticalScroll(id="hilfe") as box:
+            box.border_subtitle = HELP_CLOSE
             yield Static(Content.styled("Hilfe · Mein Tag", "bold $text-primary"), markup=False)
-            for title, rows in help_sections():
+            for title, rows in help_sections(self.at_card):
                 yield Static(Content.styled(title, "bold"), classes="abschnitt", markup=False)
                 with Grid(classes="tabelle"):
                     for key, text in rows:
                         yield Static(Content(key), classes="taste", markup=False)
                         yield Static(Content(text), markup=False)
-            yield Static(Content(HELP_CLOSING), classes="schluss", markup=False)
-            yield Static(Content.styled("Esc, q oder ? schließt", MUTED), markup=False)
+                if title == AT_CARD_SECTION:
+                    yield Static(Content(HELP_CLOSING), classes="schluss", markup=False)
 
     @property
     def text(self) -> str:
-        return "\n".join(help_lines())
+        return "\n".join(help_lines(self.at_card))
 
     def action_close(self) -> None:
         self.dismiss()
@@ -1363,6 +1380,8 @@ class MeinTagApp(App[int]):
         height: auto;
         max-height: 90%;
         border: round $primary;
+        border-subtitle-color: $text-muted;
+        border-subtitle-align: right;
         background: $surface;
         padding: 0 2;
         scrollbar-size-vertical: 1;
@@ -1382,7 +1401,7 @@ class MeinTagApp(App[int]):
         padding-left: 2;
     }
     #hilfe > .schluss {
-        margin: 1 0;
+        margin-top: 1;
         color: $text-warning;
     }
     """.replace("PANEL_WIDTH", str(PANEL_WIDTH))
@@ -1945,7 +1964,7 @@ class MeinTagApp(App[int]):
     def action_help(self) -> None:
         if not isinstance(self.screen, HelpScreen):
             self.main_screen_covered()  # sofort, nicht erst mit der Nachricht an den Schirm
-            self.push_screen(HelpScreen())
+            self.push_screen(HelpScreen(at_card=self.mode is Mode.CARD))
 
     def action_command_palette(self) -> None:
         if self.use_command_palette and not CommandPalette.is_open(self):
