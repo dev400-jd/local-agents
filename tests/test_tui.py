@@ -935,6 +935,30 @@ class TestForeignText(TuiCase):
             self.assertIs(app.mode, tui.Mode.READY)  # die Aktion im Titel hat nichts ausgeloest
             await pilot.press("ctrl+q")
 
+    async def test_stars_in_a_draft_stay_and_only_code_headings_are_bold(self) -> None:
+        draft = GOOD.replace("\n\nViele Grüße", "\n\n**Agenda**:\n  **Wichtig**\n**Betreff: Steuerkreis**\n\nViele Grüße")
+        self.plan(STEERING)
+        self.models["nachricht"] = writing(draft)
+        app = self.make_app()
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            await pilot.press("enter")
+            card = await self.open_card(pilot)
+            subject = app.history.query_one(".vorlage")
+            self.assertEqual(subject.transcript, draft)  # woertlich, mit Sternchen und Doppelpunkt
+            self.assertFalse([span for span in subject.content.spans if "bold" in str(span.style)])
+            await pilot.press("enter")
+            await self.ready(pilot)
+            self.assertEqual(card.result, "→ Übernehmen")
+            await self.send(pilot, "/plan")  # die Ueberschriften des Plans kommen aus Code: fett, ohne Sternchen
+            plan = await self.open_card(pilot)
+            heading = next(line for line in app.history.lines if line.startswith("Aufgaben für"))
+            self.assertNotIn("**", heading.split("\n")[0])
+            await pilot.press("escape")
+            await self.ready(pilot)
+            self.assertEqual(plan.result, tui.SET_ASIDE)
+        self.assertEqual(self.copied, [draft])  # gesehen ist, was kopiert wurde
+
     async def test_card_lines_and_prompts_stay_plain_text(self) -> None:
         def run(channel) -> int:
             channel.approve(Card(f"Frage {self.TITLE}", (session.YES,), lines=(self.TITLE,)))
@@ -1145,6 +1169,20 @@ class TestTexts(unittest.TestCase):
         self.assertTrue(text.startswith("☁ ") and text.endswith("Inhalte verlassen den Rechner"), text)
         text, cloud = tui.model_badge(Profile(models={"fragen": "gpt-oss:120b-cloud"}))
         self.assertEqual((text, cloud), ("● gpt-oss:20b lokal · ☁ 1 Agent außerhalb", True))
+
+    @unittest.skipUnless(HAS_TEXTUAL, "Textual fehlt")
+    def test_only_headings_from_code_are_bold(self) -> None:
+        text = "**Agenda**:\n  **Wichtig**\n**Terminart: Jour fixe**\n**Terminart: Jour fixe**:\nZeile"
+        self.assertEqual(tui.notes_content(text).plain, text)  # ohne Ueberschriften aus Code: woertlich
+        self.assertFalse(tui.notes_content(text).spans)
+        content = tui.notes_content(text, ("Terminart: Jour fixe",))
+        self.assertEqual(
+            content.plain, "**Agenda**:\n  **Wichtig**\nTerminart: Jour fixe\n**Terminart: Jour fixe**:\nZeile"
+        )
+        bold = [content.plain[span.start : span.end] for span in content.spans if "bold" in str(span.style)]
+        self.assertEqual(bold, ["Terminart: Jour fixe"])
+        headed = session.Headed("**Plan**\n- eins", ["Plan"])
+        self.assertEqual((headed, headed.headings), ("**Plan**\n- eins", ("Plan",)))
 
     @unittest.skipUnless(HAS_TEXTUAL, "Textual fehlt")
     def test_more_than_one_argument_shows_the_call(self) -> None:

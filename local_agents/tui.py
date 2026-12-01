@@ -34,7 +34,6 @@ Was hier festgehalten ist:
 """
 
 import enum
-import re
 import sys
 import time
 from collections.abc import Callable, Iterable
@@ -206,15 +205,18 @@ def plain(text: str, style: str = "") -> Content:
     return Content.styled(cleaned, style) if style else Content(cleaned)
 
 
-BOLD_LINE = re.compile(r"\*\*(.+?)\*\*:?")
+def notes_content(text: str, headings: Iterable[str] = ()) -> Content:
+    """Text der Sitzung, woertlich; fett (ohne Sternchen) nur die Zeilen ``**Ueberschrift**`` zu ``headings``.
 
-
-def notes_content(text: str) -> Content:
-    """Text der Sitzung; eine ganze Zeile ``**Ueberschrift**`` (agent.format_notes) wird fett, sonst woertlich."""
+    ``headings`` kommen aus Code (session.Headed, agent.format_notes). Sternchen
+    im Text des Modells, etwa ``**Agenda**:`` in einem Entwurf, bleiben stehen:
+    Was freigegeben und kopiert wird, steht genau so da.
+    """
+    marked = {f"**{heading}**": heading for heading in headings}
     lines = []
     for line in day.clean(text, keep_newlines=True).split("\n"):
-        heading = BOLD_LINE.fullmatch(line.strip())
-        lines.append(Content.styled(heading.group(1), "bold") if heading else Content(line))
+        heading = marked.get(line)
+        lines.append(Content.styled(heading, "bold") if heading is not None else Content(line))
     return Content("\n").join(lines)
 
 
@@ -755,8 +757,8 @@ class History(VerticalScroll, can_focus=False):
             self.anchor()
         return widget
 
-    def add_text(self, text: str, kind: str = "text", *, follow: bool = False) -> Entry:
-        content = notes_content(text) if kind == "text" else plain(text)
+    def add_text(self, text: str, kind: str = "text", *, follow: bool = False, headings: Iterable[str] = ()) -> Entry:
+        content = notes_content(text, headings) if kind == "text" else plain(text)
         return cast(Entry, self.add(Entry(content, classes=kind), follow=follow))
 
     def add_problem(self, text: str) -> ProblemNote:
@@ -1557,7 +1559,7 @@ class MeinTagApp(App[int]):
             kind, text = "aufgabe", text.lstrip("\n")
         else:
             kind = "text"
-        self.history.add_text(text, kind)
+        self.history.add_text(text, kind, headings=message.headings)
 
     def on_problem_said(self, message: ProblemSaid) -> None:
         self.history.add_problem(message.text)

@@ -38,7 +38,7 @@ Die Vollbild-Oberflaeche ist ein weiterer Kanal (tui_channel.py); die Sitzung bl
 import re
 import sys
 import traceback
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -83,6 +83,22 @@ SOURCE = "einstieg"  # Kanal einer Bemerkung an den Scrum Master (story_notes.so
 
 
 # --- Kanal
+
+
+class Headed(str):
+    """Eine Ausgabe aus Code mit Ueberschriften ``**…**`` (agent.format_notes); ``headings`` sind genau diese.
+
+    Ein Kanal darf die Zeilen dieser Ueberschriften hervorheben; alles andere
+    bleibt woertlich, auch Text des Modells mit Sternchen. Im Terminal ist es
+    ein gewoehnlicher Text.
+    """
+
+    headings: tuple[str, ...]
+
+    def __new__(cls, text: str, headings: Iterable[str]) -> "Headed":
+        made = super().__new__(cls, text)
+        made.headings = tuple(headings)
+        return made
 
 
 @dataclass(frozen=True)
@@ -594,7 +610,8 @@ class Session:
         stored = known is not None and known.title == event.title  # wie meeting_agent.analyse
         model = None if stored else self.model(meeting_agent.AGENT_NAME)
         brief = meeting_agent.analyse(task, event, self.profile, self.store, model)
-        self.channel.say(format_notes(meeting_agent.brief_notes(brief, self.profile, event.context)).strip("\n"))
+        notes = meeting_agent.brief_notes(brief, self.profile, event.context)
+        self.channel.say(Headed(format_notes(notes).strip("\n"), notes))
         self.decide(item)
 
     def decide(self, item: StatusItem) -> None:
@@ -624,7 +641,7 @@ class Session:
         else:
             self.refresh(force=True)
             text = planner_agent.show_stored(deps)
-        self.channel.say(text)
+        self.channel.say(Headed(text, deps.notes))  # nur Ueberschriften aus Code, keine Modellantwort
         self.channel.say(f"\nKurzfassung\n{planner_agent.briefing(deps)}")
         blocked = feedback.unavailable(self.profile)
         if blocked:

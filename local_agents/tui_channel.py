@@ -67,9 +67,10 @@ def fail(reply: Future, exc: BaseException) -> bool:
 
 @dataclass
 class Said(Message):
-    """Eine Ausgabe der Sitzung, schon ohne Steuerzeichen."""
+    """Eine Ausgabe der Sitzung, schon ohne Steuerzeichen; ``headings``: Ueberschriften aus Code (session.Headed)."""
 
     text: str
+    headings: tuple[str, ...] = ()
 
 
 @dataclass
@@ -224,7 +225,8 @@ class TextualChannel:
             raise
 
     def say(self, text: str) -> None:
-        self.post(Said(_clean(text)))
+        headings = text.headings if isinstance(text, session.Headed) else ()
+        self.post(Said(_clean(text), tuple(_clean(heading) for heading in headings)))
 
     def problem(self, text: str) -> None:
         self.post(ProblemSaid(_clean(text)))

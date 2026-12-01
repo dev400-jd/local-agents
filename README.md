@@ -340,6 +340,9 @@ Was die Oberfläche dabei festhält:
   dieser Befehl danach nicht mehr.
 - **Fremder Text bleibt Text:** Termintitel, Asana, Antworten und Ausgaben von
   Bibliotheken erscheinen ohne Steuerzeichen und werden nie als Markup gelesen.
+  Auch Sternchen bleiben stehen: Ein Entwurf mit `**Agenda**:` steht so da, wie
+  er in die Zwischenablage geht. Fett sind nur Überschriften, die der Code
+  setzt (Wochenplan, Einordnung eines Termins; `session.Headed`).
 - **Beenden:** Strg+Q schließt sofort; läuft noch ein Schritt, wartet das
   Programm bis zu 10 Sekunden und sagt das. Wird gerade nach einem `j` in Asana
   geschrieben, wartet es, bis Asana und Protokoll fertig sind.
