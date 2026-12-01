@@ -699,8 +699,8 @@ class TestCancel(TuiCase):
         async with app.run_test(size=WIDE) as pilot:
             await self.ready(pilot)
             await pilot.press("enter")
-            await self.until(pilot, lambda: any(line.startswith("◐ nachricht") for line in app.history.lines), what="Schritt")
-            self.assertIn("◐ nachricht", app.status_bar.text)
+            await self.until(pilot, lambda: any(line.startswith("◐ Nachricht") for line in app.history.lines), what="Schritt")
+            self.assertIn("◐ Nachricht", app.status_bar.text)
             started = time.monotonic()
             await pilot.press("escape")
             await self.ready(pilot)
@@ -709,7 +709,7 @@ class TestCancel(TuiCase):
             move = self.task(MOVE)
             self.assertIn(errors.CANCELLED, text)
             self.assertIn(f"#{move.id} zurückgelegt", text)
-            self.assertIn("✕ nachricht · abgebrochen nach", text)
+            self.assertIn("✕ Nachricht · abgebrochen nach", text)
             self.assertNotIn(tui.NO_MODEL_TO_CANCEL, text)
             self.assertIn("● gpt-oss:20b lokal", app.status_bar.text)
         move = self.task(MOVE)
@@ -739,7 +739,7 @@ class TestCancel(TuiCase):
             await self.until(pilot, lambda: list(app.query(tui.ProblemNote)), what="Problem")
             note = app.query_one(tui.ProblemNote)
             self.assertIn("Das Sprachmodell", note.transcript)
-            self.assertIn("✕ nachricht · Fehler nach", self.transcript(app))
+            self.assertIn("✕ Nachricht · Fehler nach", self.transcript(app))
             await self.ready(pilot)
             await self.send(pilot, "/aufgaben")
             await self.until(pilot, lambda: "fertig bis" in self.transcript(app).split("› /aufgaben")[-1], what="Aufgaben")
@@ -1142,20 +1142,26 @@ class TestTexts(unittest.TestCase):
     @unittest.skipUnless(HAS_TEXTUAL, "Textual fehlt")
     def test_step_lines_name_where_the_model_runs(self) -> None:
         state = tui.StepState("termin", "gpt-oss:20b", "")
-        self.assertEqual(tui.step_text(state, 3.24), "◐ termin · gpt-oss:20b lokal · 3,2 s")
+        self.assertEqual(tui.step_text(state, 3.24), "◐ Termin · gpt-oss:20b lokal · 3,2 s")
         state.requests, state.tools = 2, ["lies_termine"]
-        self.assertEqual(tui.step_text(state, 3.24), "◐ termin · gpt-oss:20b lokal · 3,2 s · Anfrage 2 · Werkzeug lies_termine")
+        self.assertEqual(tui.step_text(state, 3.24), "◐ Termin · gpt-oss:20b lokal · 3,2 s · Anfrage 2 · Werkzeug lies_termine")
         state.status, state.seconds = tui.FINISHED, 1.4
-        self.assertEqual(tui.step_text(state, 0), "● termin · gpt-oss:20b lokal · 1,4 s · 2 Anfragen · Werkzeug: lies_termine")
+        self.assertEqual(tui.step_text(state, 0), "● Termin · gpt-oss:20b lokal · 1,4 s · 2 Anfragen · Werkzeug: lies_termine")
         cloud = tui.StepState("termin", "haiku", "claude-abo", status=tui.CANCEL_ASKED)
         self.assertEqual(
             tui.step_text(cloud, 4.0),
-            f"◐ termin · haiku über Claude-Abo · 4,0 s · {tui.CANCEL_REQUESTED} · {tui.CLAUDE_WAITS}",
+            f"◐ Termin · haiku über Claude-Abo · 4,0 s · {tui.CANCEL_REQUESTED} · {tui.CLAUDE_WAITS}",
         )
         self.assertEqual(tui.step_text(tui.StepState("", "", "", status=tui.CANCELLED, started=False), 0),
                          "✕ Modell · abgebrochen, bevor das Modell gefragt wurde")
         failed = tui.StepState("nachricht", "gpt-oss:20b", "", status=tui.FAILED, seconds=0.4, error="ModelConnectionError")
-        self.assertEqual(tui.step_text(failed, 0), "✕ nachricht · Fehler nach 0,4 s (ModelConnectionError)")
+        self.assertEqual(tui.step_text(failed, 0), "✕ Nachricht · Fehler nach 0,4 s (ModelConnectionError)")
+        # Jeder Agent hat einen deutschen Namen; der Schluessel selbst (etwa asana_aktion) erscheint nie.
+        for key in llm.AGENT_CLASSES:
+            self.assertIn(key, tui.STEP_NAMES)
+            self.assertNotIn("_", tui.step_name(key))
+        self.assertEqual(tui.step_name("rueckmeldung"), "Rückmeldung")
+        self.assertEqual(tui.step_name("unbekannt"), "unbekannt")
         # Ein Konto, das sich nicht bestimmen laesst, ist nie „lokal“.
         self.assertEqual(tui.model_text("gpt-4.1", runtime.UNKNOWN), "gpt-4.1 außerhalb")
         self.assertEqual(tui.model_text("x", "gibt-es-nicht"), "x außerhalb")

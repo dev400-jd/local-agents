@@ -260,7 +260,7 @@ läuft dieselbe Sitzung als einfache Eingabe, mit dem Hinweis
  › Enter: nächste Aufgabe                            ▕ 14:00 Steuerkreis intern
                                                      ▕
  #2 Nachricht an Muster, Erika: Steuerkreis intern … ▕ Jetzt dran
- ● nachricht · gpt-oss:20b lokal · 6,2 s             ▕ heute fällig
+ ● Nachricht · gpt-oss:20b lokal · 6,2 s             ▕ heute fällig
  ▌ Hallo Erika, …                                    ▕  #2 Nachricht an Muster, …
  ╭─ Freigabe ──────────────────────────────────────╮ ▕
  │ Entwurf freigeben? Ein Änderungswunsch: einfach │ ▕ Entwürfe warten (1)
@@ -275,9 +275,10 @@ läuft dieselbe Sitzung als einfache Eingabe, mit dem Hinweis
 ```
 
 - **Links der Verlauf:** was die Sitzung sagt, deine Eingaben (`›`), eine
-  Zeile je Modelllauf und die Karten. Die Schrittzeile nennt nur Agent,
-  Modell, wo es läuft, Dauer, Zahl der Anfragen und Namen der Werkzeuge, nie
-  Inhalte: `◐` läuft, `●` fertig, `✕` abgebrochen oder Fehler. Ein Fehler
+  Zeile je Modelllauf und die Karten. Die Schrittzeile nennt nur Agent (kurz
+  und deutsch, etwa „Nachricht“ oder „Asana-Aktion“; `/modell` nennt dazu den
+  Schlüssel), Modell, wo es läuft, Dauer, Zahl der Anfragen und Namen der
+  Werkzeuge, nie Inhalte: `◐` läuft, `●` fertig, `✕` abgebrochen oder Fehler. Ein Fehler
   steht als Kasten „Problem“ mit Abhilfe da; die Sitzung geht weiter.
 - **Rechts das Panel „Heute“:** Termine (vorbei: blass, gerade: `▸`), was
   jetzt dran ist nach Dringlichkeit, wartende Entwürfe, Asana und „N später“.

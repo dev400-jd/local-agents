@@ -346,6 +346,32 @@ def help_lines() -> list[str]:
 
 RUNNING, CANCEL_ASKED, FINISHED, CANCELLED, FAILED = "laeuft", "abbruch_angefordert", "fertig", "abgebrochen", "fehler"
 
+# Kurze deutsche Namen der Agenten fuer Schritt- und Fusszeile; der Schluessel (/modell, Protokoll) bleibt.
+STEP_NAMES = {
+    "kalender": "Kalender",
+    "asana": "Asana",
+    "planner": "Planung",
+    "rueckmeldung": "Rückmeldung",
+    "status": "Status",
+    "termin": "Termin",
+    "nachricht": "Nachricht",
+    "stories": "Stories",
+    "scrum_master": "Scrum Master",
+    "fragen": "Gespräch",
+    "asana_aufgaben": "Asana-Abfrage",
+    "asana_aktion": "Asana-Aktion",
+    "asana_beschreibung": "Asana-Beschreibung",
+    "datei": "Datei",
+}
+
+
+def step_name(agent: str) -> str:
+    """Der Agent eines Laufs zum Lesen; unbekannt: sein Name aus llm.AGENT_CLASSES, sonst wie gemeldet."""
+    if not agent:
+        return "Modell"
+    known = llm.AGENT_CLASSES.get(agent)
+    return STEP_NAMES.get(agent) or (known.label if known is not None else agent)
+
 
 @dataclass
 class StepState:
@@ -369,7 +395,7 @@ class StepState:
 
 def step_text(state: StepState, elapsed: float) -> str:
     """Eine Zeile je Lauf, ohne Inhalte: Agent, Modell, Dauer, Anfragen, Werkzeugnamen."""
-    name = state.agent or "Modell"
+    name = step_name(state.agent)
     where = model_text(state.model, state.account)
     if state.status in (RUNNING, CANCEL_ASKED):
         parts = [f"◐ {name}", where, seconds_text(elapsed)]
@@ -1512,7 +1538,7 @@ class MeinTagApp(App[int]):
         step = self.step
         if step is not None and step.running:
             state = step.state
-            self.status_bar.show_model(f"◐ {state.agent or 'Modell'} · {model_text(state.model, state.account)}", state.outside)
+            self.status_bar.show_model(f"◐ {step_name(state.agent)} · {model_text(state.model, state.account)}", state.outside)
         elif self.mode is Mode.BUSY:
             text = "◐ Abbruch angefordert …" if self.cancel_asked else "◐ arbeitet …"
             self.status_bar.show_model(text, self.badge[1])
