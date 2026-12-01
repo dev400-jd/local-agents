@@ -425,6 +425,98 @@ class TestGuard(TuiCase):
             self.assertIn("Abgebrochen, nichts geändert.", self.transcript(app))
         self.assertEqual(self.asana.written, [])
 
+    async def wait_on_the_clock(self, pilot, seconds: float = 1.0) -> None:
+        """Laesst die Uhr des Tastenschutzes laufen, ohne eine Taste zu druecken."""
+        for _ in range(int(seconds / 0.2)):
+            self.clock.now += 0.2
+            await pilot.pause(0.03)
+
+    async def test_a_card_that_came_under_the_help_is_not_armed_after_closing_it(self) -> None:
+        self.plan(STEERING)
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        self.models["nachricht"] = held(gate, GOOD)
+        app = self.make_app()
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            await pilot.press("enter")
+            await self.until(pilot, lambda: app.mode is tui.Mode.BUSY, what="arbeitet")
+            await pilot.press("question_mark")
+            await self.until(pilot, lambda: isinstance(app.screen, tui.HelpScreen), what="Hilfe")
+            gate.set()
+            await self.until(pilot, lambda: app.card is not None, what="Karte")
+            card = app.card
+            await self.wait_on_the_clock(pilot)
+            self.assertIsNot(app.screen_stack[0].focused, card)  # unter der Hilfe nimmt sie keinen Fokus
+            await pilot.press("escape")  # schliesst die Hilfe
+            await pilot.press("enter")  # sofort danach: entscheidet nichts
+            await pilot.pause(0.05)
+            self.assertFalse(card.resolved)
+            self.assertEqual(self.copied, [])
+            card = await self.focus_card(pilot)  # jetzt erst, mit Tastenschutz
+            await pilot.press("enter")
+            await pilot.pause(0.05)
+            self.assertFalse(card.resolved)
+            self.clock.now += 0.31
+            await pilot.press("n", "enter")
+            await self.ready(pilot)
+            self.assertEqual(card.result, "→ Verwerfen")
+        self.assertEqual(self.copied, [])
+
+    async def test_a_focused_card_is_guarded_again_after_the_help(self) -> None:
+        self.plan(STEERING)
+        self.models["nachricht"] = writing(GOOD)
+        app = self.make_app()
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            await pilot.press("enter")
+            card = await self.open_card(pilot)  # scharf
+            await pilot.press("question_mark")
+            await self.until(pilot, lambda: isinstance(app.screen, tui.HelpScreen), what="Hilfe")
+            await pilot.press("escape", "enter")
+            await pilot.pause(0.05)
+            self.assertIs(app.focused, card)
+            self.assertFalse(card.resolved)
+            self.clock.now += 0.31
+            await pilot.press("escape")
+            await self.ready(pilot)
+            self.assertEqual(card.result, tui.SET_ASIDE)
+        self.assertEqual(self.copied, [])
+
+    async def test_a_card_that_came_under_the_palette_is_not_armed_after_closing_it(self) -> None:
+        self.plan(STEERING)
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        self.models["nachricht"] = held(gate, GOOD)
+        app = self.make_app()
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            await pilot.press("enter")
+            await self.until(pilot, lambda: app.mode is tui.Mode.BUSY, what="arbeitet")
+            await pilot.press("ctrl+p")
+            await self.until(pilot, lambda: type(app.screen).__name__ == "CommandPalette", what="Palette")
+            await pilot.press(*"heute")
+            gate.set()
+            await self.until(pilot, lambda: app.card is not None, what="Karte")
+            card = app.card
+            await self.wait_on_the_clock(pilot)
+            self.assertIsNot(app.screen_stack[0].focused, card)
+            await pilot.press("enter")  # waehlt in der Palette: an der Karte nur ein Hinweis
+            await self.until(pilot, lambda: len(app.screen_stack) == 1, what="Palette zu")
+            await self.until(pilot, lambda: tui.CARD_FIRST in app.hints, what="Hinweis")
+            await pilot.press("enter")
+            await pilot.pause(0.05)
+            self.assertFalse(card.resolved)
+            self.assertEqual(self.copied, [])
+            await self.focus_card(pilot)
+            await pilot.press("escape")  # noch im Tastenschutz
+            self.clock.now += 0.31
+            await pilot.press("escape")
+            await self.ready(pilot)
+            self.assertEqual(card.result, tui.SET_ASIDE)
+        self.assertEqual(self.copied, [])
+        self.assertEqual(self.task(MOVE).status, IN_PROGRESS)
+
 
 class TestAsana(TuiCase):
     async def test_j_executes_in_asana_and_enter_does_not(self) -> None:

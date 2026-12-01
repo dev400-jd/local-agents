@@ -316,7 +316,10 @@ Was die Oberfläche dabei festhält:
   bleibt gespeichert, der Plan wartet, Asana bleibt unverändert.
 - **Tastenschutz:** Eine Karte nimmt Tasten erst 0,3 Sekunden, nachdem sie den
   Fokus bekommen hat; jede frühere Taste verlängert die Sperre. Den Fokus nimmt
-  sie sich nur, wenn die Eingabe leer ist und gerade niemand tippt. Wer beim
+  sie sich nur, wenn die Eingabe leer ist, gerade niemand tippt und weder Hilfe
+  noch Befehlspalette offen ist. Nach dem Schließen von Hilfe oder Palette gilt
+  die Sperre neu: Das erste Enter danach entscheidet keine Karte, die unter der
+  Hilfe kam oder die man gerade nicht sah. Wer beim
   Erscheinen der Karte schreibt, schreibt in der Eingabe weiter; Tab oder Esc
   wechselt zur Karte, das Angefangene liegt so lange beiseite und steht danach
   wieder in der Eingabe.

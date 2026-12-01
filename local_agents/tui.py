@@ -20,8 +20,9 @@ Was hier festgehalten ist:
   nichts vor. Mausklicks entscheiden nichts.
 - Tastenschutz: Eine Karte nimmt Tasten erst ``KEY_GUARD`` Sekunden, nachdem sie
   den Fokus bekommen hat; jede zu fruehe Taste verlaengert die Sperre. Den Fokus
-  bekommt sie von selbst nur, wenn die Eingabe leer ist und gerade niemand
-  tippt; sonst bleibt er in der Eingabe, bis Tab oder Esc zur Karte wechselt.
+  bekommt sie von selbst nur, wenn die Eingabe leer ist, gerade niemand tippt
+  und weder Hilfe noch Palette offen ist; sonst bleibt er in der Eingabe, bis
+  Tab oder Esc zur Karte wechselt. Nach Hilfe oder Palette gilt die Sperre neu.
 - Kein Modell ohne Taste: Die Oberflaeche schickt nie selbst etwas ab. Eine
   Zeile, die waehrend der Arbeit eingereiht wurde, geht nur ab, wenn bis zur
   naechsten Eingabe keine Karte kam und nichts abgebrochen wurde.
@@ -49,7 +50,7 @@ from textual.content import Content
 from textual.fuzzy import Matcher
 from textual.markup import escape
 from textual.message import Message
-from textual.screen import ModalScreen
+from textual.screen import ModalScreen, Screen
 from textual.suggester import SuggestFromList
 from textual.timer import Timer
 from textual.widget import Widget
@@ -1089,6 +1090,16 @@ class SessionCommands(Provider):
 # --- Die App
 
 
+class MainScreen(Screen):
+    """Der Hauptschirm. Liegt Hilfe oder Palette darueber, nimmt eine Karte keine Taste; zurueck gilt der Tastenschutz neu."""
+
+    def on_screen_suspend(self) -> None:
+        cast("MeinTagApp", self.app).main_screen_covered()
+
+    def on_screen_resume(self) -> None:
+        cast("MeinTagApp", self.app).main_screen_resumed()
+
+
 class MeinTagApp(App[int]):
     """Die Vollbild-Oberflaeche „Mein Tag“; die Sitzung laeuft in ``host`` (eigener Thread)."""
 
@@ -1350,6 +1361,7 @@ class MeinTagApp(App[int]):
         self.cancel_hit = False  # Esc kam waehrend eines Modelllaufs
         self.cancel_seen = False  # ein Lauf dieses Befehls endete mit „abgebrochen“
         self.last_key = float("-inf")
+        self.covered = False  # Hilfe oder Palette liegt ueber dem Hauptschirm
         self.failure = ""
         self.hints: list[str] = []  # die letzten Hinweise (auch fuer Tests)
         self.inbox_count = 0
@@ -1358,6 +1370,9 @@ class MeinTagApp(App[int]):
         self._ticker: Timer | None = None
 
     # Aufbau
+
+    def get_default_screen(self) -> Screen:
+        return MainScreen(id="_default")
 
     def compose(self) -> ComposeResult:
         with Horizontal(id="mitte"):
@@ -1690,16 +1705,42 @@ class MeinTagApp(App[int]):
         self._offer_card_focus()
 
     def _offer_card_focus(self) -> None:
-        """Die neue Karte nimmt den Fokus nur, wenn die Eingabe leer ist und gerade niemand tippt."""
+        """Die neue Karte nimmt den Fokus nur, wenn die Eingabe leer ist, gerade niemand tippt und nichts darueber liegt."""
         card = self.card
         if card is None or card.resolved or self.focused is card or self.text_mode:
             return
+        if len(self.screen_stack) > 1:
+            return  # Hilfe oder Palette ist offen: erst danach (main_screen_resumed)
         if self.prompt.value:
             return  # wer schreibt, wechselt mit Tab oder Esc zur Karte
         if self.clock() - self.last_key < self.key_guard:
             self.set_timer(FOCUS_POLL, self._offer_card_focus)
             return
         card.focus()
+
+    def main_screen_covered(self) -> None:
+        """Hilfe oder Palette kommt nach vorn: Die Karte nimmt bis zur Rueckkehr keine Taste."""
+        self.covered = True
+        card = self.card
+        if card is not None and not card.resolved:
+            card.armed_at = float("inf")
+
+    def main_screen_resumed(self) -> None:
+        """Zurueck aus Hilfe oder Palette: Die Karte ist erst nach dem Tastenschutz wieder scharf.
+
+        Sonst entschiede das erste Enter nach dem Schliessen eine Karte, die
+        unter der Hilfe kam und nie zu sehen war.
+        """
+        if not self.covered:
+            return  # der erste Auftritt des Hauptschirms beim Start
+        self.covered = False
+        card = self.card
+        if card is None or card.resolved:
+            return
+        if self.focused is card:
+            card.armed_at = self.clock() + self.key_guard
+        else:
+            self._offer_card_focus()
 
     def focus_card(self) -> None:
         card = self.card
@@ -1830,10 +1871,12 @@ class MeinTagApp(App[int]):
 
     def action_help(self) -> None:
         if not isinstance(self.screen, HelpScreen):
+            self.main_screen_covered()  # sofort, nicht erst mit der Nachricht an den Schirm
             self.push_screen(HelpScreen())
 
     def action_command_palette(self) -> None:
         if self.use_command_palette and not CommandPalette.is_open(self):
+            self.main_screen_covered()
             self.push_screen(CommandPalette(placeholder=PALETTE_PLACEHOLDER, id="--command-palette"))
 
 
