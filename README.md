@@ -271,7 +271,7 @@ läuft dieselbe Sitzung als einfache Eingabe, mit dem Hinweis
  ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
   An der Karte: Taste, dann Enter · Esc: beiseitelegen · ? Hilfe
  ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁
- ● gpt-oss:20b lokal   Dienst aus · Kalender 2 Min       1 Entwurf wartet · Karte offen · ? Hilfe
+ ● gpt-oss:20b lokal   Dienst aus · Kalender 2 Min         1 Entwurf wartet · Karte offen   ? Hilfe
 ```
 
 - **Links der Verlauf:** was die Sitzung sagt, deine Eingaben (`›`), eine
@@ -287,7 +287,10 @@ läuft dieselbe Sitzung als einfache Eingabe, mit dem Hinweis
   Warnfarbe mit ☁, wenn ein Agent außerhalb des Rechners läuft, und während
   eines Laufs dessen Agent und Modell), in der Mitte der Stand der Daten (alle
   30 Sekunden und nach jedem Befehl, über eine eigene, nur lesende Verbindung
-  zur Datenbank), rechts was offen ist.
+  zur Datenbank), rechts was offen ist, ganz rechts `? Hilfe`. Wird es eng
+  (etwa 80 Spalten), steht das Modell kurz da (ohne „Inhalte verlassen den
+  Rechner“; ☁ und Warnfarbe bleiben), Offenes endet mit „…“, und der Stand der
+  Daten weicht zuerst; `? Hilfe` wird nie gekürzt.
 
 | Taste | Wirkung |
 |---|---|

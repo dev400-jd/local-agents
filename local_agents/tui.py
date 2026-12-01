@@ -95,6 +95,8 @@ MAX_ENTRIES = 500  # so viele Eintraege behaelt der Verlauf
 HISTORY_SIZE = 100  # so viele fruehere Eingaben kennen ↑ und ↓ (nur im Speicher)
 TICK_SECONDS = 0.25  # so oft zaehlt die laufende Schrittzeile weiter
 FOCUS_POLL = 0.1  # so oft prueft eine neue Karte, ob sie den Fokus nehmen darf
+STATUS_MIN_WIDTH = 12  # so viel Platz soll der Stand der Daten neben der langen Form des Modells behalten
+HELP_KEY = "? Hilfe"  # steht fest rechts in der Fusszeile
 
 STARTING_PLACEHOLDER = "Startet … die Tagesansicht braucht kein Modell"
 READY_PLACEHOLDER = "Enter: nächste Aufgabe · Frage eintippen · / für Befehle · ? Hilfe"
@@ -262,14 +264,19 @@ def seconds_text(seconds: float) -> str:
     return f"{seconds:.1f} s".replace(".", ",")
 
 
-def model_badge(profile: Profile) -> tuple[str, bool]:
-    """Grundzustand der Fusszeile: welches Modell gilt und ob etwas den Rechner verlaesst (ohne Netz)."""
+def model_badge(profile: Profile, *, short: bool = False) -> tuple[str, bool]:
+    """Grundzustand der Fusszeile: welches Modell gilt und ob etwas den Rechner verlaesst (ohne Netz).
+
+    ``short``: die Form fuer eine schmale Fusszeile; Modell, Ort und ☁ bleiben.
+    """
     base = llm.badge(profile)
     outside = [agent for agent in llm.AGENT_CLASSES if llm.is_remote(profile.model_for(agent))]
     if not outside:
         return f"● {base}", False
     if llm.is_remote(profile.model_for("default")):
-        return f"☁ {base} · Inhalte verlassen den Rechner", True
+        return (f"☁ {base}" if short else f"☁ {base} · Inhalte verlassen den Rechner"), True
+    if short:
+        return f"● {base} · ☁ {len(outside)} außerhalb", True
     noun = "Agent" if len(outside) == 1 else "Agenten"
     return f"● {base} · ☁ {len(outside)} {noun} außerhalb", True
 
@@ -976,23 +983,52 @@ class TodayPanel(VerticalScroll, can_focus=False):
 
 
 class StatusBar(Horizontal):
-    """Die Fusszeile: Modell (Warnfarbe, wenn etwas den Rechner verlaesst), Stand der Daten, Offenes."""
+    """Die Fusszeile: Modell (Warnfarbe, wenn etwas den Rechner verlaesst), Stand der Daten, Offenes, „? Hilfe“.
+
+    „? Hilfe“ steht fest rechts und wird nie gekuerzt. Das Modell steht in der
+    langen Form da, wenn daneben Offenes und etwas vom Stand Platz haben, sonst
+    in der kurzen; der Stand der Daten nimmt den Rest und weicht zuerst.
+    """
+
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self._model = ("", "")  # lange und kurze Form
+        self._open = ""
 
     def compose(self) -> ComposeResult:
         yield Static(Content(""), id="modell", markup=False)
         yield Static(Content(""), id="stand", markup=False)
         yield Static(Content(""), id="offen", markup=False)
+        yield Static(Content(HELP_KEY), id="hilfe-taste", markup=False)
 
-    def show_model(self, text: str, cloud: bool) -> None:
-        widget = self.query_one("#modell", Static)
-        widget.update(plain(text))
-        widget.set_class(cloud, "-cloud")
+    def show_model(self, text: str, cloud: bool, short: str = "") -> None:
+        self._model = (text, short or text)
+        self.query_one("#modell", Static).set_class(cloud, "-cloud")
+        self._fit()
 
     def show_status(self, text: str) -> None:
         self.query_one("#stand", Static).update(plain(text))
 
     def show_open(self, text: str) -> None:
-        self.query_one("#offen", Static).update(plain(text))
+        self._open = text
+        self._fit()
+
+    def on_resize(self, event: events.Resize) -> None:
+        self._fit()
+
+    def _fit(self) -> None:
+        long, short = self._model
+        # Jedes Feld hat links und rechts eine Spalte Rand; der Stand behaelt mindestens diesen Rand.
+        width = self.size.width - (len(HELP_KEY) + 2) - 2
+        opened = Content(self._open)
+        room = width - (opened.cell_length + 2) - STATUS_MIN_WIDTH
+        model = long if Content(long).cell_length + 2 <= room else short
+        self.query_one("#modell", Static).update(plain(model))
+        # Offenes kuerzt sich mit …, statt am Rand abgeschnitten zu werden; das Modell bleibt ganz.
+        room = max(1, width - (Content(model).cell_length + 2) - 2)
+        if opened.cell_length > room:
+            opened = Content(opened.plain[: room - 1] + "…")
+        self.query_one("#offen", Static).update(opened)
 
     @property
     def text(self) -> str:
@@ -1371,6 +1407,10 @@ class MeinTagApp(App[int]):
     #fusszeile > #offen {
         color: $text;
     }
+    #fusszeile > #hilfe-taste {
+        dock: right;
+        color: $text;
+    }
     HelpScreen {
         align: center middle;
     }
@@ -1441,6 +1481,7 @@ class MeinTagApp(App[int]):
         self.inbox_count = 0
         self.later_count = 0
         self.badge = model_badge(profile)
+        self.short_badge = model_badge(profile, short=True)[0]  # fuer eine schmale Fusszeile
         self._ticker: Timer | None = None
 
     # Aufbau
@@ -1476,7 +1517,7 @@ class MeinTagApp(App[int]):
         self._ticker = self.set_interval(TICK_SECONDS, self._tick, pause=True)
         self.set_interval(self.status_seconds, self.refresh_status)
         self._fit_panel(self.size.width)
-        self.status_bar.show_model(*self.badge)
+        self.status_bar.show_model(*self.badge, short=self.short_badge)
         self.status_bar.show_status("Stand wird gelesen …")
         self._show_open()
         self.prompt.focus()
@@ -1549,7 +1590,6 @@ class MeinTagApp(App[int]):
             parts.append(f"{self.later_count} später")
         if self.mode is Mode.CARD:
             parts.append("Karte offen")
-        parts.append("? Hilfe")
         self.status_bar.show_open(" · ".join(parts))
 
     def _show_running(self) -> None:
@@ -1562,7 +1602,7 @@ class MeinTagApp(App[int]):
             text = "◐ Abbruch angefordert …" if self.cancel_asked else "◐ arbeitet …"
             self.status_bar.show_model(text, self.badge[1])
         else:
-            self.status_bar.show_model(*self.badge)
+            self.status_bar.show_model(*self.badge, short=self.short_badge)
 
     def _tick(self) -> None:
         if self.step is not None and self.step.running:

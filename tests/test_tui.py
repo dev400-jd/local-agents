@@ -1053,6 +1053,36 @@ class TestLayout(TuiCase):
             self.assertNotIn("\x1b", asana)
             await pilot.press("ctrl+q")
 
+    async def test_the_footer_keeps_model_and_help_at_80_columns(self) -> None:
+        from dataclasses import replace
+
+        self.profile = replace(PROFILE, models={"default": "gpt-oss:120b-cloud"})
+        self.plan(STEERING)
+        self.store.set_status(self.task(MOVE).id, IN_PROGRESS, GOOD)  # ein Entwurf wartet
+        self.models["nachricht"] = writing(GOOD)
+        app = self.make_app()
+        async with app.run_test(size=(80, 24)) as pilot:
+            await self.ready(pilot)
+            await pilot.press("enter")
+            await self.open_card(pilot)
+            await pilot.pause(0.1)
+            fields = {widget.id: widget for widget in app.status_bar.query(Static)}
+            model, opened, key = fields["modell"], fields["offen"], fields["hilfe-taste"]
+            self.assertEqual(key.content.plain, tui.HELP_KEY)
+            self.assertEqual(key.region.right, 80)  # fest rechts, nie gekuerzt
+            self.assertLessEqual(opened.region.right, key.region.x)  # nichts liegt ueber „? Hilfe“
+            self.assertEqual(model.content.plain, tui.model_badge(self.profile, short=True)[0])
+            self.assertTrue(model.content.plain.startswith("☁ ") and model.has_class("-cloud"))
+            self.assertTrue(opened.content.plain.endswith("…"))  # gekuerzt, nicht mitten im Wort abgeschnitten
+            await pilot.resize_terminal(140, 24)
+            await pilot.pause(0.1)
+            self.assertEqual(model.content.plain, app.badge[0])  # breit: die lange Form samt Hinweis
+            self.assertTrue(model.content.plain.endswith("Inhalte verlassen den Rechner"))
+            self.assertEqual(opened.content.plain, "1 Entwurf wartet · Karte offen")
+            await pilot.press("escape")
+            await self.ready(pilot)
+            await pilot.press("ctrl+q")
+
     async def test_palette_lists_the_session_commands_in_german(self) -> None:
         app = self.make_app()
         async with app.run_test(size=WIDE) as pilot:
@@ -1201,6 +1231,12 @@ class TestTexts(unittest.TestCase):
         self.assertTrue(text.startswith("☁ ") and text.endswith("Inhalte verlassen den Rechner"), text)
         text, cloud = tui.model_badge(Profile(models={"fragen": "gpt-oss:120b-cloud"}))
         self.assertEqual((text, cloud), ("● gpt-oss:20b lokal · ☁ 1 Agent außerhalb", True))
+        # Die kurze Form fuer eine schmale Fusszeile behaelt Modell, Ort und ☁.
+        short = tui.model_badge(Profile(models={"default": "gpt-oss:120b-cloud"}), short=True)
+        self.assertEqual(short, (f"☁ {llm.badge(Profile(models={'default': 'gpt-oss:120b-cloud'}))}", True))
+        short = tui.model_badge(Profile(models={"fragen": "gpt-oss:120b-cloud"}), short=True)
+        self.assertEqual(short, ("● gpt-oss:20b lokal · ☁ 1 außerhalb", True))
+        self.assertEqual(tui.model_badge(Profile(), short=True), ("● gpt-oss:20b lokal", False))
 
     @unittest.skipUnless(HAS_TEXTUAL, "Textual fehlt")
     def test_only_headings_from_code_are_bold(self) -> None:
