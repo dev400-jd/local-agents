@@ -309,6 +309,53 @@ class TestQuestionsAndDrafts(TuiCase):
         self.assertEqual((self.task(MOVE).status, self.task(MOVE).result), (IN_PROGRESS, GOOD))
         self.assertEqual(self.task(PREPARATION).status, OPEN)
 
+    async def test_esc_hints_follow_the_focus(self) -> None:
+        self.plan(STEERING)
+        self.models["nachricht"] = writing(GOOD)
+        app = self.make_app()
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            await pilot.press("enter")
+            card = await self.open_card(pilot)
+            at_card = tui.AT_CARD_PLACEHOLDER.format(esc=tui.ESC_ASIDE)
+            self.assertEqual(app.prompt.placeholder, at_card)  # nicht „Esc wechselt zur Karte“: Esc legt hier beiseite
+            self.assertIn("Esc: beiseitelegen", card.query_one(".fuss", Static).content.plain)
+            await pilot.click(app.prompt)
+            await self.until(pilot, lambda: app.focused is app.prompt, what="Fokus in der Eingabe")
+            self.assertEqual(app.prompt.placeholder, tui.CARD_PLACEHOLDER)
+            await pilot.press("enter")
+            await pilot.pause(0.05)
+            self.assertEqual(card.hint_text, tui.CARD_FIRST)
+            self.assertIn("Esc wechselt zur Karte", tui.CARD_FIRST)  # und nicht: Esc legt sie beiseite
+            await pilot.press("escape")  # wie der Hinweis sagt: zur Karte, nichts beiseitegelegt
+            await self.until(pilot, lambda: app.focused is card, what="Fokus auf der Karte")
+            self.assertFalse(card.resolved)
+            self.assertEqual(app.prompt.placeholder, at_card)
+            await pilot.press("ctrl+p")  # an der Karte: der Hinweis der Palette nennt, was Esc hier tut
+            await self.until(pilot, lambda: type(app.screen).__name__ == "CommandPalette", what="Palette")
+            await pilot.press(*"heute")
+            await pilot.pause(0.3)
+            await pilot.press("enter")
+            first_at_card = tui.CARD_FIRST_AT_CARD.format(esc=tui.ESC_ASIDE)
+            await self.until(pilot, lambda: first_at_card in app.hints, what="Hinweis an der Karte")
+            self.clock.now += 0.31
+            await pilot.press("k")  # eigener Text
+            await self.until(pilot, lambda: app.text_mode and app.focused is app.prompt, what="Textmodus")
+            await self.send(pilot, "/plan")  # ein Befehl an der Karte: die Sitzung fragt noch einmal
+            await pilot.pause(0.05)
+            self.assertIn("(Esc: zurück zur Karte)", card.hint_text)  # aus der Eingabe fuehrt Esc zur Karte
+            self.assertNotIn("Strg+C", card.hint_text)
+            await pilot.press("escape")
+            await self.until(pilot, lambda: app.focused is card, what="zurück an der Karte")
+            self.assertEqual(app.prompt.border_title, tui.PROMPT_TITLES["text_at_card"])
+            self.assertFalse(card.resolved)
+            self.clock.now += 0.31
+            await pilot.press("escape")
+            await self.ready(pilot)
+            self.assertEqual(card.result, tui.SET_ASIDE)
+        self.assertEqual(self.copied, [])
+        self.assertEqual(self.calls, ["nachricht"])
+
     async def test_space_chooses_nothing(self) -> None:
         self.plan(STEERING)
         self.models["nachricht"] = writing(GOOD)
@@ -549,6 +596,23 @@ class TestAsana(TuiCase):
             self.assertFalse(app.host.writing)  # nach der naechsten Eingabe wieder frei
             self.assertIn("Zurücknehmen: /asana rueckgaengig", self.transcript(app))
         self.assertEqual(self.asana.written, [("PUT", "/tasks/t1", {"completed": True})])
+
+    async def test_esc_at_an_asana_card_says_not_executed(self) -> None:
+        self.models["asana_aktion"] = wishing({"aktion": "abschliessen", "aufgabe": "Angebot prüfen"})
+        app = self.make_app()
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            await self.send(pilot, CLOSE_ASANA)
+            card = await self.open_card(pilot)
+            self.assertIn("Esc: nicht ausführen", card.query_one(".fuss", Static).content.plain)
+            self.assertEqual(app.prompt.placeholder, tui.AT_CARD_PLACEHOLDER.format(esc=tui.ESC_NOT_DONE))
+            await pilot.press("tab")
+            self.assertEqual(card.hint_text, tui.NO_TEXT_HINT.format(esc=tui.ESC_NOT_DONE))
+            await pilot.press("escape")
+            await self.ready(pilot)
+            self.assertEqual(card.result, tui.NOT_DONE_ESC)
+            self.assertIn("Abgebrochen, nichts geändert.", self.transcript(app))
+        self.assertEqual(self.asana.written, [])
 
     async def arrows_then_enter(self, pilot, card: "tui.ApprovalCard") -> None:
         """← oder →, dann Enter: Die Karte waehlt nichts vor und fuehrt nichts aus."""

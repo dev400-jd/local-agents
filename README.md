@@ -269,7 +269,7 @@ läuft dieselbe Sitzung als einfache Eingabe, mit dem Hinweis
  │ Taste, dann Enter · Tab: eigener Text · Esc: …  │ ▕ Asana
  ╰─────────────────────────────────────────────────╯ ▕ kein Spiegel
  ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
-  Karte offen: Tab oder Esc wechselt zur Karte
+  An der Karte: Taste, dann Enter · Esc: beiseitelegen · ? Hilfe
  ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁
  ● gpt-oss:20b lokal   Dienst aus · Kalender 2 Min       1 Entwurf wartet · Karte offen · ? Hilfe
 ```
@@ -291,7 +291,7 @@ läuft dieselbe Sitzung als einfache Eingabe, mit dem Hinweis
 | Taste | Wirkung |
 |---|---|
 | Enter | senden; auf leerer Zeile die nächste Aufgabe als Karte |
-| Esc | bricht einen laufenden Modellaufruf ab · legt eine Karte beiseite · leert die Eingabe |
+| Esc | bricht einen laufenden Modellaufruf ab · leert die Eingabe · an einer Karte: legt sie beiseite (bei Asana: nicht ausführen); steht der Fokus bei offener Karte in der Eingabe, wechselt Esc erst zur Karte |
 | Strg+C | wie Esc, solange nichts mit der Maus markiert ist (sonst kopiert es) |
 | ↑ / ↓ | frühere Eingaben dieser Sitzung (nur im Speicher, nie in einer Datei) |
 | Tab | Befehl vervollständigen (`/pl` → `/plan`); an einer Karte eigener Text |
@@ -313,7 +313,10 @@ Was die Oberfläche dabei festhält:
   Wo die Karte eigenen Text nimmt (Änderungswunsch, Plan, Anhänge), wird
   Getipptes, das zu keiner Option passt, zum Text in der Eingabe; Tab tut
   dasselbe. Esc legt die Karte beiseite und entscheidet nichts: Der Entwurf
-  bleibt gespeichert, der Plan wartet, Asana bleibt unverändert.
+  bleibt gespeichert, der Plan wartet, Asana bleibt unverändert (die Karte
+  sagt dort „Esc: nicht ausführen“). Was Esc gerade tut, steht im Fuß der
+  Karte und in der leeren Eingabe darunter: Hat die Karte den Fokus, legt es
+  sie beiseite; steht der Fokus in der Eingabe, wechselt Esc erst zur Karte.
 - **Tastenschutz:** Eine Karte nimmt Tasten erst 0,3 Sekunden, nachdem sie den
   Fokus bekommen hat; jede frühere Taste verlängert die Sperre. Den Fokus nimmt
   sie sich nur, wenn die Eingabe leer ist, gerade niemand tippt und weder Hilfe

@@ -27,7 +27,10 @@ Was hier festgehalten ist:
   Zeile, die waehrend der Arbeit eingereiht wurde, geht nur ab, wenn bis zur
   naechsten Eingabe keine Karte kam und nichts abgebrochen wurde.
 - Esc bricht einen laufenden Modellaufruf ab (``runtime.RunHooks``); an einer
-  Karte legt es sie beiseite, wie das Ende der Eingabe im Terminal.
+  Karte legt es sie beiseite, wie das Ende der Eingabe im Terminal (an einer
+  Asana-Karte heisst das: nicht ausfuehren). Steht der Fokus bei offener Karte
+  in der Eingabe, fuehrt Esc erst zur Karte; Platzhalter und Hinweise sagen je
+  nach Fokus, was Esc gerade tut.
 """
 
 import enum
@@ -97,7 +100,8 @@ FOCUS_POLL = 0.1  # so oft prueft eine neue Karte, ob sie den Fokus nehmen darf
 STARTING_PLACEHOLDER = "Startet … die Tagesansicht braucht kein Modell"
 READY_PLACEHOLDER = "Enter: nächste Aufgabe · Frage eintippen · / für Befehle · ? Hilfe"
 BUSY_PLACEHOLDER = "Arbeitet … Esc bricht ab · Eingabe wird eingereiht"
-CARD_PLACEHOLDER = "Karte offen: Tab oder Esc wechselt zur Karte"
+CARD_PLACEHOLDER = "Karte offen: Tab oder Esc wechselt zur Karte"  # der Fokus steht in der Eingabe
+AT_CARD_PLACEHOLDER = "An der Karte: Taste, dann Enter · Esc: {esc} · ? Hilfe"  # die Karte hat den Fokus
 TEXT_PLACEHOLDER = "Eigener Text zur Karte, Enter schickt ab, Esc zurück zur Karte"
 ENDED_PLACEHOLDER = "Sitzung beendet: Strg+Q schließt"
 
@@ -108,6 +112,9 @@ NOT_SENT = "⧗ nicht gesendet: {text} (eine Karte kam dazwischen; ↑ holt die 
 RETURNED = "⧗ nicht gesendet: {text} (steht wieder in der Eingabe)"
 SET_ASIDE = "→ beiseitegelegt (Esc)"
 NOT_DONE = "→ nicht ausgeführt"
+NOT_DONE_ESC = "→ nicht ausgeführt (Esc)"  # Esc an einer Karte, die nach aussen wirkt (Asana)
+ESC_ASIDE = "beiseitelegen"
+ESC_NOT_DONE = "nicht ausführen"
 CANCEL_REQUESTED = "Abbruch angefordert …"
 CLAUDE_WAITS = "die laufende Anfrage über Claude-Abo endet erst von selbst"
 NO_MODEL_TO_CANCEL = "Esc: Dieser Schritt fragt kein Modell; er lief zu Ende."
@@ -115,22 +122,23 @@ CANCEL_TOO_LATE = "Esc kam zu spät: Die Antwort des Modells war schon da und gi
 CANCEL_NOT_REACHED = "Esc: Der laufende Schritt war nicht erreichbar; weitere Modellaufrufe dieses Befehls starten nicht."
 QUIT_HINT = "Beenden: /ende, Strg+D auf leerer Zeile oder Strg+Q."
 STARTING_HINT = "Der Start fragt kein Modell; gleich geht es los."
-CARD_FIRST = "Erst die Karte beantworten; Esc legt sie beiseite."
+CARD_FIRST = "Erst die Karte beantworten: Tab oder Esc wechselt zur Karte."  # Fokus in der Eingabe
+CARD_FIRST_AT_CARD = "Erst die Karte beantworten; Esc: {esc}."  # die Karte hat den Fokus
 PALETTE_PLACEHOLDER = "Befehl suchen …"
 NO_MATCH = "Kein Befehl passt (Esc schließt)"
 JOIN_WAIT = "Die Sitzung beendet noch einen laufenden Schritt …"
 JOIN_GAVE_UP = "Nicht abgewartet: Der Schritt endet mit dem Programm; der Lauf „einstieg“ bleibt ohne Abschluss."
 WRITING_WAIT = "Asana wird noch geschrieben … das Programm endet, sobald Asana und Protokoll fertig sind."
 SPACE_HINT = "Leertaste wählt hier nichts."
-NO_TEXT_HINT = "Diese Karte nimmt keinen eigenen Text: Taste wählen, Enter bestätigt, Esc legt beiseite."
+NO_TEXT_HINT = "Diese Karte nimmt keinen eigenen Text: Taste wählen, Enter bestätigt, Esc: {esc}."
 ARROWS_NOT_YES = "← und → wählen hier nichts: Ausführen nur mit j, dann Enter."
 TAB_FOR_TEXT = "Eigener Text: erst Tab drücken."
 TO_CARD = "Tab oder Esc: zur Karte"
 WRITING_FOOTER = "Eigener Text in der Eingabe: Enter schickt ihn ab · Esc: zurück zur Karte"
 PANEL_ENTRY = "Panel „Heute“ ein/aus"
 NOTICE_TITLE = "Mein Tag"
-# Hinweise der Sitzung, die an einer Karte der Oberflaeche anders lauten.
-CARD_WORDING = {"(Strg+C bricht ab)": "(Esc legt die Karte beiseite)"}
+# Hinweis der Sitzung, der an einer Karte der Oberflaeche anders lautet: Esc tut je nach Fokus anderes.
+SESSION_CTRL_C = "(Strg+C bricht ab)"
 # Fragen der Sitzung, die an einer Karte kuerzer lauten: Ihre Tasten stehen dort an den Optionen.
 CARD_QUESTIONS = {
     question.strip(): text
@@ -178,6 +186,7 @@ PROMPT_TITLES: dict[object, str] = {
     Mode.BUSY: "arbeitet · Esc bricht ab · Enter reiht ein",
     Mode.CARD: "Karte offen · Tab oder Esc: zur Karte",
     "text": "eigener Text zur Karte · Enter schickt ab · Esc: zurück zur Karte",
+    "text_at_card": "eigener Text zur Karte · Tab: weiter schreiben",  # die Karte hat den Fokus
 }
 PLACEHOLDERS = {
     Mode.STARTING: STARTING_PLACEHOLDER,
@@ -228,11 +237,13 @@ def day_content(text: str) -> Content:
     return Content("\n").join(out)
 
 
-def card_hint(text: str) -> str:
-    """Ein Hinweis der Sitzung an einer Karte, in den Worten der Oberflaeche."""
-    for old, new in CARD_WORDING.items():
-        text = text.replace(old, new)
-    return text
+def card_hint(text: str, *, at_card: bool, esc: str = ESC_ASIDE) -> str:
+    """Ein Hinweis der Sitzung an einer Karte, in den Worten der Oberflaeche.
+
+    Esc legt die Karte nur beiseite, wenn sie den Fokus hat; aus der Eingabe
+    fuehrt es erst zur Karte zurueck.
+    """
+    return text.replace(SESSION_CTRL_C, f"(Esc: {esc})" if at_card else "(Esc: zurück zur Karte)")
 
 
 def model_text(model: str, account: str) -> str:
@@ -293,7 +304,7 @@ def help_sections() -> list[tuple[str, list[tuple[str, str]]]]:
             "Tasten",
             [
                 ("Enter", "senden; auf leerer Zeile die nächste Aufgabe"),
-                ("Esc", "Modellaufruf abbrechen · Karte beiseitelegen · Eingabe leeren"),
+                ("Esc", "Modellaufruf abbrechen · Eingabe leeren · bei offener Karte: zur Karte"),
                 ("Strg+C", "wie Esc, solange nichts markiert ist (sonst kopiert es)"),
                 ("↑ / ↓", "frühere Eingaben dieser Sitzung"),
                 ("Tab", "Befehl vervollständigen; an einer Karte eigener Text"),
@@ -311,7 +322,7 @@ def help_sections() -> list[tuple[str, list[tuple[str, str]]]]:
                 ("Enter allein", "nimmt die Vorgabe der Karte (hervorgehoben)"),
                 ("← / →", "Wahl wechseln; „Ja“ in Asana nie, das nur mit j"),
                 ("Tab", "eigener Text, wo die Karte ihn nimmt (oder einfach lostippen)"),
-                ("Esc", "beiseitelegen; nichts wird entschieden"),
+                ("Esc", "beiseitelegen, nichts wird entschieden; an einer Asana-Karte: nicht ausführen"),
             ],
         ),
     ]
@@ -495,6 +506,16 @@ class ApprovalCard(Widget, can_focus=True):
         """Die Karte fuehrt nach „ja“ etwas aus, das andere sehen (Asana): Das zaehlt nur getippt."""
         return self.kind == "approve" and session.YES in self.card.options
 
+    @property
+    def esc_word(self) -> str:
+        """Was Esc an dieser Karte tut: an einer Asana-Karte heisst beiseitelegen nicht ausfuehren."""
+        return ESC_NOT_DONE if self.outward else ESC_ASIDE
+
+    @property
+    def focused_here(self) -> bool:
+        """Die Karte hat den Fokus auf ihrem Schirm (auch wenn gerade Hilfe oder Palette darueber liegt)."""
+        return self.is_attached and self.screen.focused is self
+
     def compose(self) -> ComposeResult:
         question = self.question
         if question:
@@ -514,11 +535,16 @@ class ApprovalCard(Widget, can_focus=True):
 
     def on_focus(self, event: events.Focus) -> None:
         self.armed_at = self.clock() + self.guard
-        cast("MeinTagApp", self.app).card_focused(self)
+        app = cast("MeinTagApp", self.app)
+        app.card_focused(self)
+        app.show_placeholder()
         self.show_footer()
 
     def on_blur(self, event: events.Blur) -> None:
+        if self.resolved:
+            return
         self.show_footer()
+        cast("MeinTagApp", self.app).show_placeholder()
 
     @property
     def transcript(self) -> str:
@@ -536,7 +562,7 @@ class ApprovalCard(Widget, can_focus=True):
         if self.resolved:
             return
         hint = self.query_one(".hinweis", Static)
-        hint.update(plain(card_hint(text)))
+        hint.update(plain(card_hint(text, at_card=self.focused_here, esc=self.esc_word)))
         hint.set_class(warning, "-warnung")
         hint.display = bool(text)
 
@@ -567,7 +593,7 @@ class ApprovalCard(Widget, can_focus=True):
             parts = ["Taste, dann Enter"]
             if self.kind == "approve" and self.card.free_text:
                 parts.append("Tab: weiter am eigenen Text" if app.text_mode else "Tab: eigener Text")
-            parts.append("Esc: beiseitelegen")
+            parts.append(f"Esc: {self.esc_word}")
             text = " · ".join(parts)
         elif app.text_mode:
             text = WRITING_FOOTER
@@ -607,7 +633,7 @@ class ApprovalCard(Widget, can_focus=True):
                 self._show_typed()
                 app.card_write(self, typed)
             else:
-                self.show_hint(NO_TEXT_HINT)
+                self.show_hint(NO_TEXT_HINT.format(esc=self.esc_word))
         elif key in ("left", "right"):
             self._move(-1 if key == "left" else 1)
         elif key == "backspace":
@@ -684,7 +710,8 @@ class ApprovalCard(Widget, can_focus=True):
 
     def set_aside(self) -> None:
         """Esc: die Antwort „Ende der Eingabe“ (Decision() bzw. None); was folgt, sagt die Sitzung."""
-        self.finish(Decision() if self.kind == "approve" else None, SET_ASIDE, real=False)
+        shown = NOT_DONE_ESC if self.outward else SET_ASIDE
+        self.finish(Decision() if self.kind == "approve" else None, shown, real=False)
 
     def finish(self, value: object, shown: str, *, real: bool) -> None:
         if self.resolved:
@@ -693,7 +720,7 @@ class ApprovalCard(Widget, can_focus=True):
         self.can_focus = False
         self.result = shown
         self.add_class("-entschieden")
-        self.set_class(shown in (SET_ASIDE, NOT_DONE), "-ohne")
+        self.set_class(shown in (SET_ASIDE, NOT_DONE, NOT_DONE_ESC), "-ohne")
         self.query_one(".optionen").display = False
         self.query_one(".hinweis", Static).display = False
         self.query_one(".fuss", Static).update(plain(shown))
@@ -1435,17 +1462,32 @@ class MeinTagApp(App[int]):
     def _set_mode(self, mode: Mode) -> None:
         self.mode = mode
         prompt = self.prompt
-        prompt.placeholder = TEXT_PLACEHOLDER if self.text_mode else PLACEHOLDERS[mode]
-        self._show_prompt_title()
+        self.show_placeholder()
         prompt.set_class(mode in (Mode.BUSY, Mode.STARTING), "-arbeitet")
         prompt.set_class(self.text_mode, "-textmodus")
         self._show_open()
         self._show_running()
 
+    def show_placeholder(self) -> None:
+        """Der Platzhalter der Eingabe; bei offener Karte je nach Fokus, denn Esc tut dort anderes."""
+        card = self.card
+        if self.text_mode:
+            text = TEXT_PLACEHOLDER
+        elif self.mode is Mode.CARD and card is not None and card.focused_here:
+            text = AT_CARD_PLACEHOLDER.format(esc=card.esc_word)
+        else:
+            text = PLACEHOLDERS[self.mode]
+        self.prompt.placeholder = text
+        self._show_prompt_title()
+
     def _show_prompt_title(self) -> None:
         """Ueber der Eingabe, sobald sie Text hat (leer sagt es der Platzhalter): was Enter gerade tut."""
         prompt = self.prompt
-        title = PROMPT_TITLES["text"] if self.text_mode else PROMPT_TITLES.get(self.mode)
+        if self.text_mode:
+            at_card = self.card is not None and self.card.focused_here
+            title = PROMPT_TITLES["text_at_card" if at_card else "text"]
+        else:
+            title = PROMPT_TITLES.get(self.mode)
         prompt.border_title = title if prompt.value else None
 
     def on_input_changed(self, message: Input.Changed) -> None:
@@ -1670,9 +1712,12 @@ class MeinTagApp(App[int]):
         self._line("/ende")
 
     def _card_first(self) -> None:
-        if self.card is not None:
-            self.card.show_hint(CARD_FIRST)
-        self.hint(CARD_FIRST)
+        """Eine Eingabe, waehrend eine Karte offen ist; der Hinweis sagt, was Esc gerade tut."""
+        card = self.card
+        text = CARD_FIRST_AT_CARD.format(esc=card.esc_word) if card is not None and card.focused_here else CARD_FIRST
+        if card is not None:
+            card.show_hint(text)
+        self.hint(text)
 
     def run_palette_command(self, command: session.Command) -> None:
         """Ein Befehl aus der Palette: wie getippt; mit Argument steht er in der Eingabe."""
