@@ -3,3 +3,5 @@ __pycache__/
 *.egg-info/
 # Prozesssperre eines lokalen Modellvergleichs
 research/**/run.lock
+# Arbeitsdateien von Claude Code (Worktrees, gespeicherte Workflows)
+.claude/
