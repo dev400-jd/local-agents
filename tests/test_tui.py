@@ -7,6 +7,7 @@ zum Einsetzen, langsame Modelle warten auf ein threading.Event.
 
 import asyncio
 import contextlib
+import dataclasses
 import io
 import os
 import tempfile
@@ -26,19 +27,32 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart  # noqa: 
 from pydantic_ai.models.function import AgentInfo, FunctionModel  # noqa: E402
 
 from local_agents import agent as defaults  # noqa: E402
-from local_agents import ask, asana_actions, errors, llm, runtime, session  # noqa: E402
+from local_agents import ask, asana_actions, errors, llm, model_choice, runtime, session  # noqa: E402
 from local_agents.asana_actions import Journal  # noqa: E402
 from local_agents.planner_agent import MOVE, PREPARATION  # noqa: E402
 from local_agents.profile import Profile  # noqa: E402
 from local_agents.session import Card, Option  # noqa: E402
 from local_agents.store import DONE, IN_PROGRESS, OPEN, Store  # noqa: E402
 from tests.test_asana_actions import FakeAsana, wishing  # noqa: E402
-from tests.test_session import GOOD, NOW, PROFILE, STEERING, SessionCase, failing, meeting, replying, writing  # noqa: E402
+from tests.test_session import (  # noqa: E402
+    GOOD,
+    INSTALLED,
+    MODELS_TEXT,
+    NOW,
+    PROFILE,
+    STEERING,
+    SessionCase,
+    failing,
+    meeting,
+    replying,
+    writing,
+)
 
 models.ALLOW_MODEL_REQUESTS = False
 
 HAS_TEXTUAL = find_spec("textual") is not None
 if HAS_TEXTUAL:
+    from textual import events
     from textual.content import Content
     from textual.widgets import Static
 
@@ -86,7 +100,9 @@ class TuiCase(unittest.IsolatedAsyncioTestCase):
 
     def setUp(self) -> None:
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(mock.patch.dict(os.environ, {"LOCAL_AGENTS_DB": str(self.folder / "agents.db")}))
+        # Datenbank und Profil fuer /modell: nie die echten.
+        environment = {"LOCAL_AGENTS_DB": str(self.folder / "agents.db"), "LOCAL_AGENTS_PROFILE": str(self.folder / "profile.toml")}
+        self.enterContext(mock.patch.dict(os.environ, environment))
         self.enterContext(mock.patch.object(defaults, "OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1"))
         self.store = Store(":memory:")
         self.addCleanup(self.store.close)
@@ -141,20 +157,27 @@ class TuiCase(unittest.IsolatedAsyncioTestCase):
         self.status_threads.append(threading.current_thread())
         return f"Stand {len(self.status_threads)}"
 
-    def make_app(self, run=None, **extra) -> "tui.MeinTagApp":
+    @staticmethod
+    def no_ollama() -> list:
+        """Ersatz fuer das lokale Ollama in Tests, die keine Modelle brauchen: nie das echte fragen."""
+        return []
+
+    def make_app(self, run=None, installed=None, **extra) -> "tui.MeinTagApp":
+        installed = installed or self.no_ollama
         def live(channel: "tui_channel.TextualChannel") -> int:
             options = dict(
                 fetch=self.fetch, mirror=None, copy=lambda text: self.copied.append(text) or True,
-                on_view=channel.show_view, conversation=self.conversation, stories=lambda profile: [],
-                asana=self.asana_tools,
+                on_view=channel.show_view, on_profile=channel.show_profile, conversation=self.conversation,
+                stories=lambda profile: [], asana=self.asana_tools,
             )
+            options["installed"] = installed
             options.update(extra)
             current = session.Session(channel, lambda: NOW, self.store, self.profile, self.model_for, **options)
             return tui_channel.run_session(channel, current)
 
         return tui.MeinTagApp(
             self.profile, run or live, status_source=self.status, now=lambda: NOW, clock=self.clock,
-            status_seconds=self.status_seconds,
+            status_seconds=self.status_seconds, installed=installed,
         )
 
     # Warten ohne feste Zeiten
@@ -1124,6 +1147,9 @@ class TestLayout(TuiCase):
             await pilot.press("enter")
             await self.ready(pilot)
             await pilot.press(*"/mod", "tab", "enter")
+            await self.until(pilot, lambda: isinstance(app.screen, tui.ModelScreen), what="Auswahl Modell je Agent")
+            await pilot.press("escape")
+            await self.until(pilot, lambda: not isinstance(app.screen, tui.ModelScreen), what="Auswahl zu")
             await self.ready(pilot)
             await pilot.press("up")
             self.assertEqual(app.prompt.value, "/modell")
@@ -1181,6 +1207,463 @@ class TestLayout(TuiCase):
             self.assertFalse(card.resolved)
             await pilot.press("ctrl+q")
         self.assertEqual(self.asana.written, [])
+
+
+class TestModelPicker(TuiCase):
+    """/modell in der Oberflaeche: Agent waehlen, dann ein lokal installiertes Modell; die Sitzung schreibt es."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.profile_file = self.folder / "profile.toml"
+        self.profile_file.write_text(MODELS_TEXT, encoding="utf-8")
+        self.profile = dataclasses.replace(PROFILE, models={"default": "gpt-oss:20b-ctx16k", "fragen": "qwen-turbo:iq3-m-ctx16k"})
+        self.lists = 0
+
+    def installed(self) -> list:
+        self.lists += 1
+        return INSTALLED
+
+    async def open_picker(self, pilot) -> "tui.ModelScreen":
+        await self.send(pilot, "/modell")
+        await self.until(pilot, lambda: isinstance(pilot.app.screen, tui.ModelScreen), what="Auswahl")
+        return pilot.app.screen
+
+    async def pick(self, pilot, picker: "tui.ModelScreen", agent: str, value: str) -> None:
+        """Agent und Modell mit den Pfeiltasten waehlen, je mit Enter bestaetigt."""
+        while picker.agents.highlighted_option.id != agent:
+            await pilot.press("down")
+        await pilot.press("enter")
+        await self.until(pilot, lambda: picker.models.display and picker.values, what="Modellliste")
+        target = picker.values.index(value)
+        while picker.models.highlighted != target:
+            await pilot.press("down" if picker.models.highlighted < target else "up")
+        await pilot.press("enter")
+
+    async def test_choose_a_model_for_an_agent(self) -> None:
+        app = self.make_app(installed=self.installed, profile_file=self.profile_file)
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            picker = await self.open_picker(pilot)
+            text = picker.text
+            self.assertIn("Gespräch            fragen              qwen-turbo:iq3-m-ctx16k        eigener Eintrag", text)
+            self.assertIn("Standard            default             gpt-oss:20b-ctx16k", text)
+            await self.until(pilot, lambda: "3 Modelle lokal installiert." in picker.text, what="Modelle gelesen")
+            await self.pick(pilot, picker, "status", "gemma4:26b")
+            await self.until(pilot, lambda: "status (Status-Agent) nutzt jetzt gemma4:26b, lokal." in self.transcript(app), what="gewählt")
+            await self.ready(pilot)
+            self.assertIn("› /modell status gemma4:26b", self.transcript(app))
+            self.assertEqual(app.profile.models["status"], "gemma4:26b")
+            self.assertIs(app.focused, app.prompt)
+            await pilot.press("up")
+            self.assertEqual(app.prompt.value, "/modell status gemma4:26b")  # wie getippt, auch im Verlauf
+            await pilot.press("ctrl+q")
+        self.assertIn('status = "gemma4:26b"', self.profile_file.read_text(encoding="utf-8"))
+        self.assertEqual(self.calls, [])  # kein Modell gefragt
+
+    async def test_the_models_show_what_applies_now(self) -> None:
+        app = self.make_app(installed=self.installed, profile_file=self.profile_file)
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            picker = await self.open_picker(pilot)
+            while picker.agents.highlighted_option.id != "fragen":
+                await pilot.press("down")
+            await pilot.press("enter")
+            await self.until(pilot, lambda: picker.models.display and picker.values, what="Modellliste")
+            text = picker.text
+            self.assertIn("Gesprächs-Agent (fragen) · gilt jetzt: qwen-turbo:iq3-m-ctx16k, eigener Eintrag", text)
+            self.assertIn("Standard, kein eigener Eintrag: gpt-oss:20b-ctx16k", text)
+            self.assertIn("gpt-oss:20b-ctx16k  20.9B · MXFP4 · 13,8 GB · Kontext 16K", text)
+            self.assertNotIn("bge-m3", text)  # nur Embeddings: nicht zur Wahl
+            self.assertEqual(picker.values, [None, "standard", "gemma4:26b", "gpt-oss:20b-ctx16k", "mistral:7b"])
+            self.assertIn("● bleibt: qwen-turbo:iq3-m-ctx16k (eigener Eintrag, nicht lokal installiert)", picker.text)
+            self.assertEqual(picker.models.highlighted, 0)  # qwen-turbo ist nicht installiert: „bleibt“ ist vorgewaehlt
+            await pilot.press("escape")  # zurueck zu den Agenten
+            self.assertTrue(picker.agents.display)
+            self.assertIsNone(picker.agent)
+            while picker.agents.highlighted_option.id != "kalender":
+                await pilot.press("up")
+            await pilot.press("enter")
+            await self.until(pilot, lambda: picker.agent == "kalender" and picker.models.display, what="Kalender")
+            self.assertIn("● Standard, kein eigener Eintrag: gpt-oss:20b-ctx16k", picker.text)
+            await pilot.press("escape", "escape")  # ganz zu, ohne Wahl
+            await self.until(pilot, lambda: not isinstance(app.screen, tui.ModelScreen), what="zu")
+            await self.ready(pilot)
+            self.assertNotIn("› /modell", self.transcript(app))
+            await pilot.press("ctrl+q")
+        self.assertEqual(self.profile_file.read_text(encoding="utf-8"), MODELS_TEXT)
+
+    async def test_back_to_the_standard_and_the_footer_follows(self) -> None:
+        app = self.make_app(installed=self.installed, profile_file=self.profile_file)
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            self.assertIn("gpt-oss:20b-ctx16k lokal", app.status_bar.text)
+            picker = await self.open_picker(pilot)
+            await self.pick(pilot, picker, "default", "gemma4:26b")
+            await self.until(pilot, lambda: "gemma4:26b lokal" in app.status_bar.text, what="Fußzeile")
+            await self.ready(pilot)
+            picker = await self.open_picker(pilot)
+            self.assertIn("Standard            default             gemma4:26b", picker.text)  # die Auswahl kennt den neuen Stand
+            await self.pick(pilot, picker, "fragen", "standard")
+            await self.until(pilot, lambda: "fragen hat keinen eigenen Eintrag mehr" in self.transcript(app), what="Standard")
+            await self.ready(pilot)
+            await pilot.press("ctrl+q")
+        text = self.profile_file.read_text(encoding="utf-8")
+        self.assertIn('default = "gemma4:26b"  # fuer alle', text)
+        self.assertNotIn("fragen", text)
+
+    def assert_visible(self, picker: "tui.ModelScreen", options) -> None:
+        """Die markierte Zeile liegt in der Liste, und die Liste liegt im Rahmen: Was Enter waehlt, ist zu sehen."""
+        box = picker.query_one("#modellwahl").region
+        self.assertGreater(options.region.height, 0)
+        self.assertGreaterEqual(options.region.y, box.y + 1)
+        self.assertLessEqual(options.region.bottom, box.bottom - 1)
+        line = options._index_to_line[options.highlighted] - options.scroll_offset.y
+        self.assertTrue(0 <= line < options.scrollable_content_region.height, f"Zeile {line} nicht zu sehen")
+
+    def assert_status_inside(self, picker: "tui.ModelScreen") -> None:
+        box = picker.query_one("#modellwahl").region
+        stand = picker.query_one("#modellwahl-stand")
+        lines = len(str(stand.content).splitlines())
+        self.assertGreaterEqual(stand.region.height, lines)
+        self.assertLessEqual(stand.region.bottom, box.bottom - 1)  # ganz im Rahmen
+
+    async def test_ollama_down_says_why_and_offers_nothing(self) -> None:
+        from local_agents.context_window import OllamaError
+
+        def down() -> list:
+            raise OllamaError("Ollama ist nicht erreichbar: Connection refused")
+
+        app = self.make_app(installed=down, profile_file=self.profile_file)
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            picker = await self.open_picker(pilot)
+            await self.until(pilot, lambda: "Ollama ist nicht erreichbar" in picker.text, what="Grund")
+            self.assertIn(tui.MODELS_ERROR_HINT, picker.text)
+            await pilot.pause(0.1)
+            self.assertFalse(picker.agents.display)  # nichts zu waehlen: nur der Grund
+            self.assertFalse(picker.models.display)
+            self.assertEqual(picker.query_one("#modellwahl").border_subtitle, tui.MODELS_ERROR_KEYS)
+            await pilot.press("enter")
+            await pilot.pause(0.1)
+            self.assertIsInstance(app.screen, tui.ModelScreen)
+            await pilot.press("escape")
+            await self.until(pilot, lambda: not isinstance(app.screen, tui.ModelScreen), what="zu")
+            await self.ready(pilot)
+            self.assertNotIn("› /modell", self.transcript(app))
+            await pilot.press("ctrl+q")
+
+    async def test_while_busy_the_picker_waits(self) -> None:
+        gate = threading.Event()
+        self.answer_gate = gate
+        app = self.make_app(installed=self.installed, profile_file=self.profile_file)
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            await self.send(pilot, "Was steht an?")
+            await self.until(pilot, lambda: app.mode is tui.Mode.BUSY, what="arbeitet")
+            await self.send(pilot, "/modell")
+            await pilot.pause(0.1)
+            self.assertNotIsInstance(app.screen, tui.ModelScreen)
+            self.assertIn(tui.MODELS_LATER, app.hints)
+            self.assertIsNone(app.queued)  # nicht eingereiht: keine Wahl, die eine andere still ersetzt
+            gate.set()
+            await self.ready(pilot)
+            await self.open_picker(pilot)  # in Ruhe geht es
+            await pilot.press("escape")
+            await pilot.press("ctrl+q")
+
+    async def test_a_late_long_reason_fits_even_in_small_terminals(self) -> None:
+        for size in ((80, 24), (60, 11), (40, 13)):
+            with self.subTest(size=size):
+                gate = threading.Event()
+
+                def late() -> list:
+                    gate.wait(5)
+                    raise model_choice.ChoiceError("Ollama läuft laut OLLAMA_BASE_URL auf einem anderen Rechner (gpu.example). " * 2)
+
+                app = self.make_app(installed=late, profile_file=self.profile_file)
+                async with app.run_test(size=size) as pilot:
+                    await self.ready(pilot)
+                    picker = await self.open_picker(pilot)
+                    await pilot.press("enter")  # ein Agent, waehrend noch gelesen wird
+                    await pilot.pause(0.2)
+                    gate.set()  # der Grund kommt erst jetzt, mehrzeilig
+                    await self.until(pilot, lambda: "gpu.example" in picker.text, what="Grund")
+                    await pilot.pause(0.2)
+                    self.assert_status_inside(picker)
+                    self.assertIn(tui.MODELS_ERROR_HINT, str(picker.query_one("#modellwahl-stand").content))
+                    await pilot.press("escape")
+                    await self.until(pilot, lambda: not isinstance(app.screen, tui.ModelScreen), what="zu")
+                    await pilot.press("ctrl+q")
+
+    async def test_shrinking_keeps_the_highlight_visible(self) -> None:
+        many = [model_choice.Installed(f"model{index:02d}:7b", 4_000_000_000, "7B", "Q4_0", "llama", ("completion", "tools"), 16384) for index in range(25)]
+        app = self.make_app(installed=lambda: many, profile_file=self.profile_file)
+        async with app.run_test(size=(120, 40)) as pilot:
+            await self.ready(pilot)
+            picker = await self.open_picker(pilot)
+            for _ in range(len(picker.rows) - 1):
+                await pilot.press("down")
+            for size in ((80, 24), (40, 12), (60, 9)):
+                await pilot.resize_terminal(*size)
+                await pilot.pause(0.3)
+                self.assertEqual(picker.agents.highlighted_option.id, "datei")
+                self.assert_visible(picker, picker.agents)
+            await pilot.resize_terminal(80, 24)
+            await pilot.pause(0.2)
+            await pilot.press("enter")  # datei
+            await self.until(pilot, lambda: picker.models.display and picker.values, what="Modellliste")
+            await pilot.press("end")
+            await pilot.pause(0.1)
+            self.assertEqual(picker.values[picker.models.highlighted], "model24:7b")
+            for size in ((80, 18), (60, 9)):
+                await pilot.resize_terminal(*size)
+                await pilot.pause(0.3)
+                self.assert_visible(picker, picker.models)
+            await pilot.press("escape", "escape")
+            await pilot.press("ctrl+q")
+
+    async def test_the_palette_is_off_while_picking(self) -> None:
+        app = self.make_app(installed=self.installed, profile_file=self.profile_file)
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            await self.open_picker(pilot)
+            await pilot.press("ctrl+p")
+            await pilot.pause(0.2)
+            self.assertIsInstance(app.screen, tui.ModelScreen)  # keine Palette, kein Befehl ueber der Wahl
+            self.assertEqual(app.mode, tui.Mode.READY)
+            app.open_models()  # ein zweites Mal: nicht noch eine Auswahl
+            await pilot.pause(0.1)
+            self.assertEqual(sum(isinstance(screen, tui.ModelScreen) for screen in app.screen_stack), 1)
+            await pilot.press("escape")
+            await pilot.press("ctrl+q")
+
+    async def test_a_choice_that_comes_while_busy_is_not_sent(self) -> None:
+        gate = threading.Event()
+        self.answer_gate = gate
+        app = self.make_app(installed=self.installed, profile_file=self.profile_file)
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            await self.send(pilot, "Was steht an?")
+            await self.until(pilot, lambda: app.mode is tui.Mode.BUSY, what="arbeitet")
+            app._model_chosen("/modell status gemma4:26b")  # wie aus einer Auswahl, die noch offen war
+            self.assertIsNone(app.queued)  # nicht eingereiht
+            self.assertIn(tui.MODEL_NOT_SENT.format(text="/modell status gemma4:26b"), self.transcript(app))
+            gate.set()
+            await self.ready(pilot)
+            self.assertEqual(self.profile_file.read_text(encoding="utf-8"), MODELS_TEXT)
+            await pilot.press("up")
+            self.assertEqual(app.prompt.value, "/modell status gemma4:26b")
+            await pilot.press("ctrl+q")
+
+    async def test_while_starting_the_hint_says_after_the_start(self) -> None:
+        gate = threading.Event()
+
+        def held_fetch(start, end) -> list:
+            gate.wait(5)
+            return []
+
+        app = self.make_app(installed=self.installed, profile_file=self.profile_file, fetch=held_fetch)
+        async with app.run_test(size=WIDE) as pilot:
+            await self.until(pilot, lambda: app.mode is tui.Mode.STARTING, what="Start")
+            app.open_models()
+            self.assertIn(tui.MODELS_AFTER_START, app.hints)
+            self.assertNotIsInstance(app.screen, tui.ModelScreen)
+            gate.set()
+            await self.ready(pilot)
+            await pilot.press("ctrl+q")
+
+    async def test_while_loading_esc_goes_back_and_the_frame_says_so(self) -> None:
+        gate = threading.Event()
+
+        def slow() -> list:
+            gate.wait(5)
+            return INSTALLED
+
+        app = self.make_app(installed=slow, profile_file=self.profile_file)
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            picker = await self.open_picker(pilot)
+            await pilot.press("enter")  # Standard, waehrend die Modelle noch gelesen werden
+            await pilot.pause(0.1)
+            box = picker.query_one("#modellwahl")
+            self.assertEqual(box.border_subtitle, tui.MODELS_LOADING_KEYS)
+            await pilot.press("escape")
+            await pilot.pause(0.1)
+            self.assertIsInstance(app.screen, tui.ModelScreen)  # Esc ging zurueck, wie angesagt
+            self.assertEqual(box.border_subtitle, tui.MODELS_AGENT_KEYS)
+            gate.set()
+            await pilot.press("escape")
+            await self.until(pilot, lambda: not isinstance(app.screen, tui.ModelScreen), what="zu")
+            await pilot.press("ctrl+q")
+
+    async def test_bleibt_says_why(self) -> None:
+        cases = {"bge-m3": "schreibt keinen Text", "qwen9:1b": "nicht lokal installiert", "gpt-oss:120b-cloud": "außerhalb des Rechners"}
+        for entry, reason in cases.items():
+            with self.subTest(entry):
+                self.profile = dataclasses.replace(PROFILE, models={"default": "gpt-oss:20b-ctx16k", "fragen": entry})
+                app = self.make_app(installed=self.installed, profile_file=self.profile_file)
+                async with app.run_test(size=WIDE) as pilot:
+                    await self.ready(pilot)
+                    picker = await self.open_picker(pilot)
+                    while picker.agents.highlighted_option.id != "fragen":
+                        await pilot.press("down")
+                    await pilot.press("enter")
+                    await self.until(pilot, lambda: picker.models.display and picker.values, what="Modellliste")
+                    self.assertIn(f"● bleibt: {entry} (eigener Eintrag, {reason})", picker.text)
+                    await pilot.press("escape", "escape")
+                    await pilot.press("ctrl+q")
+
+    async def test_bleibt_names_the_entry_not_a_similar_model(self) -> None:
+        # Der Eintrag meint das Modell, das wirklich „ollama:v1“ heisst; installiert ist nur v1:latest.
+        self.profile = dataclasses.replace(PROFILE, models={"default": "gpt-oss:20b-ctx16k", "fragen": "ollama:ollama:v1"})
+        listed = [*INSTALLED, model_choice.Installed("v1:latest", capabilities=("completion",))]
+        app = self.make_app(installed=lambda: listed, profile_file=self.profile_file)
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            picker = await self.open_picker(pilot)
+            while picker.agents.highlighted_option.id != "fragen":
+                await pilot.press("down")
+            await pilot.press("enter")
+            await self.until(pilot, lambda: picker.models.display and picker.values, what="Modellliste")
+            self.assertIn("● bleibt: ollama:v1 (eigener Eintrag, nicht lokal installiert)", picker.text)
+            self.assertNotIn("● v1:latest", picker.text)
+            await pilot.press("escape", "escape")
+            await pilot.press("ctrl+q")
+
+    async def test_help_in_any_spelling_is_the_help_of_the_ui(self) -> None:
+        app = self.make_app(installed=self.installed, profile_file=self.profile_file)
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            await self.send(pilot, "/Hilfe")
+            await self.until(pilot, lambda: isinstance(app.screen, tui.HelpScreen), what="Hilfe")
+            self.assertIn(tui.UI_HELP["modell"], app.screen.text)
+            await pilot.press("escape")
+            await pilot.press("ctrl+q")
+        command = next(command for command in session.COMMANDS if command.name == "modell")
+        self.assertIn("im Vollbild die Auswahl", command.help)  # auch die Hilfe der Sitzung stimmt dort
+
+    async def test_enter_on_bleibt_changes_nothing(self) -> None:
+        app = self.make_app(installed=self.installed, profile_file=self.profile_file)
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            picker = await self.open_picker(pilot)
+            while picker.agents.highlighted_option.id != "fragen":
+                await pilot.press("down")
+            await pilot.press("enter")
+            await self.until(pilot, lambda: picker.models.display and picker.values, what="Modellliste")
+            await pilot.press("enter")  # Enter allein: „bleibt“
+            await self.until(pilot, lambda: not isinstance(app.screen, tui.ModelScreen), what="zu")
+            await self.ready(pilot)
+            self.assertNotIn("› /modell", self.transcript(app))
+            await pilot.press("ctrl+q")
+        self.assertEqual(self.profile_file.read_text(encoding="utf-8"), MODELS_TEXT)
+
+    async def test_the_palette_opens_the_picker(self) -> None:
+        app = self.make_app(installed=self.installed, profile_file=self.profile_file)
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            command = next(command for command in session.COMMANDS if command.name == "modell")
+            app.run_palette_command(command)
+            await self.until(pilot, lambda: isinstance(app.screen, tui.ModelScreen), what="Auswahl")
+            self.assertEqual(app.prompt.value, "")  # kein halber Befehl in der Eingabe
+            await pilot.press("escape")
+            await pilot.press("ctrl+q")
+
+    async def test_a_card_in_between_holds_the_choice_back(self) -> None:
+        self.plan(STEERING)
+        self.models["nachricht"] = writing(GOOD)
+        app = self.make_app(installed=self.installed, profile_file=self.profile_file)
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            app.prompt.value = "wann ist"  # angefangen, nicht abgeschickt
+            await pilot.press("enter")  # eine Frage, keine Karte: sie laeuft
+            await self.ready(pilot)
+            await pilot.press("enter")
+            await self.open_card(pilot)
+            app._model_chosen("/modell status gemma4:26b")  # die Auswahl schloss erst, als die Karte schon da war
+            line = tui.NOT_SENT.format(text="/modell status gemma4:26b")
+            self.assertIn(line, self.transcript(app))
+            self.assertIn(tui.CARD_FIRST_AT_CARD.format(esc=tui.ESC_ASIDE), app.hints)
+            await pilot.press("enter")
+            await self.ready(pilot)
+            self.assertEqual(self.profile_file.read_text(encoding="utf-8"), MODELS_TEXT)  # nichts geschrieben
+            await pilot.press("up")
+            self.assertEqual(app.prompt.value, "/modell status gemma4:26b")  # ↑ holt die Zeile zurueck
+            await pilot.press("enter")
+            await self.until(pilot, lambda: "status (Status-Agent) nutzt jetzt gemma4:26b" in self.transcript(app), what="gewählt")
+            await pilot.press("ctrl+q")
+
+    async def test_an_entry_without_tag_is_the_current_one_and_enter_keeps_it(self) -> None:
+        self.profile_file.write_text(MODELS_TEXT.replace('fragen = "qwen-turbo:iq3-m-ctx16k"', 'fragen = "Gemma4"'), encoding="utf-8")
+        self.profile = dataclasses.replace(self.profile, models={"default": "gpt-oss:20b-ctx16k", "fragen": "Gemma4"})
+        installed = [dataclasses.replace(model, name="gemma4:latest") if model.name == "gemma4:26b" else model for model in INSTALLED]
+        app = self.make_app(installed=lambda: installed, profile_file=self.profile_file)
+        before = self.profile_file.read_text(encoding="utf-8")
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            picker = await self.open_picker(pilot)
+            while picker.agents.highlighted_option.id != "fragen":
+                await pilot.press("down")
+            await pilot.press("enter")
+            await self.until(pilot, lambda: picker.models.display and picker.values, what="Modellliste")
+            self.assertEqual(picker.values[picker.models.highlighted], "gemma4:latest")  # Ollama-Aufloesung: Gemma4 -> gemma4:latest
+            self.assertIn("● gemma4:latest", picker.text)
+            self.assertNotIn("bleibt", picker.text)
+            await pilot.press("enter")
+            await self.until(pilot, lambda: "fragen nutzt schon Gemma4 (eigener Eintrag); nichts geändert." in self.transcript(app), what="unverändert")
+            await self.ready(pilot)
+            await pilot.press("ctrl+q")
+        self.assertEqual(self.profile_file.read_text(encoding="utf-8"), before)
+
+    async def test_two_enters_at_once_close_only_once(self) -> None:
+        app = self.make_app(installed=self.installed, profile_file=self.profile_file)
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            picker = await self.open_picker(pilot)
+            while picker.agents.highlighted_option.id != "status":
+                await pilot.press("down")
+            await pilot.press("enter")
+            await self.until(pilot, lambda: picker.models.display and picker.values, what="Modellliste")
+            await pilot.press("down")
+            app.post_message(events.Key("enter", "\r"))
+            app.post_message(events.Key("enter", "\r"))  # kam im selben Lesevorgang an
+            await self.until(pilot, lambda: "status (Status-Agent) nutzt jetzt" in self.transcript(app), what="gewählt")
+            await self.ready(pilot)
+            self.assertEqual(self.transcript(app).count("› /modell status"), 1)
+            self.assertIsNone(app.return_code)  # laeuft weiter
+            await pilot.press("ctrl+q")
+
+    async def test_a_small_terminal_keeps_the_status_and_every_agent_reachable(self) -> None:
+        for size in ((80, 24), (40, 12)):
+            with self.subTest(size=size):
+                app = self.make_app(installed=self.installed, profile_file=self.profile_file)
+                async with app.run_test(size=size) as pilot:
+                    await self.ready(pilot)
+                    picker = await self.open_picker(pilot)
+                    await self.until(pilot, lambda: "3 Modelle lokal installiert." in picker.text, what="gelesen")
+                    await pilot.pause(0.2)
+                    self.assert_status_inside(picker)
+                    self.assertIn(f"{'Datei':<20}gpt-oss:20b-ctx16k", picker.text)  # schmal: ohne Spalte fuer den Schluessel
+                    self.assertNotIn(f"{'Datei':<20}datei", picker.text)
+                    for _ in range(len(picker.rows) - 1):
+                        await pilot.press("down")
+                    await pilot.pause(0.2)
+                    self.assertEqual(picker.agents.highlighted_option.id, "datei")
+                    self.assert_visible(picker, picker.agents)
+                    if size == (40, 12):
+                        self.assertFalse(picker.query_one("#modellwahl-kopf").display)  # der Kopf weicht der Liste
+                    await pilot.press("escape")
+                    await pilot.press("ctrl+q")
+
+    async def test_with_arguments_it_goes_straight_to_the_session(self) -> None:
+        app = self.make_app(installed=self.installed, profile_file=self.profile_file)
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            await self.send(pilot, "/modell liste")
+            await self.until(pilot, lambda: "Lokal installiert (Ollama)" in self.transcript(app), what="Liste")
+            await self.ready(pilot)
+            self.assertNotIsInstance(app.screen, tui.ModelScreen)
+            await pilot.press("ctrl+q")
 
 
 class TestTexts(unittest.TestCase):

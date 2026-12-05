@@ -54,6 +54,7 @@ Was die Messung der Agenten ergeben hat, steht in
 | Scrum Master | `local_agents/scrum_master.py` | fragt nach Neuigkeiten zu User Stories und vermerkt sie, auf Wunsch für ein Daily |
 | Telegram-Kanal | `local_agents/telegram_bot.py` | Bemerkungen an den Scrum Master vom Handy aus; freiwillig, verlässt den Rechner |
 | Modellschicht | `local_agents/llm.py` | löst den Eintrag unter `[models]` auf: lokales Ollama oder ein Modell außerhalb des Rechners |
+| Modell je Agent wählen | `local_agents/model_choice.py` | liest die im lokalen Ollama installierten Modelle und ändert die eine Zeile unter `[models]` (für `/modell`) |
 | Laufzeit der Modellaufrufe | `local_agents/runtime.py` | `run_model` statt `run_sync`: Abbruch je Befehl und Schrittmeldungen ohne Inhalte, für eine Oberfläche |
 | Claude-Abo | `local_agents/claude_abo.py` | Claude über die eigene claude-CLI (`claude -p`), nur für den eigenen Gebrauch |
 | ChatGPT-Abo | `local_agents/chatgpt_abo.py` | Anmeldung mit Sign in with ChatGPT, Ablage im Schlüsselbund |
@@ -209,7 +210,7 @@ Danach:
 | `/erledigt N` | Aufgabe #N abhaken | nie |
 | `/notizen [Text]` | offene Bemerkungen; mit Text eine neue, wie beim [Scrum Master](#scrum-master-agent). Der Text wird immer vermerkt, auch mit „entfernen“ darin; `/notizen entfernen N` nimmt nur Bemerkung #N zurück | nur mit Text |
 | `/asana <Satz>` | eine Aktion in Asana wie [Asana steuern](#asana-steuern); auch `/asana rueckgaengig` und `/asana protokoll` (liest nur das lokale Protokoll, ohne Token) | Satz übersetzen |
-| `/modell` | welches Modell je Agent gilt, lokal oder außerhalb, und was hinausging | nie |
+| `/modell [Agent Modell]` | ohne Angabe: welches Modell je Agent gilt, lokal oder außerhalb, und was hinausging (in der Vollbild-Oberfläche: die Auswahl, siehe unten; dort die Übersicht mit `/modell übersicht`). `/modell AGENT MODELL` wählt eines der lokal installierten Ollama-Modelle, `/modell AGENT standard` nimmt den eigenen Eintrag zurück, `/modell liste` zeigt, was installiert ist; siehe [Modell je Agent](#modell-je-agent) | nie |
 | `/hilfe`, `/ende` | Übersicht; Sitzung beenden (auch Strg+D) | nie |
 
 Was der Code dabei festhält:
@@ -291,6 +292,24 @@ läuft dieselbe Sitzung als einfache Eingabe, mit dem Hinweis
   (etwa 80 Spalten), steht das Modell kurz da (ohne „Inhalte verlassen den
   Rechner“; ☁ und Warnfarbe bleiben), Offenes endet mit „…“, und der Stand der
   Daten weicht zuerst; `? Hilfe` wird nie gekürzt.
+- **Modell je Agent wählen:** `/modell` (oder Strg+P, „/modell“) öffnet eine
+  Auswahl. Oben steht je Agent, welches Modell gilt und woher (eigener Eintrag,
+  Standard, „wie planner“; ☁ für ein Modell außerhalb). ↑ ↓ und Enter wählen
+  den Agenten, danach eines der Modelle, die im lokalen Ollama installiert sind,
+  mit Größe, Quantisierung, Platz und festem Kontextfenster; ● markiert das, das
+  jetzt gilt, und es ist vorgewählt: Enter allein ändert nichts. Oben steht
+  „Standard, kein eigener Eintrag“; ist der eigene Eintrag nicht lokal
+  installiert oder läuft er außerhalb, steht darüber „bleibt: …“. Enter
+  übernimmt, Esc geht zurück und schließt. Die Wahl erscheint im Verlauf wie
+  getippt (`› /modell status gemma4:26b`), und die Sitzung schreibt sie ins
+  Profil. Die Fußzeile nennt das Standardmodell und wie viele Agenten außerhalb
+  laufen; eine Wahl für `default` zeigt sie sofort. Die Auswahl öffnet nur,
+  wenn gerade nichts läuft; während der Arbeit sagt ein Hinweis, dass sie
+  danach geht, und über der offenen Auswahl startet Strg+P keine Befehle. Ist
+  Ollama nicht erreichbar, zeigt sie nur den Grund (Esc schließt; die Übersicht
+  geht ohne Ollama mit `/modell übersicht`). In kleinen Fenstern weicht zuerst
+  der erklärende Kopf, damit Liste und Stand ganz zu sehen sind. Mehr unter
+  [Modell je Agent](#modell-je-agent).
 
 | Taste | Wirkung |
 |---|---|
@@ -2397,6 +2416,31 @@ default = "qwen3.8:27b-mlx"
 #                          # (dieselbe Liste: .venv/bin/python -m local_agents.llm)
 ```
 
+In [Mein Tag](#mein-tag-der-einstieg) geht das ohne Editor: `/modell` öffnet in
+der Vollbild-Oberfläche die Auswahl je Agent (in der einfachen Eingabe:
+`/modell AGENT MODELL`, etwa `/modell fragen gemma4:26b-a4b-it-qat`; `standard`
+als Agent meint `default`, als Modell nimmt es den eigenen Eintrag zurück).
+Zur Wahl stehen nur Modelle im lokalen Ollama, die Text schreiben: Reine
+Embedding-Modelle wie `bge-m3` und Ollama-Cloud-Modelle fehlen (`/modell liste`
+nennt beide getrennt; Cloud erkennt es am Namen und an `remote_host` in
+`ollama list`), und zeigt `OLLAMA_BASE_URL` auf einen anderen Rechner, gibt es
+nichts zu wählen. Die
+Liste kommt aus `/api/tags` und `/api/show`; geladen wird dafür kein Modell.
+Wie bei Ollama gilt ein Name ohne Tag als `NAME:latest`, und Groß- und
+Kleinschreibung zählen nicht.
+
+Geschrieben wird nur die eine Zeile unter `[models]` im Profil: Kommentare,
+Reihenfolge und alle anderen Abschnitte bleiben. Vorher liest der Code das
+Ergebnis zur Probe; ergäbe es irgendetwas anderes als genau diese Änderung
+(etwa weil `[models]` als `models.default = …` an anderer Stelle steht), bleibt
+die Datei, wie sie ist, und der Hinweis sagt, was von Hand einzutragen ist. Die
+Wahl gilt ab dem nächsten Befehl; ein laufendes Gespräch behält seinen Verlauf
+und nutzt ab der nächsten Frage das neue Modell. Hat das gewählte Modell kein
+festes Kontextfenster, sagt ein Hinweis, wie es 16K bekommt
+([Kontextfenster](#kontextfenster)); ruft es laut Ollama keine Werkzeuge auf,
+sagt ein Hinweis auch das. Ein Modell außerhalb des Rechners wählt man hier
+nicht; es steht von Hand im Profil und braucht eine Freigabe.
+
 Ein Name ohne Vorsilbe ist ein Ollama-Modell. Hat ein Ollama-Name selbst eine
 Vorsilbe, die auch ein Anbieter sein könnte (`mistral:7b`), lehnt der Code ihn
 ab; dann `ollama:mistral:7b` schreiben. Modelle außerhalb des Rechners (eine
@@ -2625,8 +2669,11 @@ Grenzen:
   anbieterneutrales `thinking` mit demselben Wert hinaus; ob 2048 Tokens für
   Modelle mit Reasoning reichen, ist nicht gemessen.
 - **Ob ein Ollama-Modell in der Cloud läuft, erkennt der Code am Namen**
-  (`-cloud` im Namen oder `cloud` als Tag, etwa `glm-4.6:cloud`). Ein
-  umbenanntes Cloud-Modell ohne diese Silbe hielte er für lokal.
+  (`-cloud` im Namen oder `cloud` als Tag, etwa `glm-4.6:cloud`; Groß- und
+  Kleinschreibung zählen wie bei Ollama nicht). Ein umbenanntes Cloud-Modell
+  ohne diese Silbe hielte er unter `[models]` für lokal; die Auswahl mit
+  `/modell` bietet es trotzdem nicht an, denn `ollama list` nennt seinen
+  `remote_host`.
 
 #### Claude-Abo über die claude-CLI (nur für den eigenen Gebrauch)
 

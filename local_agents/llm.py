@@ -281,7 +281,9 @@ def is_loopback(host: str) -> bool:
 def is_cloud_name(name: str) -> bool:
     """Ob ein Ollama-Name ein Modell in Ollama Cloud meint: "-cloud" im Namen
     (gpt-oss:120b-cloud) oder "cloud" als Tag (glm-4.6:cloud), auch in
-    abgeleiteten Namen wie gpt-oss:120b-cloud-ctx16k."""
+    abgeleiteten Namen wie gpt-oss:120b-cloud-ctx16k. Gross- und Kleinschreibung
+    zaehlen nicht, wie bei Ollama selbst: GPT-OSS:120B-CLOUD ist dasselbe Modell."""
+    name = name.casefold()
     tag = name.rpartition(":")[2] if ":" in name else ""
     return "-cloud" in name or "cloud" in tag.split("-")
 

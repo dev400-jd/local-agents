@@ -70,6 +70,9 @@ class TestChoose(unittest.TestCase):
             "glm-4.6:cloud-ctx16k": ("ollama-cloud", "glm-4.6:cloud-ctx16k", True),
             "ollama:kimi-k2-thinking:cloud": ("ollama-cloud", "kimi-k2-thinking:cloud", True),
             "wordcloud:7b": (llm.LOCAL, "wordcloud:7b", False),
+            # Ollama achtet nicht auf Gross- und Kleinschreibung: auch das ist Ollama Cloud.
+            "GPT-OSS:120B-CLOUD": ("ollama-cloud", "GPT-OSS:120B-CLOUD", True),
+            "Glm-4.6:Cloud": ("ollama-cloud", "Glm-4.6:Cloud", True),
         }
         for spec, expected in table.items():
             choice = llm.choose(spec, HERE)

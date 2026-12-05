@@ -119,6 +119,13 @@ class ViewReady(Message):
     view: day.DayView
 
 
+@dataclass
+class ProfileChanged(Message):
+    """Das Profil nach /modell AGENT MODELL (eingefroren); die App zeigt danach das neue Modell."""
+
+    profile: Profile
+
+
 @dataclass(frozen=True)
 class DueLine:
     """Eine Aufgabe fuer das Panel: Nummer, Titel und Dringlichkeit (status_agent.LEVELS)."""
@@ -235,6 +242,10 @@ class TextualChannel:
         """Fuer ``Session(on_view=...)``: jede Tagesansicht an das Panel."""
         self.post(ViewReady(view))
 
+    def show_profile(self, profile: Profile) -> None:
+        """Fuer ``Session(on_profile=...)``: das geaenderte Profil an die Fusszeile."""
+        self.post(ProfileChanged(profile))
+
     def ask_text(self, prompt: str) -> str:
         try:
             self.on_idle()
@@ -348,7 +359,9 @@ def live_run(profile: Profile, now: Callable[[], datetime] = datetime.now, **opt
     def run(channel: TextualChannel) -> int:
         store = Store()
         try:
-            current = session.Session(channel, now, store, profile, on_view=channel.show_view, **options)
+            current = session.Session(
+                channel, now, store, profile, on_view=channel.show_view, on_profile=channel.show_profile, **options
+            )
             return run_session(channel, current)
         finally:
             store.close()

@@ -118,6 +118,8 @@ model = "large-v3-turbo"
 language = "de"
 
 # Modell: default gilt fuer alle Agenten, ein Agentenname fuer diesen einen.
+# In Mein Tag waehlt /modell je Agent eines der lokal installierten
+# Ollama-Modelle und schreibt die Zeile hierher; Kommentare bleiben stehen.
 # Ohne Eintrag gilt gpt-oss:20b (oder LOCAL_AGENTS_MODEL). Messwerte: README,
 # Abschnitt "Modell je Agent". Ein Name ohne Vorsilbe ist ein lokales
 # Ollama-Modell. Sieht ein Ollama-Name aus wie "Anbieter:Modell" (mistral:7b),

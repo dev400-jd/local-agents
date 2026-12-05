@@ -10,6 +10,12 @@ Offenes). Die Logik bleibt in ``session.Session``, die in ihrem eigenen Thread
 laeuft (tui_channel.py); diese Datei zeigt nur an und uebersetzt Tasten in die
 Antworten, die auch das Terminal kennt (``Card.pick``/``Card.read``).
 
+``/modell`` (auch aus der Palette) oeffnet die Auswahl „Modell je Agent“: erst
+den Agenten, dann eines der lokal installierten Ollama-Modelle (model_choice.py).
+Die Wahl geht wie getippt als Zeile ``/modell AGENT MODELL`` an die Sitzung; die
+schreibt sie ins Profil. Die Fusszeile nennt das Standardmodell und wie viele
+Agenten ausserhalb laufen; beides zeigt sie nach einer Wahl sofort neu.
+
 Was hier festgehalten ist:
 
 - Fremder Text (Termine, Asana, Antworten des Modells) erscheint als reiner
@@ -47,7 +53,7 @@ from textual import events
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.command import CommandPalette, DiscoveryHit, Hit, Hits, Provider
-from textual.containers import Grid, Horizontal, VerticalScroll
+from textual.containers import Grid, Horizontal, Vertical, VerticalScroll
 from textual.content import Content
 from textual.fuzzy import Matcher
 from textual.markup import escape
@@ -56,10 +62,11 @@ from textual.screen import ModalScreen, Screen
 from textual.suggester import SuggestFromList
 from textual.timer import Timer
 from textual.widget import Widget
-from textual.widgets import Input, Static
+from textual.widgets import Input, OptionList, Static
+from textual.widgets.option_list import Option as ListOption
 from textual.worker import Worker, WorkerState
 
-from local_agents import asana_actions, day, freshness, llm, runtime, session
+from local_agents import asana_actions, day, freshness, llm, model_choice, runtime, session
 from local_agents.asana_mirror import age_text
 from local_agents.holidays import WEEKDAYS
 from local_agents.profile import Profile, load_profile
@@ -73,6 +80,7 @@ from local_agents.tui_channel import (
     DueReady,
     DueSnapshot,
     ProblemSaid,
+    ProfileChanged,
     Said,
     SessionEnded,
     SessionFailed,
@@ -137,6 +145,24 @@ TAB_FOR_TEXT = "Eigener Text: erst Tab drücken."
 TO_CARD = "Tab oder Esc: zur Karte"
 WRITING_FOOTER = "Eigener Text in der Eingabe: Enter schickt ihn ab · Esc: zurück zur Karte"
 PANEL_ENTRY = "Panel „Heute“ ein/aus"
+MODELS_TITLE = "Modell je Agent"
+MODELS_AGENT_KEYS = "↑ ↓ Agent wählen · Enter: weiter · Esc schließt"
+MODELS_MODEL_KEYS = "↑ ↓ Modell wählen · Enter übernimmt · Esc: zurück"
+MODELS_LOADING = "Lese die installierten Modelle aus dem lokalen Ollama …"
+MODELS_LOADING_KEYS = "Modelle werden gelesen … · Esc: zurück"
+MODELS_LATER = "/modell öffnet die Auswahl, wenn der laufende Schritt fertig ist (Esc bricht ihn ab)."
+MODELS_AFTER_START = "/modell öffnet die Auswahl, sobald der Start fertig ist."
+MODELS_ERROR_KEYS = "Esc schließt"
+MODELS_ERROR_HINT = "Übersicht ohne Ollama: /modell übersicht"
+# Eine Wahl, die nicht abging, weil die Sitzung inzwischen arbeitete (wie NOT_SENT bei einer Karte).
+MODEL_NOT_SENT = "⧗ nicht gesendet: {text} (gerade lief ein Schritt; ↑ holt die Zeile zurück)"
+MODELS_NOTE = (
+    "Zur Wahl stehen die lokal installierten Ollama-Modelle, die Text schreiben. Ein Modell außerhalb des Rechners "
+    "steht von Hand im Profil und braucht eine Freigabe. Übersicht mit Freigaben: /modell übersicht"
+)
+MODELS_NONE = "Im lokalen Ollama ist kein Modell installiert, das Text schreibt. Laden etwa: ollama pull gpt-oss:20b"
+# Wie ein Befehl in Hilfe und Palette heisst, wo die Oberflaeche ihn anders ausfuehrt als das Terminal.
+UI_HELP = {"modell": "Modell je Agent wählen (lokal installierte Ollama-Modelle); mit Agent und Modell direkt"}
 NOTICE_TITLE = "Mein Tag"
 # Hinweis der Sitzung, der an einer Karte der Oberflaeche anders lautet: Esc tut je nach Fokus anderes.
 SESSION_CTRL_C = "(Strg+C bricht ab)"
@@ -291,6 +317,11 @@ def option_keys(option: Option) -> str:
     return "/".join(keys)
 
 
+def command_help(command: session.Command) -> str:
+    """Die Erklaerung eines Befehls in Hilfe und Palette, in den Worten der Oberflaeche."""
+    return UI_HELP.get(command.name, command.help)
+
+
 HELP_CLOSING = "An einer Karte zählt nur die Taste der Option. Was andere sehen (Asana), geschieht nur mit j."
 HELP_CLOSE = "Esc, q oder ? schließt · ↑ ↓ Bild ↑ Bild ↓ blättern"
 AT_CARD_SECTION = "An einer Karte"
@@ -303,7 +334,7 @@ def help_sections(at_card: bool = False) -> list[tuple[str, list[tuple[str, str]
     ``at_card``: an einer offenen Karte steht ihr Abschnitt oben, sonst unten.
     """
     commands = [
-        (f"/{command.name}" + (f" {command.hint}" if command.hint else ""), command.help + (USES_MODEL if command.uses_model else ""))
+        (f"/{command.name}" + (f" {command.hint}" if command.hint else ""), command_help(command) + (USES_MODEL if command.uses_model else ""))
         for command in session.COMMANDS
     ]
     card = (
@@ -350,7 +381,8 @@ def help_lines(at_card: bool = False) -> list[str]:
         if lines:
             lines.append("")
         lines.append(title)
-        lines += [f"  {key.ljust(20)}{text}" for key, text in rows]
+        width = max(20, *(len(key) + 2 for key, _ in rows))
+        lines += [f"  {key.ljust(width)}{text}" for key, text in rows]
         if title == AT_CARD_SECTION:
             lines.append(HELP_CLOSING)
     return [*lines, "", HELP_CLOSE]
@@ -1154,6 +1186,270 @@ class HelpScreen(ModalScreen[None]):
         self.dismiss()
 
 
+# --- Modell je Agent
+
+MODELS_NARROW = 100  # darunter (Spalten) fehlt in der Agentenliste die Spalte mit dem Schluessel
+
+
+def agent_prompt(row: model_choice.Assignment, narrow: bool = False) -> Content:
+    """Eine Zeile der Agentenliste: kurzer Name, Schluessel (nicht bei ``narrow``), Modell, das gilt (☁ außerhalb), und woher."""
+    name = "Standard" if row.agent == model_choice.DEFAULT else step_name(row.agent)
+    model = ("☁ " if row.remote else "") + row.name
+    return (
+        Content(f"{name:<20}" + ("" if narrow else f"{row.agent:<20}"))
+        + Content.styled(f"{model:<30} ", "$text-warning" if row.remote else "bold")
+        + Content.styled(row.source, MUTED)
+    )
+
+
+class PickList(OptionList):
+    """Eine Liste der Auswahl, die nach jeder Groessenaenderung die markierte Zeile zeigt.
+
+    OptionList rollt nur beim Einblenden dorthin; wird die Liste kuerzer (kleineres
+    Fenster, laengerer Kopf), laege die markierte Zeile sonst ausserhalb, und Enter
+    waehlte etwas, das nicht zu sehen ist.
+    """
+
+    def on_resize(self, event: events.Resize) -> None:
+        self.call_after_refresh(self.scroll_to_highlight)
+
+
+def model_prompt(model: model_choice.Installed, width: int, current: bool) -> Content:
+    """Eine Zeile der Modellliste: ● vor dem, das jetzt gilt, Name und was es ist."""
+    return (
+        Content("● " if current else "  ")
+        + Content.styled(model.name.ljust(width), "bold" if current else "")
+        + Content.styled(model.detail, MUTED)
+    )
+
+
+class ModelScreen(ModalScreen[str | None]):
+    """Modell je Agent waehlen: erst den Agenten, dann ein lokal installiertes Ollama-Modell.
+
+    Die Agenten kommen aus dem Profil (ohne Netz), die Modelle liest ``load`` im
+    eigenen Thread aus dem lokalen Ollama; geladen wird dafuer keines. Enter in
+    der Modellliste schliesst mit der Zeile ``/modell AGENT MODELL`` (oder
+    ``standard``), die die App wie getippt an die Sitzung schickt; geschrieben
+    wird erst dort. Esc geht von den Modellen zurueck zu den Agenten und schliesst
+    von dort ohne Ergebnis.
+
+    Vorgewaehlt ist immer, was jetzt gilt, sodass Enter allein nichts aendert:
+    das installierte Modell des eigenen Eintrags (auch ``gemma4`` fuer
+    ``gemma4:latest``), ohne eigenen Eintrag „Standard“, und ist der eigene
+    Eintrag nicht lokal installiert oder laeuft er ausserhalb, eine Zeile
+    „bleibt“, die ohne Ergebnis schliesst. Geschlossen wird nur einmal, auch wenn
+    zwei Enter zugleich ankommen.
+    """
+
+    BINDINGS = [Binding("escape", "back", show=False)]
+
+    def __init__(self, profile: Profile, load: model_choice.Loader) -> None:
+        super().__init__()
+        self.profile, self.load = profile, load
+        self.rows = model_choice.assignments(profile)
+        self.installed: list[model_choice.Installed] | None = None  # was zur Wahl steht; None: noch nicht gelesen
+        self.listed: list[model_choice.Installed] = []  # alles aus `ollama list`, auch Cloud und Embeddings
+        self.problem = ""
+        self.agent: str | None = None  # gewaehlter Agent; None = erster Schritt
+        # Je Zeile der Modellliste: Modellname, model_choice.STANDARD oder None (bleibt, wie es ist).
+        self.values: list[str | None] = []
+        self.narrow: bool | None = None  # wie die Agentenliste gerade gezeichnet ist
+        self.closed = False
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="modellwahl") as box:
+            box.border_title = MODELS_TITLE
+            box.border_subtitle = MODELS_AGENT_KEYS
+            yield Static(Content.styled(MODELS_NOTE, MUTED), id="modellwahl-kopf", markup=False)
+            yield PickList(id="agenten")
+            yield PickList(id="modelle")
+            yield Static(Content(MODELS_LOADING), id="modellwahl-stand", markup=False)
+
+    @property
+    def agents(self) -> OptionList:
+        return self.query_one("#agenten", OptionList)
+
+    @property
+    def models(self) -> OptionList:
+        return self.query_one("#modelle", OptionList)
+
+    @property
+    def text(self) -> str:
+        """Was gerade zu sehen ist, als reiner Text (fuer Tests)."""
+        shown = self.models if self.agent is not None else self.agents
+        lines = [str(self.query_one("#modellwahl-kopf", Static).content)]
+        lines += [str(shown.get_option_at_index(index).prompt) for index in range(shown.option_count)]
+        return "\n".join([*lines, str(self.query_one("#modellwahl-stand", Static).content)])
+
+    def on_mount(self) -> None:
+        self.models.display = False
+        self._draw_agents()
+        self.agents.highlighted = 0
+        self.agents.focus()
+        self.run_worker(self.load, name="modelle", group="modelle", thread=True, exit_on_error=False)
+
+    def on_resize(self, event: events.Resize) -> None:
+        self._draw_agents()
+        self._fit()
+
+    def _draw_agents(self) -> None:
+        """Die Agentenliste, in schmalen Fenstern ohne die Spalte mit dem Schluessel."""
+        narrow = self.app.size.width < MODELS_NARROW
+        if narrow == self.narrow:
+            return
+        self.narrow = narrow
+        agents = self.agents
+        highlighted = agents.highlighted
+        agents.set_options(ListOption(agent_prompt(row, narrow), id=row.agent) for row in self.rows)
+        agents.highlighted = highlighted if highlighted is not None else 0
+
+    def _fit(self) -> None:
+        """Verteilt die Hoehe des Rahmens: der Stand immer ganz, die Liste mindestens drei Zeilen (oder so
+        viele, wie sie hat), der Kopf nur, wenn dafuer noch Platz ist. Bei einem Fehler steht nur der Grund da.
+
+        Die Hoehe von Kopf und Stand rechnet es aus ihrem Text und der Breite des
+        Rahmens, statt sie abzulesen: Gleich nach einem neuen Text stuende dort noch
+        die alte. Die markierte Zeile holt PickList nach jeder Groessenaenderung zurueck.
+        """
+        size = self.app.size
+        box = self.query_one("#modellwahl")
+        kopf = self.query_one("#modellwahl-kopf", Static)
+        stand = self.query_one("#modellwahl-stand", Static)
+        width = max(1, min(size.width, 100) - box.styles.gutter.width)  # #modellwahl: width 100, max-width 100%
+
+        def tall(widget: Widget) -> int:
+            margin = widget.styles.margin
+            return widget.get_content_height(size, size, width) + margin.top + margin.bottom
+
+        if self.problem:  # nichts zu waehlen: Der Grund bekommt den ganzen Rahmen
+            kopf.display = self.agents.display = self.models.display = False
+            return
+        shown = self.models if self.agent is not None and self.models.display else self.agents
+        lists = self.agents.styles.margin
+        # So hoch darf der Rahmen werden (max-height 90 %), ohne Rand und Innenabstand.
+        rows = int(size.height * 0.9) - box.styles.gutter.height - tall(stand) - lists.top - lists.bottom
+        head = tall(kopf)
+        kopf.display = rows - head >= min(3, max(1, shown.option_count))
+        room = rows - (head if kopf.display else 0)
+        for options in (self.agents, self.models):
+            options.styles.max_height = max(1, room)
+
+    def on_worker_state_changed(self, event: Worker.StateChanged) -> None:
+        if event.worker.group != "modelle":
+            return
+        event.stop()
+        if event.state == WorkerState.SUCCESS:
+            self.listed = list(event.worker.result or [])
+            self.installed = model_choice.choosable(self.listed)
+            count = len(self.installed)
+            self._status(f"{count} {'Modell' if count == 1 else 'Modelle'} lokal installiert." if count else MODELS_NONE)
+        elif event.state == WorkerState.ERROR and event.worker.error is not None:
+            # Ohne Modelle gibt es nichts zu waehlen: Der Rahmen zeigt nur noch den Grund, Esc schliesst.
+            self.problem = session.problem_text(event.worker.error)
+            self.agent = None
+            self.query_one("#modellwahl").border_subtitle = MODELS_ERROR_KEYS
+            self._status(f"{self.problem}\n{MODELS_ERROR_HINT}", warning=True)
+            return
+        else:
+            return
+        if self.agent is not None:
+            self._show_models()
+
+    def _status(self, text: str, warning: bool = False) -> None:
+        line = self.query_one("#modellwahl-stand", Static)
+        line.update(plain(text))
+        line.set_class(warning, "-warnung")
+        self._fit()
+
+    def _head(self, content: Content) -> None:
+        self.query_one("#modellwahl-kopf", Static).update(content)
+        self._fit()
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        event.stop()
+        if self.closed:
+            return  # ein zweites Enter, das schon unterwegs war
+        if event.option_list is self.agents:
+            self.agent = event.option.id
+            self._show_models()
+        elif self.agent is not None and 0 <= event.option_index < len(self.values):
+            value = self.values[event.option_index]
+            self._close(None if value is None else f"/modell {self.agent} {value}")
+
+    def _close(self, result: str | None) -> None:
+        if not self.closed:
+            self.closed = True
+            self.dismiss(result)
+
+    def _show_models(self) -> None:
+        """Zweiter Schritt: die Modelle fuer den gewaehlten Agenten; vorgewaehlt ist, was jetzt gilt."""
+        agent = self.agent
+        row = next(row for row in self.rows if row.agent == agent)
+        if self.problem:
+            return  # der Grund steht schon da
+        if self.installed == []:
+            self._back_to_agents()  # ohne Modelle bleibt es beim ersten Schritt; der Grund steht unten
+            self._status(MODELS_NONE, warning=True)
+            return
+        where = " (außerhalb des Rechners; ein lokales braucht keine Freigabe)" if row.remote else ""
+        self._head(Content.styled(f"{row.label} ({agent}) · gilt jetzt: {row.name}, {row.source}{where}", "bold"))
+        if self.installed is None:
+            self._status(MODELS_LOADING)
+            self.query_one("#modellwahl").border_subtitle = MODELS_LOADING_KEYS  # Esc geht jetzt zurueck
+            return
+        current = row.installed(self.installed) if row.own else None
+        standard = model_choice.standard_name(self.profile, agent)
+        if agent == model_choice.DEFAULT:
+            first = f"Aus dem Code: {standard} (kein Eintrag default)"
+        else:
+            first = f"Standard, kein eigener Eintrag: {standard}"
+        options: list[ListOption] = []
+        self.values = []
+        if row.own and current is None:
+            listed = None if row.remote else model_choice.ollama_match(row.name, self.listed)  # schon der Ollama-Name
+            if row.remote or (listed is not None and not listed.local):
+                reason = "außerhalb des Rechners"
+            elif listed is not None:
+                reason = "schreibt keinen Text"
+            else:
+                reason = "nicht lokal installiert"
+            options.append(ListOption(Content.styled(f"● bleibt: {row.name} ({row.source}, {reason})", "italic")))
+            self.values.append(None)
+        options.append(ListOption(Content.styled(("● " if not row.own else "  ") + first, "italic")))
+        self.values.append(model_choice.STANDARD)
+        width = max(len(model.name) for model in self.installed) + 2
+        options += [ListOption(model_prompt(model, width, model == current)) for model in self.installed]
+        self.values += [model.name for model in self.installed]
+        if current is not None:
+            selected = self.values.index(current.name)
+        else:
+            selected = 0  # „bleibt“ oder, ohne eigenen Eintrag, „Standard“
+        models = self.models
+        models.set_options(options)
+        self.agents.display = False
+        models.display = True
+        models.highlighted = selected
+        models.focus()
+        self.query_one("#modellwahl").border_subtitle = MODELS_MODEL_KEYS
+        self._fit()
+
+    def _back_to_agents(self) -> None:
+        self.agent = None
+        self.models.display = False
+        self.agents.display = True
+        self.agents.focus()
+        self.query_one("#modellwahl").border_subtitle = MODELS_AGENT_KEYS
+        self._head(Content.styled(MODELS_NOTE, MUTED))
+
+    def action_back(self) -> None:
+        if self.closed:
+            return
+        if self.agent is not None and not self.problem:
+            self._back_to_agents()
+        else:
+            self._close(None)
+
+
 def _highlight(matcher: Matcher, text: str) -> Content:
     """Der Treffer als reiner Text mit den gefundenen Zeichen hervorgehoben (nie Markup, auch nicht „[alle]“)."""
     content = Content(text)
@@ -1172,7 +1468,7 @@ class SessionCommands(Provider):
         found: list[tuple[str, str, Callable[[], object]]] = []
         for command in session.COMMANDS:
             text = f"/{command.name}" + (f" {command.hint}" if command.hint else "")
-            help = command.help + (" · fragt ein Modell" if command.uses_model else "")
+            help = command_help(command) + (" · fragt ein Modell" if command.uses_model else "")
             found.append((text, help, partial(app.run_palette_command, command)))
         found.append((PANEL_ENTRY, "Strg+T", app.action_toggle_panel))
         found.append(("Hilfe", "?", app.action_help))
@@ -1432,7 +1728,7 @@ class MeinTagApp(App[int]):
     }
     #hilfe > .tabelle {
         grid-size: 2;
-        grid-columns: 20 1fr;
+        grid-columns: 25 1fr;
         grid-rows: auto;
         height: auto;
     }
@@ -1442,6 +1738,37 @@ class MeinTagApp(App[int]):
     }
     #hilfe > .schluss {
         margin-top: 1;
+        color: $text-warning;
+    }
+    ModelScreen {
+        align: center middle;
+    }
+    #modellwahl {
+        width: 100;
+        max-width: 100%;
+        height: auto;
+        max-height: 90%;
+        border: round $primary;
+        border-title-color: $text-primary;
+        border-title-style: bold;
+        border-subtitle-color: $text-muted;
+        border-subtitle-align: right;
+        background: $surface;
+        padding: 0 1;
+    }
+    #modellwahl > OptionList {
+        height: auto;
+        max-height: 17;
+        border: none;
+        padding: 0;
+        margin-top: 1;
+        background: $surface;
+    }
+    #modellwahl > #modellwahl-stand {
+        margin-top: 1;
+        color: $text-muted;
+    }
+    #modellwahl > #modellwahl-stand.-warnung {
         color: $text-warning;
     }
     """.replace("PANEL_WIDTH", str(PANEL_WIDTH))
@@ -1456,9 +1783,11 @@ class MeinTagApp(App[int]):
         clock: Callable[[], float] = time.monotonic,
         key_guard: float = KEY_GUARD,
         status_seconds: float = STATUS_SECONDS,
+        installed: model_choice.Loader = model_choice.installed_models,
     ) -> None:
         super().__init__()
         self.profile = profile
+        self.installed = installed  # die Modelle im lokalen Ollama fuer die Auswahl /modell
         self.host = SessionHost(run, self.post_message)
         self.status_source = status_source or partial(freshness.read_status, db_path())
         self.now, self.clock, self.key_guard, self.status_seconds = now, clock, key_guard, status_seconds
@@ -1649,6 +1978,13 @@ class MeinTagApp(App[int]):
     def on_problem_said(self, message: ProblemSaid) -> None:
         self.history.add_problem(message.text)
 
+    def on_profile_changed(self, message: ProfileChanged) -> None:
+        """Nach /modell AGENT MODELL: das neue Profil fuer Fusszeile und die naechste Auswahl."""
+        self.profile = message.profile
+        self.badge = model_badge(self.profile)
+        self.short_badge = model_badge(self.profile, short=True)[0]
+        self._show_running()
+
     def on_view_ready(self, message: ViewReady) -> None:
         view = message.view
         self.panel.show_view(view)
@@ -1781,8 +2117,11 @@ class MeinTagApp(App[int]):
         if self.mode is Mode.ENDED:
             return
         self.prompt.value = ""
-        if self.mode is Mode.READY and text.strip() in ("?", "/hilfe"):
+        if self.mode is Mode.READY and text.strip().casefold() in ("?", "/hilfe"):
             self.action_help()
+        elif text.strip().casefold() == "/modell":
+            self.prompt.remember(text)
+            self.open_models()
         else:
             self._line(text)
 
@@ -1813,6 +2152,9 @@ class MeinTagApp(App[int]):
             return
         if command.name == "hilfe":
             self.action_help()
+            return
+        if command.name == "modell":
+            self.open_models()
             return
         if command.hint:
             self.prompt.value = f"/{command.name} "
@@ -2006,7 +2348,47 @@ class MeinTagApp(App[int]):
             self.main_screen_covered()  # sofort, nicht erst mit der Nachricht an den Schirm
             self.push_screen(HelpScreen(at_card=self.mode is Mode.CARD))
 
+    def open_models(self) -> None:
+        """Die Auswahl „Modell je Agent“, nur wenn die Sitzung auf eine Eingabe wartet; die Wahl geht als Zeile an sie."""
+        if self.mode is Mode.CARD:
+            self._card_first()
+            return
+        if self.mode in (Mode.BUSY, Mode.STARTING):
+            # Nur in Ruhe: Eine Wahl waehrend der Arbeit muesste warten, und eine zweite ersetzte sie still.
+            self.hint(MODELS_LATER if self.mode is Mode.BUSY else MODELS_AFTER_START)
+            return
+        if self.mode is Mode.ENDED or self.picking:
+            return
+        self.main_screen_covered()
+        self.push_screen(ModelScreen(self.profile, self.installed), callback=self._model_chosen)
+
+    @property
+    def picking(self) -> bool:
+        """Ob die Auswahl offen ist, auch unter Hilfe oder Palette."""
+        return any(isinstance(screen, ModelScreen) for screen in self.screen_stack)
+
+    def _model_chosen(self, line: str | None) -> None:
+        """Die Wahl aus der Auswahl, wie getippt, aber nur, wenn die Sitzung auf eine Eingabe wartet.
+
+        Arbeitet sie inzwischen (oder kam eine Karte), geht die Wahl nicht ab und
+        wird auch nicht eingereiht: Eine eingereihte Zeile ersetzte sie sonst still.
+        Der Verlauf sagt es, und ↑ holt die Zeile zurueck.
+        """
+        if not line:
+            return
+        if self.mode is Mode.READY:
+            self._line(line)
+            return
+        self.prompt.remember(line)
+        self.history.add_text((NOT_SENT if self.mode is Mode.CARD else MODEL_NOT_SENT).format(text=line), "queued")
+        if self.mode is Mode.CARD:
+            self._card_first()
+        else:
+            self.hint(MODELS_LATER)
+
     def action_command_palette(self) -> None:
+        if self.picking:
+            return  # ueber der Auswahl keine Befehle: Sie liefen los, waehrend die Wahl noch offen ist
         if self.use_command_palette and not CommandPalette.is_open(self):
             self.main_screen_covered()
             self.push_screen(CommandPalette(placeholder=PALETTE_PLACEHOLDER, id="--command-palette"))

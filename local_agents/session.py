@@ -15,7 +15,12 @@ Zuerst steht die Tagesansicht da (day.py). Danach:
   Ein Befehl oder ein einzelner fremder Buchstabe an einer Karte ist nie ihr
   Inhalt; die Karte fragt dann noch einmal.
 - Befehle (``COMMANDS``, siehe /hilfe): /heute, /plan, /aufgaben, /erledigt N,
-  /notizen [Text], /asana <Satz>, /modell, /ende.
+  /notizen [Text], /asana <Satz>, /modell [Agent Modell], /ende.
+- /modell ohne Angabe zeigt, welches Modell je Agent gilt; ``/modell AGENT
+  MODELL`` waehlt eines der lokal installierten Ollama-Modelle und schreibt es
+  unter [models] ins Profil (model_choice.py), ``/modell AGENT standard`` nimmt
+  den eigenen Eintrag zurueck, ``/modell liste`` zeigt, was installiert ist. Es
+  gilt ab dem naechsten Befehl; ein laufendes Gespraech behaelt seinen Verlauf.
 - Freier Text ist eine Frage an den Gespraechs-Agenten, nur lesend. Das
   Gespraech behaelt seinen Verlauf, solange die Sitzung laeuft. Aendern geht
   nur ueber /asana, und ausgefuehrt wird nur nach einem getippten j.
@@ -35,6 +40,7 @@ der Kanal jede Freigabe ab, auch beim Aufruf ``python -m local_agents.session``.
 Die Vollbild-Oberflaeche ist ein weiterer Kanal (tui_channel.py); die Sitzung bleibt dieselbe.
 """
 
+import dataclasses
 import re
 import sys
 import traceback
@@ -42,6 +48,7 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Protocol
 
 from local_agents import (
@@ -54,6 +61,7 @@ from local_agents import (
     llm,
     meeting_agent,
     message_agent,
+    model_choice,
     planner_agent,
     scrum_master,
     search,
@@ -68,7 +76,7 @@ from local_agents.asana_source import Transport, asana_token, http_transport
 from local_agents.calendar_events import Event, fetch_events
 from local_agents.errors import guarded
 from local_agents.planning import week_to_plan
-from local_agents.profile import Profile, load_profile
+from local_agents.profile import Profile, load_profile, profile_path
 from local_agents.status_agent import OBSOLETE, StatusItem, item_line, next_tasks
 from local_agents.store import DONE, IN_PROGRESS, NOTE_OPEN, NOTE_REMOVED, OPEN, REJECTED, Store
 
@@ -80,6 +88,10 @@ QUESTION_HINT = "→ Frage zu den Unterlagen, nur lesend. Ändern in Asana: /asa
 # Vor Karten gleicht die Sitzung den Kalender wieder ab, wenn der letzte Abgleich so lange her ist.
 REFRESH_AFTER = timedelta(minutes=10)
 SOURCE = "einstieg"  # Kanal einer Bemerkung an den Scrum Master (story_notes.source)
+MODEL_USAGE = (
+    "Wählen: /modell AGENT MODELL (ein lokal installiertes Ollama-Modell) · zurück auf den Standard: "
+    "/modell AGENT standard · installiert: /modell liste"
+)
 
 
 # --- Kanal
@@ -390,9 +402,14 @@ def live_conversation(session: "Session") -> ask.Conversation:
     mirror = None
     if asana_mirror.mirror_path().is_file():
         mirror = session.resources.enter_context(closing(asana_mirror.Mirror()))
-    large = (llm.context_tokens(profile, ask.AGENT_NAME) or 0) >= ask.LARGE_CONTEXT
-    budget = ask.LARGE_BUDGET if large else ask.ENTRY_BUDGET
+    budget = conversation_budget(profile)
     return ask.Conversation(index, session.model(ask.AGENT_NAME), embedder, store, mirror, budget=budget)
+
+
+def conversation_budget(profile: Profile) -> int:
+    """Zeichen eines genannten Dokuments fuer das Gespraech: mehr bei grossem Kontextfenster des Modells."""
+    large = (llm.context_tokens(profile, ask.AGENT_NAME) or 0) >= ask.LARGE_CONTEXT
+    return ask.LARGE_BUDGET if large else ask.ENTRY_BUDGET
 
 
 # --- Sitzung
@@ -443,9 +460,15 @@ class Session:
         stories: Callable[[Profile], list] = scrum_master.all_stories,
         journal: Callable[[], Journal] = Journal,
         on_view: Callable[[day.DayView], None] | None = None,
+        on_profile: Callable[[Profile], None] | None = None,
+        installed: model_choice.Loader = model_choice.installed_models,
+        profile_file: Path | None = None,
     ) -> None:
         self.channel, self.now, self.store, self.profile = channel, now, store, profile
         self.on_view = on_view  # bekommt jede Tagesansicht (/heute), etwa fuer ein Panel; im Terminal leer
+        self.on_profile = on_profile  # bekommt das Profil nach /modell AGENT MODELL, etwa fuer die Fusszeile
+        self.installed = installed  # die Modelle im lokalen Ollama (model_choice.installed_models)
+        self.profile_file = profile_file  # None: das Profil aus profile.profile_path()
         self.model_for = model_for
         self.fetch, self.mirror, self.status_line = fetch, mirror, status_line
         self.copy, self.asana_tools, self.conversation, self.stories = copy, asana, conversation, stories
@@ -741,13 +764,133 @@ class Session:
                 tools.after(now)
 
     def models(self, argument: str = "") -> None:
-        self.channel.say("\n".join(llm.overview_lines(llm.overview(self.profile), llm.read_protocol())))
+        """Ohne Angabe (oder ``übersicht``) die Uebersicht je Agent; ``liste``: was lokal installiert ist; ``AGENT MODELL``: waehlen."""
+        words = argument.split()
+        if not words or [word.casefold() for word in words] in (["übersicht"], ["uebersicht"]):
+            lines = llm.overview_lines(llm.overview(self.profile), llm.read_protocol())
+            self.channel.say("\n".join([*lines, MODEL_USAGE]))
+        elif [word.casefold() for word in words] == ["liste"]:
+            self.channel.say("\n".join(self.installed_lines()))
+        elif len(words) == 2:
+            self.choose_model(*words)
+        else:
+            self.channel.say(MODEL_USAGE)
+
+    def installed_lines(self) -> list[str]:
+        """Die installierten lokalen Modelle mit Groesse und wer sie nutzt; was keinem Agenten dient, am Ende."""
+        installed = self.installed()
+        usable = model_choice.choosable(installed)
+        users: dict[str, list[str]] = {}
+        for row in model_choice.assignments(self.profile):
+            used = row.installed(usable)
+            if used is not None and (row.agent == model_choice.DEFAULT or row.own):
+                users.setdefault(used.name, []).append("Standard" if row.agent == model_choice.DEFAULT else row.agent)
+        if not usable:
+            lines = ["Im lokalen Ollama ist kein Modell installiert, das Text schreibt. Laden etwa: ollama pull gpt-oss:20b"]
+        else:
+            width = max(len(model.name) for model in usable) + 2
+            lines = ["Lokal installiert (Ollama), für Agenten geeignet:"]
+            for model in usable:
+                using = f" · nutzt: {', '.join(users[model.name])}" if model.name in users else ""
+                lines.append(f"  {model.name.ljust(width)}{model.detail}{using}")
+        skipped = [model.name for model in installed if model.local and not model.usable]
+        if skipped:
+            lines.append(f"Nicht angeboten (schreibt keinen Text, etwa nur Embeddings): {', '.join(skipped)}")
+        outside = [model.name for model in installed if not model.local]
+        if outside:
+            lines.append(f"Außerhalb des Rechners (Ollama Cloud), hier nicht wählbar: {', '.join(outside)}")
+        return [*lines, "Wählen: /modell AGENT MODELL"]
+
+    def choose_model(self, agent_word: str, model_word: str) -> None:
+        """Schreibt ein lokal installiertes Modell als Eintrag des Agenten ins Profil; ``standard`` nimmt ihn zurueck.
+
+        Ein Modell ausserhalb des Rechners waehlt man hier nicht (dafuer gibt es
+        die Freigabe in ``python -m local_agents.llm einrichten``). Es gilt ab dem
+        naechsten Befehl; ein Modell wird dafuer nicht gefragt.
+        """
+        agent = model_choice.find_agent(agent_word)
+        if agent is None:
+            self.channel.say(f"Unbekannter Agent „{agent_word}“. Agenten: {', '.join(model_choice.AGENTS)}")
+            return
+        row = next(row for row in model_choice.assignments(self.profile) if row.agent == agent)
+        model = None
+        if model_word.casefold() == model_choice.STANDARD:
+            spec = ""
+            same = not row.own
+        else:
+            installed = self.installed()
+            model = model_choice.find_installed(model_word, installed)
+            if model is None:
+                where = model_choice.outside(model_word)
+            else:
+                where = "" if model.local else "Ollama Cloud"  # in `ollama list`, rechnet aber dort
+            if where:
+                self.channel.say(
+                    f"„{model_word}“ läuft außerhalb des Rechners ({where}); hier wählst du nur lokal installierte "
+                    "Ollama-Modelle. Ein Modell außerhalb steht von Hand unter [models] im Profil und braucht eine "
+                    f"Freigabe: {llm.SETUP_COMMAND}"
+                )
+                return
+            if model is None or not model.usable:
+                offered = ", ".join(found.name for found in model_choice.choosable(installed)) or "keines"
+                why = "schreibt keinen Text" if model is not None else "ist im lokalen Ollama nicht installiert"
+                self.channel.say(f"„{model_word}“ {why}. Zur Wahl: {offered}. Laden: ollama pull NAME")
+                return
+            spec = model_choice.spec_for(model.name)
+            # Derselbe Eintrag, auch anders geschrieben (gemma4 statt gemma4:latest): nichts zu schreiben.
+            same = bool(row.own) and row.installed(installed) == model
+        if same or self.profile.models.get(agent, "") == spec:
+            self.channel.say(f"{agent} nutzt schon {row.name} ({row.source}); nichts geändert.")
+            return
+        path = self.profile_file or profile_path()
+        models = model_choice.write_model(agent, spec, path)
+        self.apply_profile(dataclasses.replace(self.profile, models=models))
+        self.channel.say("\n".join(self.chosen_lines(agent, model, path)))
+
+    def chosen_lines(self, agent: str, model: model_choice.Installed | None, path: Path) -> list[str]:
+        """Was nach einer Wahl gilt, wo es steht und worauf zu achten ist."""
+        rows = {row.agent: row for row in model_choice.assignments(self.profile)}
+        row = rows[agent]
+        where = "lokal" if not row.remote else "außerhalb des Rechners"
+        if agent == model_choice.DEFAULT:
+            lines = [f"Standard ist jetzt {row.name}, {where} ({row.source})."]
+        elif row.own:
+            lines = [f"{agent} ({row.label}) nutzt jetzt {row.name}, {where}."]
+        else:
+            lines = [f"{agent} hat keinen eigenen Eintrag mehr und nutzt {row.name} ({row.source}), {where}."]
+        following = model_choice.followers(self.profile, agent)
+        if following:
+            lines.append(f"Ohne eigenen Eintrag folgen: {', '.join(following)}.")
+        lines.append(f"Gespeichert unter [models] in {model_choice.short_path(path)}; gilt ab dem nächsten Befehl.")
+        if model is not None and not model.tools:
+            lines.append(f"Hinweis: {model.name} ruft laut Ollama keine Werkzeuge auf; Agenten mit Werkzeugen können damit scheitern.")
+        if model is not None and model.context is None:
+            lines.append(
+                f"Hinweis: {model.name} hat kein festes Kontextfenster; Ollama lädt es dann oft mit 4K bis 8K und "
+                f"schneidet ab. 16K festlegen: python -m local_agents.context_window einrichten "
+                f"{model_choice.spec_for(model.name)}"
+            )
+        return lines
+
+    def apply_profile(self, profile: Profile) -> None:
+        """Uebernimmt ein geaendertes Profil; ein laufendes Gespraech behaelt seinen Verlauf und bekommt das neue Modell."""
+        before = self.profile.model_for(ask.AGENT_NAME)
+        self.profile = profile
+        if self.chat is not None and profile.model_for(ask.AGENT_NAME) != before:
+            try:
+                self.chat.model = self.model(ask.AGENT_NAME)
+                self.chat.budget = conversation_budget(profile)
+            except Exception:
+                self.chat = None  # das naechste Gespraech beginnt neu und meldet den Fehler dort
+        if self.on_profile is not None:
+            self.on_profile(profile)
 
     def help(self, argument: str = "") -> None:
         lines = ["Enter auf leerer Zeile: nächste Aufgabe. Freier Text: Frage zu den Unterlagen (nur lesend)."]
-        for command in COMMANDS:
-            call = f"/{command.name}" + (f" {command.hint}" if command.hint else "")
-            lines.append(f"  {call.ljust(20)}{command.help}" + (" (fragt ein Modell)" if command.uses_model else ""))
+        calls = [f"/{command.name}" + (f" {command.hint}" if command.hint else "") for command in COMMANDS]
+        width = max(20, *(len(call) + 2 for call in calls))
+        for command, call in zip(COMMANDS, calls):
+            lines.append(f"  {call.ljust(width)}{command.help}" + (" (fragt ein Modell)" if command.uses_model else ""))
         self.channel.say("\n".join(lines))
 
     def end(self, argument: str = "") -> object:
@@ -769,7 +912,13 @@ COMMANDS = (
     Command("erledigt", "N", "Aufgabe #N abhaken", Session.finish),
     Command("notizen", "[Text]", "offene Bemerkungen; mit Text eine neue vermerken (entfernen N: zurücknehmen)", Session.notes, uses_model=True),
     Command("asana", "<Satz>", "eine Aktion in Asana, nur nach j (auch: rueckgaengig, protokoll)", Session.asana, uses_model=True),
-    Command("modell", "", "welches Modell je Agent gilt, lokal oder außerhalb", Session.models),
+    Command(
+        "modell",
+        "[Agent Modell]",
+        "Modell je Agent: ohne Angabe die Übersicht (im Vollbild die Auswahl; dort: übersicht), mit Agent und Modell "
+        "wählen (lokal installiert; liste: was da ist)",
+        Session.models,
+    ),
     Command("hilfe", "", "diese Übersicht", Session.help),
     Command("ende", "", "Sitzung beenden (auch Strg+D)", Session.end),
 )

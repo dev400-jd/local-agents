@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import dataclasses
 import io
 import os
 import tempfile
@@ -21,7 +22,7 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart  # noqa: 
 from pydantic_ai.models.function import AgentInfo, FunctionModel  # noqa: E402
 
 from local_agents import agent as defaults  # noqa: E402
-from local_agents import ask, day, errors, llm, message_agent, runtime, session  # noqa: E402
+from local_agents import ask, day, errors, llm, message_agent, model_choice, runtime, session  # noqa: E402
 from local_agents.asana_actions import ATTACH_HINT, ATTACH_QUESTION, EXECUTE_QUESTION, Journal  # noqa: E402
 from local_agents.asana_describe import NoDescription  # noqa: E402
 from local_agents.asana_source import AsanaAccessError  # noqa: E402
@@ -86,6 +87,10 @@ def replying(payload: dict) -> FunctionModel:
     return FunctionModel(lambda messages, info: structured_reply(info, payload))
 
 
+def no_ollama() -> list:
+    raise AssertionError("kein Ollama erwartet")
+
+
 class Script:
     """Geskriptete Eingaben; danach Ende der Eingabe (wie Strg+D)."""
 
@@ -103,8 +108,10 @@ class Script:
 class SessionCase(unittest.TestCase):
     def setUp(self) -> None:
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        # Freigabe-Datei und Protokoll der Modellschicht: nie die echten.
-        self.enterContext(mock.patch.dict(os.environ, {"LOCAL_AGENTS_DB": str(folder / "agents.db")}))
+        # Freigabe-Datei und Protokoll der Modellschicht, Profil fuer /modell: nie die echten.
+        environment = {"LOCAL_AGENTS_DB": str(folder / "agents.db"), "LOCAL_AGENTS_PROFILE": str(folder / "profile.toml")}
+        self.enterContext(mock.patch.dict(os.environ, environment))
+        self.folder = folder
         self.enterContext(mock.patch.object(defaults, "OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1"))
         self.store = Store(":memory:")
         self.addCleanup(self.store.close)
@@ -133,6 +140,7 @@ class SessionCase(unittest.TestCase):
     def session(self, script: Script, interactive: bool = True, **extra) -> session.Session:
         channel = session.TerminalChannel(script, self.printed.append, interactive, discard=lambda: None)
         extra.setdefault("conversation", lambda s: self.fail("kein Gespräch erwartet"))
+        extra.setdefault("installed", no_ollama)  # nie das echte Ollama fragen
         extra.setdefault("stories", lambda profile: [])
         extra.setdefault("asana", lambda meeting: self.tools)
         return session.Session(
@@ -619,6 +627,186 @@ class TestAttachGuard(AttachCase):
         self.assertEqual(session.asana_confirm(channel)("Wirklich? (j/n) "), "n")
 
 
+INSTALLED = [
+    model_choice.Installed("bge-m3:latest", 1_157_672_605, "566.70M", "F16", "bert", ("embedding",)),
+    model_choice.Installed("gemma4:26b", 15_634_199_946, "25.2B", "Q4_0", "gemma4", ("completion", "tools")),
+    model_choice.Installed("gpt-oss:20b-ctx16k", 13_793_441_582, "20.9B", "MXFP4", "gpt-oss", ("completion", "tools"), 16384),
+    model_choice.Installed("mistral:7b", 4_100_000_000, "7.2B", "Q4_K_M", "llama", ("completion",), 16384),
+]
+MODELS_TEXT = """\
+[person]
+name = "Alex Beispiel"
+
+[models]
+default = "gpt-oss:20b-ctx16k"  # fuer alle
+fragen = "qwen-turbo:iq3-m-ctx16k"
+"""
+
+
+class TestChooseModel(SessionCase):
+    """/modell AGENT MODELL: ein lokal installiertes Modell ins Profil, ab dem naechsten Befehl."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.profile_file = self.folder / "profile.toml"
+        self.profile_file.write_text(MODELS_TEXT, encoding="utf-8")
+        self.profile = dataclasses.replace(PROFILE, models={"default": "gpt-oss:20b-ctx16k", "fragen": "qwen-turbo:iq3-m-ctx16k"})
+        self.seen: list[Profile] = []
+        self.lists = 0
+
+    def installed(self) -> list[model_choice.Installed]:
+        self.lists += 1
+        return INSTALLED
+
+    def choose(self, *answers: str, **extra) -> session.Session:
+        current = self.session(
+            Script(*answers, "/ende"), installed=self.installed, on_profile=self.seen.append, **extra
+        )
+        self.assertEqual(current.run(), 0)
+        return current
+
+    def test_a_model_for_one_agent(self) -> None:
+        current = self.choose("/modell status gemma4:26b")
+        self.assertEqual(current.profile.models["status"], "gemma4:26b")
+        self.assertIn('status = "gemma4:26b"', self.profile_file.read_text(encoding="utf-8"))
+        self.assertEqual([profile.models.get("status") for profile in self.seen], ["gemma4:26b"])
+        text = self.text()
+        self.assertIn("status (Status-Agent) nutzt jetzt gemma4:26b, lokal.", text)
+        self.assertIn("Gespeichert unter [models] in", text)
+        self.assertIn("16K festlegen: python -m local_agents.context_window einrichten gemma4:26b", text)
+        self.assertEqual(self.calls, [])  # gewaehlt wird ohne Modell
+
+    def test_the_default_and_who_follows(self) -> None:
+        current = self.choose("/modell standard gemma4:26b")
+        self.assertEqual(current.profile.models["default"], "gemma4:26b")
+        self.assertIn('default = "gemma4:26b"  # fuer alle', self.profile_file.read_text(encoding="utf-8"))
+        text = self.text()
+        self.assertIn("Standard ist jetzt gemma4:26b, lokal (eigener Eintrag).", text)
+        self.assertIn("Ohne eigenen Eintrag folgen: kalender, asana, planner, rueckmeldung", text)
+        self.assertNotIn("fragen,", text.split("Ohne eigenen Eintrag folgen:")[1].splitlines()[0])
+
+    def test_standard_takes_the_own_entry_back(self) -> None:
+        current = self.choose("/modell fragen standard")
+        self.assertNotIn("fragen", current.profile.models)
+        self.assertNotIn("fragen", self.profile_file.read_text(encoding="utf-8"))
+        self.assertIn("fragen hat keinen eigenen Eintrag mehr und nutzt gpt-oss:20b-ctx16k (Standard), lokal.", self.text())
+        self.assertEqual(self.lists, 0)  # zurueck auf den Standard braucht Ollama nicht
+
+    def test_a_name_that_looks_like_a_provider_and_without_tools(self) -> None:
+        current = self.choose("/modell termin mistral:7b")
+        self.assertEqual(current.profile.models["termin"], "ollama:mistral:7b")
+        self.assertIn("ruft laut Ollama keine Werkzeuge auf", self.text())
+        self.assertNotIn("16K festlegen", self.text())
+
+    def test_nothing_is_written_for_wrong_input(self) -> None:
+        current = self.choose(
+            "/modell gespraech gemma4:26b", "/modell fragen qwen9:1b", "/modell fragen bge-m3", "/modell fragen",
+            "/modell fragen qwen-turbo:iq3-m-ctx16k",
+        )
+        self.assertEqual(self.profile_file.read_text(encoding="utf-8"), MODELS_TEXT)
+        self.assertEqual(current.profile, self.profile)
+        self.assertEqual(self.seen, [])
+        text = self.text()
+        self.assertIn("Unbekannter Agent „gespraech“. Agenten: default, kalender,", text)
+        self.assertIn("„qwen9:1b“ ist im lokalen Ollama nicht installiert. Zur Wahl: gemma4:26b, gpt-oss:20b-ctx16k, mistral:7b.", text)
+        self.assertIn("„bge-m3“ schreibt keinen Text.", text)
+        self.assertIn(session.MODEL_USAGE, text)
+
+    def test_outside_names_are_not_offered_here(self) -> None:
+        cloud = [*INSTALLED, model_choice.Installed("mein-gpt:latest", remote=True)]  # remote_host ohne „cloud“ im Namen
+        self.installed = lambda: cloud
+        self.choose(
+            "/modell fragen gpt-oss:120b-cloud", "/modell fragen claude-abo:sonnet", "/modell fragen GPT-OSS:120B-CLOUD",
+            "/modell fragen mein-gpt", "/modell liste",
+        )
+        text = self.text()
+        self.assertIn("„gpt-oss:120b-cloud“ läuft außerhalb des Rechners (Ollama Cloud); hier wählst du nur lokal", text)
+        self.assertIn("„claude-abo:sonnet“ läuft außerhalb des Rechners (Claude-Abo)", text)
+        self.assertIn("„GPT-OSS:120B-CLOUD“ läuft außerhalb des Rechners (Ollama Cloud)", text)
+        self.assertIn("„mein-gpt“ läuft außerhalb des Rechners (Ollama Cloud)", text)
+        self.assertIn("Außerhalb des Rechners (Ollama Cloud), hier nicht wählbar: mein-gpt:latest", text)
+        self.assertIn(llm.SETUP_COMMAND, text)
+        self.assertNotIn("Laden: ollama pull", text)
+        self.assertEqual(self.profile_file.read_text(encoding="utf-8"), MODELS_TEXT)
+
+    def test_the_context_hint_names_the_model_as_the_profile_does(self) -> None:
+        named = [*INSTALLED, model_choice.Installed("ollama:v1", 1_000_000_000, capabilities=("completion", "tools"))]
+        self.installed = lambda: named
+        current = self.choose("/modell status ollama:v1")
+        self.assertEqual(current.profile.models["status"], "ollama:ollama:v1")
+        self.assertIn("16K festlegen: python -m local_agents.context_window einrichten ollama:ollama:v1", self.text())
+
+    def test_an_entry_written_differently_is_the_same_model(self) -> None:
+        self.profile = dataclasses.replace(self.profile, models={"default": "gpt-oss:20b-ctx16k", "fragen": "Gemma4:26B"})
+        current = self.choose("/modell fragen gemma4:26b", "/modell liste")
+        self.assertEqual(current.profile.models["fragen"], "Gemma4:26B")
+        self.assertIn("fragen nutzt schon Gemma4:26B (eigener Eintrag); nichts geändert.", self.text())
+        self.assertIn("gemma4:26b          25.2B · Q4_0 · 15,6 GB · nutzt: fragen", self.text())
+        self.assertEqual(self.profile_file.read_text(encoding="utf-8"), MODELS_TEXT)
+
+    def test_the_same_model_changes_nothing(self) -> None:
+        self.choose("/modell standard gpt-oss:20b-ctx16k")
+        self.assertIn("default nutzt schon gpt-oss:20b-ctx16k (eigener Eintrag); nichts geändert.", self.text())
+        self.assertEqual(self.seen, [])
+
+    def test_ollama_down_is_a_hint_and_the_session_goes_on(self) -> None:
+        from local_agents.context_window import OllamaError
+
+        def down() -> list:
+            raise OllamaError("Ollama ist nicht erreichbar: Connection refused")
+
+        current = self.session(Script("/modell status gemma4:26b", "/aufgaben", "/ende"), installed=down)
+        self.assertEqual(current.run(), 0)
+        self.assertIn("Ollama ist nicht erreichbar", self.text())
+        self.assertIn("Keine Aufgaben.", self.text())  # der naechste Befehl geht
+        self.assertEqual(self.profile_file.read_text(encoding="utf-8"), MODELS_TEXT)
+
+    def test_the_list(self) -> None:
+        self.choose("/modell liste")
+        text = self.text()
+        self.assertIn("Lokal installiert (Ollama), für Agenten geeignet:", text)
+        self.assertIn("gpt-oss:20b-ctx16k  20.9B · MXFP4 · 13,8 GB · Kontext 16K · nutzt: Standard", text)
+        self.assertIn("gemma4:26b          25.2B · Q4_0 · 15,6 GB", text)
+        self.assertIn("Nicht angeboten (schreibt keinen Text, etwa nur Embeddings): bge-m3:latest", text)
+
+    def test_the_overview_says_how_to_choose(self) -> None:
+        self.choose("/modell", "/modell übersicht")
+        self.assertEqual(self.text().count("Modell je Agent (Profil, Abschnitt [models]):"), 2)
+        self.assertEqual(self.text().count(session.MODEL_USAGE), 2)
+
+    def test_a_running_conversation_keeps_its_history_and_gets_the_new_model(self) -> None:
+        test = self
+
+        class Chat:
+            model = None
+            budget = 0
+
+            def ask(self, question: str) -> ask.Answer:
+                return ask.Answer(f"Antwort auf {question}", ask.CODE, ask.Selection())
+
+        chat = Chat()
+        self.models["fragen"] = writing("neu")
+        with mock.patch.object(session, "conversation_budget", lambda profile: 24_000):
+            current = self.choose("Was steht an?", "/modell fragen gemma4:26b", "Und jetzt?", conversation=lambda s: chat)
+        self.assertIs(current.chat, chat)
+        self.assertIs(chat.model, self.models["fragen"])
+        self.assertEqual(chat.budget, 24_000)
+        self.assertEqual(self.calls, ["fragen"])
+        test.assertIn("Antwort auf Und jetzt?", self.text())
+
+    def test_another_agent_leaves_the_conversation_alone(self) -> None:
+        class Chat:
+            model = "alt"
+
+            def ask(self, question: str) -> ask.Answer:
+                return ask.Answer("ok", ask.CODE, ask.Selection())
+
+        chat = Chat()
+        self.choose("Was steht an?", "/modell status gemma4:26b", conversation=lambda s: chat)
+        self.assertEqual(chat.model, "alt")
+        self.assertEqual(self.calls, [])
+
+
 class TestCommands(SessionCase):
     def test_help_unknown_and_simple_commands(self) -> None:
         self.store.add_task("manuell", "Reisekosten abrechnen", "intern", MONDAY, "test")
@@ -631,6 +819,7 @@ class TestCommands(SessionCase):
         self.assertIn("Welche Aufgabe? Etwa: /erledigt 12", text)
         self.assertIn("Keine Bemerkungen.", text)
         self.assertIn("Modell je Agent", text)
+        self.assertIn("  /modell [Agent Modell]  Modell je Agent:", text)  # die Spalte laeuft nicht in den Text
         self.assertEqual(self.calls, [])
 
     def test_a_note_goes_the_scrum_master_way(self) -> None:
