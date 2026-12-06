@@ -19,9 +19,10 @@ Zuerst steht die Tagesansicht da (day.py). Danach:
 - /model ohne Angabe zeigt, welches Modell je Agent gilt; ``/model AGENT
   MODELL`` waehlt eines der lokal installierten Ollama-Modelle und schreibt es
   unter [models] ins Profil (model_choice.py), ``/model AGENT standard`` nimmt
-  den eigenen Eintrag zurueck, ``/model liste`` zeigt, was installiert ist. Es
-  gilt ab dem naechsten Befehl; ein laufendes Gespraech behaelt seinen Verlauf.
-  ``/modell`` geht weiter, steht aber in keiner Hilfe.
+  den eigenen Eintrag zurueck, ``/model liste`` zeigt, was installiert ist. Ein
+  Modell fuer ``default`` gilt danach fuer alle Agenten: Ihre eigenen Eintraege
+  entfallen. Es gilt ab dem naechsten Befehl; ein laufendes Gespraech behaelt
+  seinen Verlauf. ``/modell`` geht weiter, steht aber in keiner Hilfe.
 - Freier Text ist eine Frage an den Gespraechs-Agenten, nur lesend. Das
   Gespraech behaelt seinen Verlauf, solange die Sitzung laeuft. Aendern geht
   nur ueber /asana, und ausgefuehrt wird nur nach einem getippten j.
@@ -806,10 +807,12 @@ class Session:
         """Schreibt ein lokal installiertes Modell als Eintrag des Agenten ins Profil; ``standard`` nimmt ihn zurueck.
 
         Massgeblich ist die Profildatei, wie sie jetzt ist, auch was seit dem
-        Start von Hand dazukam. Ein Modell ausserhalb des Rechners waehlt man
-        hier nicht (dafuer gibt es die Freigabe in ``python -m local_agents.llm
-        einrichten``). Es gilt ab dem naechsten Befehl; ein Modell wird dafuer
-        nicht gefragt.
+        Start von Hand dazukam. Fuer ``default`` gilt die Wahl danach fuer alle
+        Agenten: Ihre eigenen Eintraege entfallen im selben Schreibvorgang (auch
+        einer ausserhalb des Rechners), und die Antwort nennt sie. Ein Modell
+        ausserhalb des Rechners waehlt man hier nicht (dafuer gibt es die Freigabe
+        in ``python -m local_agents.llm einrichten``). Es gilt ab dem naechsten
+        Befehl; ein Modell wird dafuer nicht gefragt.
         """
         agent = model_choice.find_agent(agent_word)
         if agent is None:
@@ -845,27 +848,44 @@ class Session:
             spec = model_choice.spec_for(model.name)
             # Derselbe Eintrag, auch anders geschrieben (gemma4 statt gemma4:latest): nichts zu schreiben.
             same = bool(row.own) and row.installed(installed) == model
-        if same or now.models.get(agent, "") == spec:
+        same = same or now.models.get(agent, "") == spec
+        # Ein Standard gilt fuer alle: Eigene Eintraege der Agenten entfallen mit ihm.
+        removed = {} if agent != model_choice.DEFAULT else {
+            other: now.models[other] for other in llm.AGENT_CLASSES if now.models.get(other)
+        }
+        if same and not removed:
             if now.models != self.profile.models:
                 self.apply_profile(now)  # von Hand geaendert: die Sitzung zieht nach
             self.channel.say(f"{agent} nutzt schon {row.name} ({row.source}); nichts geändert.")
             return
-        models = model_choice.write_model(agent, spec, path)
+        changes = ({} if same else {agent: spec}) | {other: "" for other in removed}
+        models = model_choice.write_models(changes, path)
         self.apply_profile(dataclasses.replace(self.profile, models=models))
-        self.channel.say("\n".join(self.chosen_lines(agent, model, path)))
+        self.channel.say("\n".join(self.chosen_lines(agent, model if not same else None, path, removed, changed=not same)))
 
-    def chosen_lines(self, agent: str, model: model_choice.Installed | None, path: Path) -> list[str]:
-        """Was nach einer Wahl gilt, wo es steht und worauf zu achten ist."""
+    def chosen_lines(
+        self,
+        agent: str,
+        model: model_choice.Installed | None,
+        path: Path,
+        removed: dict[str, str] | None = None,
+        changed: bool = True,
+    ) -> list[str]:
+        """Was nach einer Wahl gilt, welche eigenen Eintraege entfallen sind, wo es steht und worauf zu achten ist."""
         rows = {row.agent: row for row in model_choice.assignments(self.profile)}
         row = rows[agent]
         where = "lokal" if not row.remote else "außerhalb des Rechners"
         if agent == model_choice.DEFAULT:
-            lines = [f"Standard ist jetzt {row.name}, {where} ({row.source})."]
+            origin = "" if row.own else " (aus dem Code)"
+            verb = "ist jetzt" if changed else "bleibt"
+            lines = [f"Standard {verb} {row.name}{origin}, {where}; das gilt jetzt für alle Agenten."]
+            if removed:
+                lines.append("Eigene Einträge entfernt: " + ", ".join(f"{other} ({spec})" for other, spec in removed.items()) + ".")
         elif row.own:
             lines = [f"{agent} ({row.label}) nutzt jetzt {row.name}, {where}."]
         else:
             lines = [f"{agent} hat keinen eigenen Eintrag mehr und nutzt {row.name} ({row.source}), {where}."]
-        following = model_choice.followers(self.profile, agent)
+        following = model_choice.followers(self.profile, agent) if agent != model_choice.DEFAULT else []
         if following:
             lines.append(f"Ohne eigenen Eintrag folgen: {', '.join(following)}.")
         lines.append(f"Gespeichert unter [models] in {model_choice.short_path(path)}; gilt ab dem nächsten Befehl.")
@@ -923,7 +943,7 @@ COMMANDS = (
         "model",
         "[Agent Modell]",
         "Modell je Agent: ohne Angabe die Übersicht (im Vollbild die Auswahl; dort: übersicht), mit Agent und Modell "
-        "wählen (lokal installiert; liste: was da ist)",
+        "wählen (lokal installiert; liste: was da ist; default gilt für alle)",
         Session.models,
     ),
     Command("hilfe", "", "diese Übersicht", Session.help),

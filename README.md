@@ -54,7 +54,7 @@ Was die Messung der Agenten ergeben hat, steht in
 | Scrum Master | `local_agents/scrum_master.py` | fragt nach Neuigkeiten zu User Stories und vermerkt sie, auf Wunsch für ein Daily |
 | Telegram-Kanal | `local_agents/telegram_bot.py` | Bemerkungen an den Scrum Master vom Handy aus; freiwillig, verlässt den Rechner |
 | Modellschicht | `local_agents/llm.py` | löst den Eintrag unter `[models]` auf: lokales Ollama oder ein Modell außerhalb des Rechners |
-| Modell je Agent wählen | `local_agents/model_choice.py` | liest die im lokalen Ollama installierten Modelle und ändert die eine Zeile unter `[models]` (für `/model`) |
+| Modell je Agent wählen | `local_agents/model_choice.py` | liest die im lokalen Ollama installierten Modelle und ändert die betroffenen Zeilen unter `[models]` (für `/model`) |
 | Laufzeit der Modellaufrufe | `local_agents/runtime.py` | `run_model` statt `run_sync`: Abbruch je Befehl und Schrittmeldungen ohne Inhalte, für eine Oberfläche |
 | Claude-Abo | `local_agents/claude_abo.py` | Claude über die eigene claude-CLI (`claude -p`), nur für den eigenen Gebrauch |
 | ChatGPT-Abo | `local_agents/chatgpt_abo.py` | Anmeldung mit Sign in with ChatGPT, Ablage im Schlüsselbund |
@@ -210,7 +210,7 @@ Danach:
 | `/erledigt N` | Aufgabe #N abhaken | nie |
 | `/notizen [Text]` | offene Bemerkungen; mit Text eine neue, wie beim [Scrum Master](#scrum-master-agent). Der Text wird immer vermerkt, auch mit „entfernen“ darin; `/notizen entfernen N` nimmt nur Bemerkung #N zurück | nur mit Text |
 | `/asana <Satz>` | eine Aktion in Asana wie [Asana steuern](#asana-steuern); auch `/asana rueckgaengig` und `/asana protokoll` (liest nur das lokale Protokoll, ohne Token) | Satz übersetzen |
-| `/model [Agent Modell]` | ohne Angabe: welches Modell je Agent gilt, lokal oder außerhalb, und was hinausging (in der Vollbild-Oberfläche: die Auswahl, siehe unten; dort die Übersicht mit `/model übersicht`). `/model AGENT MODELL` wählt eines der lokal installierten Ollama-Modelle, `/model AGENT standard` nimmt den eigenen Eintrag zurück, `/model liste` zeigt, was installiert ist. Das frühere `/modell` geht weiter; siehe [Modell je Agent](#modell-je-agent) | nie |
+| `/model [Agent Modell]` | ohne Angabe: welches Modell je Agent gilt, lokal oder außerhalb, und was hinausging (in der Vollbild-Oberfläche: die Auswahl, siehe unten; dort die Übersicht mit `/model übersicht`). `/model AGENT MODELL` wählt eines der lokal installierten Ollama-Modelle, `/model AGENT standard` nimmt den eigenen Eintrag zurück, `/model liste` zeigt, was installiert ist. Ein Modell für `default` (auch `standard`) gilt danach für alle Agenten. Das frühere `/modell` geht weiter; siehe [Modell je Agent](#modell-je-agent) | nie |
 | `/hilfe`, `/ende` | Übersicht; Sitzung beenden (auch Strg+D) | nie |
 
 Was der Code dabei festhält:
@@ -305,15 +305,19 @@ läuft dieselbe Sitzung als einfache Eingabe, mit dem Hinweis
   ins Profil, und die Seite bleibt offen. Unten steht, was gespeichert wurde
   (passt es nicht ganz, sein Anfang und „… mehr im Verlauf“), die Liste zeigt
   den neuen Stand, und der nächste Agent ist dran. Esc geht von den Modellen
-  zurück zu den Agenten und schließt von dort. Maßgeblich ist die Profildatei,
-  wie sie gerade ist, auch was du seit dem Start von Hand geändert hast. Die
-  Fußzeile nennt das Standardmodell und wie viele Agenten außerhalb laufen.
-  Die Seite öffnet nur, wenn gerade nichts läuft; während der Arbeit sagt ein
-  Hinweis, dass sie danach geht, und über der offenen Seite startet Strg+P
-  keine Befehle. Ist Ollama nicht erreichbar, zeigt sie nur den Grund (Esc
-  schließt; die Übersicht geht ohne Ollama mit `/model übersicht`). In kleinen
-  Fenstern weicht zuerst der erklärende Kopf, damit Liste und Stand ganz zu
-  sehen sind. Mehr unter [Modell je Agent](#modell-je-agent).
+  zurück zu den Agenten und schließt von dort. Ein Modell für **Standard**
+  gilt für alle Agenten: Ihre eigenen Einträge entfallen dabei (welche, steht
+  vorher oben und danach unten). Haben Agenten eigene Einträge, ist beim
+  Standard „bleibt“ vorgewählt; erst ein gewähltes Modell gilt für alle.
+  Maßgeblich ist die Profildatei, wie sie gerade ist, auch was du seit dem
+  Start von Hand geändert hast. Die Fußzeile nennt das Standardmodell und wie
+  viele Agenten außerhalb laufen. Die Seite öffnet nur, wenn gerade nichts
+  läuft; während der Arbeit sagt ein Hinweis, dass sie danach geht, und über
+  der offenen Seite startet Strg+P keine Befehle. Ist Ollama nicht erreichbar,
+  zeigt sie nur den Grund (Esc schließt; die Übersicht geht ohne Ollama mit
+  `/model übersicht`). In kleinen Fenstern weicht zuerst der erklärende Kopf,
+  damit Liste und Stand ganz zu sehen sind. Mehr unter [Modell je
+  Agent](#modell-je-agent).
 
 | Taste | Wirkung |
 |---|---|
@@ -2427,6 +2431,10 @@ In [Mein Tag](#mein-tag-der-einstieg) geht das ohne Editor: `/model` öffnet in
 der Vollbild-Oberfläche die Seite „Modell je Agent“ (in der einfachen Eingabe:
 `/model AGENT MODELL`, etwa `/model fragen gemma4:26b-a4b-it-qat`; `standard`
 als Agent meint `default`, als Modell nimmt es den eigenen Eintrag zurück).
+Ein Modell für `default`, das du dort wählst, gilt danach für alle Agenten:
+Die eigenen Einträge der Agenten entfallen im selben Schreibvorgang (auch ein
+Modell außerhalb des Rechners), und die Antwort nennt sie, damit du einen
+zurückholen kannst. Einzelnen Agenten gibst du danach wieder ein eigenes Modell.
 Zur Wahl stehen nur Modelle im lokalen Ollama, die Text schreiben: Reine
 Embedding-Modelle wie `bge-m3` und Ollama-Cloud-Modelle fehlen (`/model liste`
 nennt beide getrennt; Cloud erkennt es am Namen und an `remote_host` in
@@ -2436,9 +2444,9 @@ Liste kommt aus `/api/tags` und `/api/show`; geladen wird dafür kein Modell.
 Wie bei Ollama gilt ein Name ohne Tag als `NAME:latest`, und Groß- und
 Kleinschreibung zählen nicht.
 
-Geschrieben wird nur die eine Zeile unter `[models]` im Profil: Kommentare,
-Reihenfolge und alle anderen Abschnitte bleiben. Vorher liest der Code das
-Ergebnis zur Probe; ergäbe es irgendetwas anderes als genau diese Änderung
+Geschrieben werden nur die betroffenen Zeilen unter `[models]` im Profil:
+Kommentare, Reihenfolge und alle anderen Abschnitte bleiben. Vorher liest der
+Code das Ergebnis zur Probe; ergäbe es irgendetwas anderes als genau diese Änderung
 (etwa weil `[models]` als `models.default = …` an anderer Stelle steht), bleibt
 die Datei, wie sie ist, und der Hinweis sagt, was von Hand einzutragen ist. Die
 Wahl gilt ab dem nächsten Befehl; ein laufendes Gespräch behält seinen Verlauf

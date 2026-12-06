@@ -108,7 +108,7 @@ class Script:
 class SessionCase(unittest.TestCase):
     def setUp(self) -> None:
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        # Freigabe-Datei und Protokoll der Modellschicht, Profil fuer /model: nie die echten.
+        # Freigabe-Datei und Protokoll der Modellschicht, Profil fuer /modell: nie die echten.
         environment = {"LOCAL_AGENTS_DB": str(folder / "agents.db"), "LOCAL_AGENTS_PROFILE": str(folder / "profile.toml")}
         self.enterContext(mock.patch.dict(os.environ, environment))
         self.folder = folder
@@ -676,14 +676,39 @@ class TestChooseModel(SessionCase):
         self.assertIn("16K festlegen: python -m local_agents.context_window einrichten gemma4:26b", text)
         self.assertEqual(self.calls, [])  # gewaehlt wird ohne Modell
 
-    def test_the_default_and_who_follows(self) -> None:
+    def test_the_default_goes_to_every_agent(self) -> None:
+        self.profile_file.write_text(MODELS_TEXT + 'planner = "ollama:mistral:7b"\nnachricht = "claude-abo:sonnet"  # Abo\n', encoding="utf-8")
+        self.profile = dataclasses.replace(
+            self.profile, models={**self.profile.models, "planner": "ollama:mistral:7b", "nachricht": "claude-abo:sonnet"}
+        )
         current = self.choose("/model standard gemma4:26b")
-        self.assertEqual(current.profile.models["default"], "gemma4:26b")
-        self.assertIn('default = "gemma4:26b"  # fuer alle', self.profile_file.read_text(encoding="utf-8"))
-        text = self.text()
-        self.assertIn("Standard ist jetzt gemma4:26b, lokal (eigener Eintrag).", text)
-        self.assertIn("Ohne eigenen Eintrag folgen: kalender, asana, planner, rueckmeldung", text)
-        self.assertNotIn("fragen,", text.split("Ohne eigenen Eintrag folgen:")[1].splitlines()[0])
+        self.assertEqual(current.profile.models, {"default": "gemma4:26b"})  # eigene Eintraege entfallen, auch das Abo
+        text = self.profile_file.read_text(encoding="utf-8")
+        self.assertIn('default = "gemma4:26b"  # fuer alle', text)
+        self.assertNotIn("fragen", text)
+        self.assertIn("[person]", text)
+        for agent in llm.AGENT_CLASSES:
+            self.assertEqual(current.profile.model_for(agent), "gemma4:26b")  # jeder Agent bekommt es, auch rueckmeldung
+        said = self.text()
+        self.assertIn("Standard ist jetzt gemma4:26b, lokal; das gilt jetzt für alle Agenten.", said)
+        self.assertIn(
+            "Eigene Einträge entfernt: planner (ollama:mistral:7b), nachricht (claude-abo:sonnet), fragen (qwen-turbo:iq3-m-ctx16k).", said
+        )
+        self.assertNotIn("Ohne eigenen Eintrag folgen", said)
+        self.assertEqual(len(self.seen), 1)  # ein Schreibvorgang, ein neues Profil
+
+    def test_the_same_default_still_clears_own_entries(self) -> None:
+        current = self.choose("/model standard gpt-oss:20b-ctx16k")
+        self.assertEqual(current.profile.models, {"default": "gpt-oss:20b-ctx16k"})
+        said = self.text()
+        self.assertIn("Standard bleibt gpt-oss:20b-ctx16k, lokal; das gilt jetzt für alle Agenten.", said)
+        self.assertIn("Eigene Einträge entfernt: fragen (qwen-turbo:iq3-m-ctx16k).", said)
+        self.assertIn('default = "gpt-oss:20b-ctx16k"  # fuer alle', self.profile_file.read_text(encoding="utf-8"))
+
+    def test_the_default_from_the_code_also_goes_to_every_agent(self) -> None:
+        current = self.choose("/model standard standard")
+        self.assertEqual(current.profile.models, {})
+        self.assertIn("Standard ist jetzt gpt-oss:20b (aus dem Code), lokal; das gilt jetzt für alle Agenten.", self.text())
 
     def test_the_old_word_still_works(self) -> None:
         current = self.choose("/modell status gemma4:26b")
@@ -750,6 +775,15 @@ class TestChooseModel(SessionCase):
         self.assertIn("gemma4:26b          25.2B · Q4_0 · 15,6 GB · nutzt: fragen", self.text())
         self.assertEqual(self.profile_file.read_text(encoding="utf-8"), text)
 
+    def test_the_file_counts_even_after_a_hand_edit(self) -> None:
+        # Waehrend die Sitzung laeuft, kommt im Editor ein Eintrag dazu, auch einer ausserhalb des Rechners.
+        self.profile_file.write_text(MODELS_TEXT + 'status = "claude-abo:sonnet"\n', encoding="utf-8")
+        current = self.choose("/model standard gemma4:26b")
+        self.assertEqual(current.profile.models, {"default": "gemma4:26b"})
+        self.assertNotIn("status", self.profile_file.read_text(encoding="utf-8"))
+        self.assertIn("Eigene Einträge entfernt: status (claude-abo:sonnet), fragen (qwen-turbo:iq3-m-ctx16k).", self.text())
+        self.assertEqual(current.profile.model_for("status"), "gemma4:26b")
+
     def test_nothing_to_change_still_takes_the_hand_edit(self) -> None:
         self.profile_file.write_text(MODELS_TEXT.replace('default = "gpt-oss:20b-ctx16k"', 'default = "gemma4:26b"'), encoding="utf-8")
         current = self.choose("/model fragen qwen-turbo:iq3-m-ctx16k", "/model fragen standard")
@@ -757,9 +791,10 @@ class TestChooseModel(SessionCase):
         self.assertIn("fragen hat keinen eigenen Eintrag mehr und nutzt gemma4:26b (Standard), lokal.", self.text())
 
     def test_the_same_model_changes_nothing(self) -> None:
-        self.choose("/model standard gpt-oss:20b-ctx16k")
+        self.choose("/model fragen standard", "/model standard gpt-oss:20b-ctx16k", "/model status standard")
         self.assertIn("default nutzt schon gpt-oss:20b-ctx16k (eigener Eintrag); nichts geändert.", self.text())
-        self.assertEqual(self.seen, [])
+        self.assertIn("status nutzt schon gpt-oss:20b-ctx16k (Standard); nichts geändert.", self.text())
+        self.assertEqual(len(self.seen), 1)  # nur das erste schrieb etwas
 
     def test_ollama_down_is_a_hint_and_the_session_goes_on(self) -> None:
         from local_agents.context_window import OllamaError

@@ -207,7 +207,7 @@ class Assignment:
 
     @property
     def label(self) -> str:
-        return "Standard für alle ohne eigenen Eintrag" if self.agent == DEFAULT else llm.AGENT_CLASSES[self.agent].label
+        return "Standard für alle Agenten" if self.agent == DEFAULT else llm.AGENT_CLASSES[self.agent].label
 
     @property
     def name(self) -> str:

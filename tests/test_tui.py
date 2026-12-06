@@ -1312,22 +1312,30 @@ class TestModelPicker(TuiCase):
             await pilot.press("ctrl+q")
         self.assertEqual(self.profile_file.read_text(encoding="utf-8"), MODELS_TEXT)
 
-    async def test_the_default_and_the_footer_follow(self) -> None:
+    async def test_the_default_goes_to_every_agent_and_the_footer_follows(self) -> None:
         app = self.make_app(installed=self.installed, profile_file=self.profile_file)
         async with app.run_test(size=WIDE) as pilot:
             await self.ready(pilot)
             self.assertIn("gpt-oss:20b-ctx16k lokal", app.status_bar.text)
             picker = await self.open_picker(pilot)
             await self.until(pilot, lambda: picker.installed is not None, what="Modelle gelesen")
+            await pilot.press("enter")  # Standard
+            await self.until(pilot, lambda: picker.models.display and picker.values, what="Modellliste")
+            self.assertIn("Gilt danach für alle Agenten; eigene Einträge entfallen: fragen.", picker.text)  # vorher gesagt
+            await pilot.press("escape")
             await self.pick(pilot, picker, "default", "gemma4:26b")
-            await self.until(pilot, lambda: "Standard ist jetzt gemma4:26b" in picker.status_text, what="gespeichert")
+            await self.until(pilot, lambda: "das gilt jetzt für alle Agenten" in picker.status_text, what="gespeichert")
             await self.ready(pilot)
-            self.assertIn("Kalender            kalender            gemma4:26b", picker.text)  # wer dem Standard folgt
+            self.assertIn("Eigene Einträge entfernt: fragen (qwen-turbo:iq3-m-ctx16k).", picker.status_text)
+            rows = [str(picker.agents.get_option_at_index(index).prompt) for index in range(picker.agents.option_count)]
+            self.assertTrue(all("gemma4:26b" in row for row in rows), rows)  # jeder Agent hat jetzt dieses Modell
             await pilot.press("escape")
             await self.until(pilot, lambda: not isinstance(app.screen, tui.ModelScreen), what="zu")
             self.assertIn("gemma4:26b lokal", app.status_bar.text)
             await pilot.press("ctrl+q")
-        self.assertIn('default = "gemma4:26b"  # fuer alle', self.profile_file.read_text(encoding="utf-8"))
+        text = self.profile_file.read_text(encoding="utf-8")
+        self.assertIn('default = "gemma4:26b"  # fuer alle', text)
+        self.assertNotIn("fragen", text)
 
     def assert_visible(self, picker: "tui.ModelScreen", options) -> None:
         """Die markierte Zeile liegt in der Liste, und die Liste liegt im Rahmen: Was Enter waehlt, ist zu sehen."""
@@ -1563,12 +1571,12 @@ class TestModelPicker(TuiCase):
 
     async def test_a_long_answer_in_a_small_window_ends_with_more(self) -> None:
         app = self.make_app(installed=self.installed, profile_file=self.profile_file)
-        async with app.run_test(size=(60, 10)) as pilot:
+        async with app.run_test(size=(60, 12)) as pilot:
             await self.ready(pilot)
             picker = await self.open_picker(pilot)
             await self.until(pilot, lambda: picker.installed is not None, what="Modelle gelesen")
-            await self.pick(pilot, picker, "status", "gemma4:26b")
-            await self.until(pilot, lambda: "nutzt jetzt gemma4:26b" in picker.status_text, what="gespeichert")
+            await self.pick(pilot, picker, "default", "gemma4:26b")
+            await self.until(pilot, lambda: "das gilt jetzt für alle Agenten" in picker.status_text, what="gespeichert")
             await pilot.pause(0.2)
             self.assert_status_inside(picker)
             shown = str(picker.query_one("#modellwahl-stand").content)
@@ -1578,6 +1586,25 @@ class TestModelPicker(TuiCase):
             self.assertGreaterEqual(picker.agents.region.height, 3)  # die Liste behaelt ihre Zeilen
             await pilot.press("escape")
             await pilot.press("ctrl+q")
+
+    async def test_enter_alone_on_standard_keeps_the_own_entries(self) -> None:
+        app = self.make_app(installed=self.installed, profile_file=self.profile_file)
+        async with app.run_test(size=WIDE) as pilot:
+            await self.ready(pilot)
+            picker = await self.open_picker(pilot)
+            await self.until(pilot, lambda: picker.installed is not None, what="Modelle gelesen")
+            await pilot.press("enter")  # Standard
+            await self.until(pilot, lambda: picker.models.display and picker.values, what="Modellliste")
+            self.assertEqual(picker.values[picker.models.highlighted], None)
+            self.assertIn("● bleibt: gpt-oss:20b-ctx16k als Standard, eigene Einträge bleiben (fragen)", picker.text)
+            self.assertNotIn("● gpt-oss:20b-ctx16k", picker.text)
+            await pilot.press("enter")
+            await pilot.pause(0.1)
+            self.assertIn("Unverändert", picker.status_text)
+            self.assertNotIn("› /model", self.transcript(app))
+            await pilot.press("escape")
+            await pilot.press("ctrl+q")
+        self.assertEqual(self.profile_file.read_text(encoding="utf-8"), MODELS_TEXT)
 
     async def test_where_you_move_while_saving_stays(self) -> None:
         gate: list[threading.Event] = []
@@ -1617,13 +1644,12 @@ class TestModelPicker(TuiCase):
             picker = await self.open_picker(pilot)
             self.assertIn("Planung             planner             mistral:7b                     eigener Eintrag", picker.text)
             await self.until(pilot, lambda: picker.installed is not None, what="Modelle gelesen")
-            while picker.agents.highlighted_option.id != "planner":
-                await pilot.press("down")
-            await pilot.press("enter")
+            await pilot.press("enter")  # Standard
             await self.until(pilot, lambda: picker.models.display and picker.values, what="Modellliste")
-            self.assertEqual(picker.values[picker.models.highlighted], "mistral:7b")  # was gilt, ist vorgewaehlt
+            self.assertIn("eigene Einträge bleiben (planner, fragen)", picker.text)
             await pilot.press("enter")  # Enter allein
-            await self.until(pilot, lambda: "nichts geändert" in picker.status_text, what="unverändert")
+            await pilot.pause(0.1)
+            self.assertNotIn("› /model", self.transcript(app))
             await pilot.press("escape")
             await pilot.press("ctrl+q")
         self.assertIn('planner = "ollama:mistral:7b"', self.profile_file.read_text(encoding="utf-8"))

@@ -14,7 +14,7 @@ Antworten, die auch das Terminal kennt (``Card.pick``/``Card.read``).
 Fenster: erst den Agenten, dann eines der lokal installierten Ollama-Modelle
 (model_choice.py). Die Wahl geht wie getippt als Zeile ``/model AGENT MODELL``
 an die Sitzung; die schreibt sie ins Profil, und die Seite bleibt fuer den
-naechsten Agenten offen.
+naechsten Agenten offen. Ein Modell fuer „Standard“ gilt fuer alle Agenten.
 Die Fusszeile nennt das Standardmodell und wie viele Agenten ausserhalb laufen;
 beides zeigt sie nach einer Wahl sofort neu.
 
@@ -164,12 +164,15 @@ MODELS_SAVED = "Gespeichert."
 # Eine Wahl, die nicht abging, weil die Sitzung inzwischen arbeitete (wie NOT_SENT bei einer Karte).
 MODEL_NOT_SENT = "⧗ nicht gesendet: {text} (gerade lief ein Schritt; ↑ holt die Zeile zurück)"
 MODELS_NOTE = (
-    "Zur Wahl stehen die lokal installierten Ollama-Modelle, die Text schreiben. Ein Modell außerhalb des Rechners "
-    "steht von Hand im Profil und braucht eine Freigabe. Übersicht mit Freigaben: /model übersicht"
+    "Zur Wahl stehen die lokal installierten Ollama-Modelle, die Text schreiben. Ein Modell für „Standard“ gilt für "
+    "alle Agenten. Ein Modell außerhalb des Rechners steht von Hand im Profil und braucht eine Freigabe. Übersicht "
+    "mit Freigaben: /model übersicht"
 )
 MODELS_NONE = "Im lokalen Ollama ist kein Modell installiert, das Text schreibt. Laden etwa: ollama pull gpt-oss:20b"
 # Wie ein Befehl in Hilfe und Palette heisst, wo die Oberflaeche ihn anders ausfuehrt als das Terminal.
-UI_HELP = {"model": "Modell je Agent wählen (lokal installierte Ollama-Modelle); mit Agent und Modell direkt"}
+UI_HELP = {
+    "model": "Modell je Agent wählen (lokal installierte Ollama-Modelle; Standard gilt für alle); mit Agent und Modell direkt"
+}
 NOTICE_TITLE = "Mein Tag"
 # Hinweis der Sitzung, der an einer Karte der Oberflaeche anders lautet: Esc tut je nach Fokus anderes.
 SESSION_CTRL_C = "(Strg+C bricht ab)"
@@ -1246,7 +1249,8 @@ class ModelScreen(ModalScreen[None]):
     ``gemma4:latest``), ohne eigenen Eintrag „Standard“, und ist der eigene
     Eintrag nicht lokal installiert oder laeuft er ausserhalb, eine Zeile
     „bleibt“. Waehrend die Sitzung schreibt, nimmt die Seite keine Wahl an, auch
-    kein zweites Enter, das schon unterwegs war.
+    kein zweites Enter, das schon unterwegs war. Ein Modell fuer „Standard“ gilt
+    fuer alle Agenten; welche eigenen Eintraege dabei entfallen, steht vorher oben.
     """
 
     BINDINGS = [Binding("escape", "back", show=False)]
@@ -1457,12 +1461,22 @@ class ModelScreen(ModalScreen[None]):
             self._status(MODELS_NONE, warning=True)
             return
         where = " (außerhalb des Rechners; ein lokales braucht keine Freigabe)" if row.remote else ""
-        self._head(Content.styled(f"{row.label} ({agent}) · gilt jetzt: {row.name}, {row.source}{where}", "bold"))
+        head = Content.styled(f"{row.label} ({agent}) · gilt jetzt: {row.name}, {row.source}{where}", "bold")
+        if agent == model_choice.DEFAULT:
+            owners = [other.agent for other in self.rows if other.agent != model_choice.DEFAULT and other.own]
+            if owners:
+                head += Content.styled(f"\nGilt danach für alle Agenten; eigene Einträge entfallen: {', '.join(owners)}.", "$text-warning")
+            else:
+                head += Content.styled("\nGilt für alle Agenten.", MUTED)
+        self._head(head)
         if self.installed is None:
             self._status(MODELS_LOADING)
             self.query_one("#modellwahl").border_subtitle = MODELS_LOADING_KEYS  # Esc geht jetzt zurueck
             return
         current = row.installed(self.installed) if row.own else None
+        owners = [other.agent for other in self.rows if other.agent != model_choice.DEFAULT and other.own]
+        if agent == model_choice.DEFAULT and owners:
+            current = None  # was jetzt gilt, ist mehr als ein Modell: der Standard und die eigenen Eintraege
         standard = model_choice.standard_name(self.profile, agent)
         if agent == model_choice.DEFAULT:
             first = f"Aus dem Code: {standard} (kein Eintrag default)"
@@ -1470,7 +1484,13 @@ class ModelScreen(ModalScreen[None]):
             first = f"Standard, kein eigener Eintrag: {standard}"
         options: list[ListOption] = []
         self.values = []
-        if row.own and current is None:
+        if agent == model_choice.DEFAULT and owners:
+            # Enter allein aendert nichts: Erst ein gewaehltes Modell gilt fuer alle.
+            options.append(ListOption(Content.styled(
+                f"● bleibt: {row.name} als Standard, eigene Einträge bleiben ({', '.join(owners)})", "italic"
+            )))
+            self.values.append(None)
+        elif row.own and current is None:
             listed = None if row.remote else model_choice.ollama_match(row.name, self.listed)  # schon der Ollama-Name
             if row.remote or (listed is not None and not listed.local):
                 reason = "außerhalb des Rechners"
