@@ -15,12 +15,13 @@ Zuerst steht die Tagesansicht da (day.py). Danach:
   Ein Befehl oder ein einzelner fremder Buchstabe an einer Karte ist nie ihr
   Inhalt; die Karte fragt dann noch einmal.
 - Befehle (``COMMANDS``, siehe /hilfe): /heute, /plan, /aufgaben, /erledigt N,
-  /notizen [Text], /asana <Satz>, /modell [Agent Modell], /ende.
-- /modell ohne Angabe zeigt, welches Modell je Agent gilt; ``/modell AGENT
+  /notizen [Text], /asana <Satz>, /model [Agent Modell], /ende.
+- /model ohne Angabe zeigt, welches Modell je Agent gilt; ``/model AGENT
   MODELL`` waehlt eines der lokal installierten Ollama-Modelle und schreibt es
-  unter [models] ins Profil (model_choice.py), ``/modell AGENT standard`` nimmt
-  den eigenen Eintrag zurueck, ``/modell liste`` zeigt, was installiert ist. Es
+  unter [models] ins Profil (model_choice.py), ``/model AGENT standard`` nimmt
+  den eigenen Eintrag zurueck, ``/model liste`` zeigt, was installiert ist. Es
   gilt ab dem naechsten Befehl; ein laufendes Gespraech behaelt seinen Verlauf.
+  ``/modell`` geht weiter, steht aber in keiner Hilfe.
 - Freier Text ist eine Frage an den Gespraechs-Agenten, nur lesend. Das
   Gespraech behaelt seinen Verlauf, solange die Sitzung laeuft. Aendern geht
   nur ueber /asana, und ausgefuehrt wird nur nach einem getippten j.
@@ -89,8 +90,8 @@ QUESTION_HINT = "→ Frage zu den Unterlagen, nur lesend. Ändern in Asana: /asa
 REFRESH_AFTER = timedelta(minutes=10)
 SOURCE = "einstieg"  # Kanal einer Bemerkung an den Scrum Master (story_notes.source)
 MODEL_USAGE = (
-    "Wählen: /modell AGENT MODELL (ein lokal installiertes Ollama-Modell) · zurück auf den Standard: "
-    "/modell AGENT standard · installiert: /modell liste"
+    "Wählen: /model AGENT MODELL (ein lokal installiertes Ollama-Modell) · zurück auf den Standard: "
+    "/model AGENT standard · installiert: /model liste"
 )
 
 
@@ -466,7 +467,7 @@ class Session:
     ) -> None:
         self.channel, self.now, self.store, self.profile = channel, now, store, profile
         self.on_view = on_view  # bekommt jede Tagesansicht (/heute), etwa fuer ein Panel; im Terminal leer
-        self.on_profile = on_profile  # bekommt das Profil nach /modell AGENT MODELL, etwa fuer die Fusszeile
+        self.on_profile = on_profile  # bekommt das Profil nach /model AGENT MODELL, etwa fuer die Fusszeile
         self.installed = installed  # die Modelle im lokalen Ollama (model_choice.installed_models)
         self.profile_file = profile_file  # None: das Profil aus profile.profile_path()
         self.model_for = model_for
@@ -799,7 +800,7 @@ class Session:
         outside = [model.name for model in installed if not model.local]
         if outside:
             lines.append(f"Außerhalb des Rechners (Ollama Cloud), hier nicht wählbar: {', '.join(outside)}")
-        return [*lines, "Wählen: /modell AGENT MODELL"]
+        return [*lines, "Wählen: /model AGENT MODELL"]
 
     def choose_model(self, agent_word: str, model_word: str) -> None:
         """Schreibt ein lokal installiertes Modell als Eintrag des Agenten ins Profil; ``standard`` nimmt ihn zurueck.
@@ -913,7 +914,7 @@ COMMANDS = (
     Command("notizen", "[Text]", "offene Bemerkungen; mit Text eine neue vermerken (entfernen N: zurücknehmen)", Session.notes, uses_model=True),
     Command("asana", "<Satz>", "eine Aktion in Asana, nur nach j (auch: rueckgaengig, protokoll)", Session.asana, uses_model=True),
     Command(
-        "modell",
+        "model",
         "[Agent Modell]",
         "Modell je Agent: ohne Angabe die Übersicht (im Vollbild die Auswahl; dort: übersicht), mit Agent und Modell "
         "wählen (lokal installiert; liste: was da ist)",
@@ -923,6 +924,7 @@ COMMANDS = (
     Command("ende", "", "Sitzung beenden (auch Strg+D)", Session.end),
 )
 BY_NAME = {command.name: command for command in COMMANDS}
+BY_NAME["modell"] = BY_NAME["model"]  # das fruehere Wort geht weiter, steht aber in keiner Hilfe
 
 
 def terminal() -> bool:

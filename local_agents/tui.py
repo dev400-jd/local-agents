@@ -10,9 +10,9 @@ Offenes). Die Logik bleibt in ``session.Session``, die in ihrem eigenen Thread
 laeuft (tui_channel.py); diese Datei zeigt nur an und uebersetzt Tasten in die
 Antworten, die auch das Terminal kennt (``Card.pick``/``Card.read``).
 
-``/modell`` (auch aus der Palette) oeffnet die Auswahl „Modell je Agent“: erst
+``/model`` (auch aus der Palette) oeffnet die Auswahl „Modell je Agent“: erst
 den Agenten, dann eines der lokal installierten Ollama-Modelle (model_choice.py).
-Die Wahl geht wie getippt als Zeile ``/modell AGENT MODELL`` an die Sitzung; die
+Die Wahl geht wie getippt als Zeile ``/model AGENT MODELL`` an die Sitzung; die
 schreibt sie ins Profil. Die Fusszeile nennt das Standardmodell und wie viele
 Agenten ausserhalb laufen; beides zeigt sie nach einer Wahl sofort neu.
 
@@ -150,19 +150,19 @@ MODELS_AGENT_KEYS = "↑ ↓ Agent wählen · Enter: weiter · Esc schließt"
 MODELS_MODEL_KEYS = "↑ ↓ Modell wählen · Enter übernimmt · Esc: zurück"
 MODELS_LOADING = "Lese die installierten Modelle aus dem lokalen Ollama …"
 MODELS_LOADING_KEYS = "Modelle werden gelesen … · Esc: zurück"
-MODELS_LATER = "/modell öffnet die Auswahl, wenn der laufende Schritt fertig ist (Esc bricht ihn ab)."
-MODELS_AFTER_START = "/modell öffnet die Auswahl, sobald der Start fertig ist."
+MODELS_LATER = "/model öffnet die Auswahl, wenn der laufende Schritt fertig ist (Esc bricht ihn ab)."
+MODELS_AFTER_START = "/model öffnet die Auswahl, sobald der Start fertig ist."
 MODELS_ERROR_KEYS = "Esc schließt"
-MODELS_ERROR_HINT = "Übersicht ohne Ollama: /modell übersicht"
+MODELS_ERROR_HINT = "Übersicht ohne Ollama: /model übersicht"
 # Eine Wahl, die nicht abging, weil die Sitzung inzwischen arbeitete (wie NOT_SENT bei einer Karte).
 MODEL_NOT_SENT = "⧗ nicht gesendet: {text} (gerade lief ein Schritt; ↑ holt die Zeile zurück)"
 MODELS_NOTE = (
     "Zur Wahl stehen die lokal installierten Ollama-Modelle, die Text schreiben. Ein Modell außerhalb des Rechners "
-    "steht von Hand im Profil und braucht eine Freigabe. Übersicht mit Freigaben: /modell übersicht"
+    "steht von Hand im Profil und braucht eine Freigabe. Übersicht mit Freigaben: /model übersicht"
 )
 MODELS_NONE = "Im lokalen Ollama ist kein Modell installiert, das Text schreibt. Laden etwa: ollama pull gpt-oss:20b"
 # Wie ein Befehl in Hilfe und Palette heisst, wo die Oberflaeche ihn anders ausfuehrt als das Terminal.
-UI_HELP = {"modell": "Modell je Agent wählen (lokal installierte Ollama-Modelle); mit Agent und Modell direkt"}
+UI_HELP = {"model": "Modell je Agent wählen (lokal installierte Ollama-Modelle); mit Agent und Modell direkt"}
 NOTICE_TITLE = "Mein Tag"
 # Hinweis der Sitzung, der an einer Karte der Oberflaeche anders lautet: Esc tut je nach Fokus anderes.
 SESSION_CTRL_C = "(Strg+C bricht ab)"
@@ -393,7 +393,7 @@ def help_lines(at_card: bool = False) -> list[str]:
 
 RUNNING, CANCEL_ASKED, FINISHED, CANCELLED, FAILED = "laeuft", "abbruch_angefordert", "fertig", "abgebrochen", "fehler"
 
-# Kurze deutsche Namen der Agenten fuer Schritt- und Fusszeile; der Schluessel (/modell, Protokoll) bleibt.
+# Kurze deutsche Namen der Agenten fuer Schritt- und Fusszeile; der Schluessel (/model, Protokoll) bleibt.
 STEP_NAMES = {
     "kalender": "Kalender",
     "asana": "Asana",
@@ -1228,7 +1228,7 @@ class ModelScreen(ModalScreen[str | None]):
 
     Die Agenten kommen aus dem Profil (ohne Netz), die Modelle liest ``load`` im
     eigenen Thread aus dem lokalen Ollama; geladen wird dafuer keines. Enter in
-    der Modellliste schliesst mit der Zeile ``/modell AGENT MODELL`` (oder
+    der Modellliste schliesst mit der Zeile ``/model AGENT MODELL`` (oder
     ``standard``), die die App wie getippt an die Sitzung schickt; geschrieben
     wird erst dort. Esc geht von den Modellen zurueck zu den Agenten und schliesst
     von dort ohne Ergebnis.
@@ -1374,7 +1374,7 @@ class ModelScreen(ModalScreen[str | None]):
             self._show_models()
         elif self.agent is not None and 0 <= event.option_index < len(self.values):
             value = self.values[event.option_index]
-            self._close(None if value is None else f"/modell {self.agent} {value}")
+            self._close(None if value is None else f"/model {self.agent} {value}")
 
     def _close(self, result: str | None) -> None:
         if not self.closed:
@@ -1787,7 +1787,7 @@ class MeinTagApp(App[int]):
     ) -> None:
         super().__init__()
         self.profile = profile
-        self.installed = installed  # die Modelle im lokalen Ollama fuer die Auswahl /modell
+        self.installed = installed  # die Modelle im lokalen Ollama fuer die Auswahl /model
         self.host = SessionHost(run, self.post_message)
         self.status_source = status_source or partial(freshness.read_status, db_path())
         self.now, self.clock, self.key_guard, self.status_seconds = now, clock, key_guard, status_seconds
@@ -1979,7 +1979,7 @@ class MeinTagApp(App[int]):
         self.history.add_problem(message.text)
 
     def on_profile_changed(self, message: ProfileChanged) -> None:
-        """Nach /modell AGENT MODELL: das neue Profil fuer Fusszeile und die naechste Auswahl."""
+        """Nach /model AGENT MODELL: das neue Profil fuer Fusszeile und die naechste Auswahl."""
         self.profile = message.profile
         self.badge = model_badge(self.profile)
         self.short_badge = model_badge(self.profile, short=True)[0]
@@ -2119,7 +2119,7 @@ class MeinTagApp(App[int]):
         self.prompt.value = ""
         if self.mode is Mode.READY and text.strip().casefold() in ("?", "/hilfe"):
             self.action_help()
-        elif text.strip().casefold() == "/modell":
+        elif text.strip().casefold() in ("/model", "/modell"):
             self.prompt.remember(text)
             self.open_models()
         else:
@@ -2153,7 +2153,7 @@ class MeinTagApp(App[int]):
         if command.name == "hilfe":
             self.action_help()
             return
-        if command.name == "modell":
+        if command.name == "model":
             self.open_models()
             return
         if command.hint:

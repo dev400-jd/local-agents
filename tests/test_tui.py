@@ -100,7 +100,7 @@ class TuiCase(unittest.IsolatedAsyncioTestCase):
 
     def setUp(self) -> None:
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        # Datenbank und Profil fuer /modell: nie die echten.
+        # Datenbank und Profil fuer /model: nie die echten.
         environment = {"LOCAL_AGENTS_DB": str(self.folder / "agents.db"), "LOCAL_AGENTS_PROFILE": str(self.folder / "profile.toml")}
         self.enterContext(mock.patch.dict(os.environ, environment))
         self.enterContext(mock.patch.object(defaults, "OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1"))
@@ -1152,7 +1152,7 @@ class TestLayout(TuiCase):
             await self.until(pilot, lambda: not isinstance(app.screen, tui.ModelScreen), what="Auswahl zu")
             await self.ready(pilot)
             await pilot.press("up")
-            self.assertEqual(app.prompt.value, "/modell")
+            self.assertEqual(app.prompt.value, "/model")
             await pilot.press("up")
             self.assertEqual(app.prompt.value, "/aufgaben")
             await pilot.press("down", "down")
@@ -1210,7 +1210,7 @@ class TestLayout(TuiCase):
 
 
 class TestModelPicker(TuiCase):
-    """/modell in der Oberflaeche: Agent waehlen, dann ein lokal installiertes Modell; die Sitzung schreibt es."""
+    """/model in der Oberflaeche: Agent waehlen, dann ein lokal installiertes Modell; die Sitzung schreibt es."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -1224,7 +1224,7 @@ class TestModelPicker(TuiCase):
         return INSTALLED
 
     async def open_picker(self, pilot) -> "tui.ModelScreen":
-        await self.send(pilot, "/modell")
+        await self.send(pilot, "/model")
         await self.until(pilot, lambda: isinstance(pilot.app.screen, tui.ModelScreen), what="Auswahl")
         return pilot.app.screen
 
@@ -1251,11 +1251,11 @@ class TestModelPicker(TuiCase):
             await self.pick(pilot, picker, "status", "gemma4:26b")
             await self.until(pilot, lambda: "status (Status-Agent) nutzt jetzt gemma4:26b, lokal." in self.transcript(app), what="gewählt")
             await self.ready(pilot)
-            self.assertIn("› /modell status gemma4:26b", self.transcript(app))
+            self.assertIn("› /model status gemma4:26b", self.transcript(app))
             self.assertEqual(app.profile.models["status"], "gemma4:26b")
             self.assertIs(app.focused, app.prompt)
             await pilot.press("up")
-            self.assertEqual(app.prompt.value, "/modell status gemma4:26b")  # wie getippt, auch im Verlauf
+            self.assertEqual(app.prompt.value, "/model status gemma4:26b")  # wie getippt, auch im Verlauf
             await pilot.press("ctrl+q")
         self.assertIn('status = "gemma4:26b"', self.profile_file.read_text(encoding="utf-8"))
         self.assertEqual(self.calls, [])  # kein Modell gefragt
@@ -1288,7 +1288,7 @@ class TestModelPicker(TuiCase):
             await pilot.press("escape", "escape")  # ganz zu, ohne Wahl
             await self.until(pilot, lambda: not isinstance(app.screen, tui.ModelScreen), what="zu")
             await self.ready(pilot)
-            self.assertNotIn("› /modell", self.transcript(app))
+            self.assertNotIn("› /model", self.transcript(app))
             await pilot.press("ctrl+q")
         self.assertEqual(self.profile_file.read_text(encoding="utf-8"), MODELS_TEXT)
 
@@ -1349,7 +1349,7 @@ class TestModelPicker(TuiCase):
             await pilot.press("escape")
             await self.until(pilot, lambda: not isinstance(app.screen, tui.ModelScreen), what="zu")
             await self.ready(pilot)
-            self.assertNotIn("› /modell", self.transcript(app))
+            self.assertNotIn("› /model", self.transcript(app))
             await pilot.press("ctrl+q")
 
     async def test_while_busy_the_picker_waits(self) -> None:
@@ -1360,7 +1360,7 @@ class TestModelPicker(TuiCase):
             await self.ready(pilot)
             await self.send(pilot, "Was steht an?")
             await self.until(pilot, lambda: app.mode is tui.Mode.BUSY, what="arbeitet")
-            await self.send(pilot, "/modell")
+            await self.send(pilot, "/model")
             await pilot.pause(0.1)
             self.assertNotIsInstance(app.screen, tui.ModelScreen)
             self.assertIn(tui.MODELS_LATER, app.hints)
@@ -1445,14 +1445,14 @@ class TestModelPicker(TuiCase):
             await self.ready(pilot)
             await self.send(pilot, "Was steht an?")
             await self.until(pilot, lambda: app.mode is tui.Mode.BUSY, what="arbeitet")
-            app._model_chosen("/modell status gemma4:26b")  # wie aus einer Auswahl, die noch offen war
+            app._model_chosen("/model status gemma4:26b")  # wie aus einer Auswahl, die noch offen war
             self.assertIsNone(app.queued)  # nicht eingereiht
-            self.assertIn(tui.MODEL_NOT_SENT.format(text="/modell status gemma4:26b"), self.transcript(app))
+            self.assertIn(tui.MODEL_NOT_SENT.format(text="/model status gemma4:26b"), self.transcript(app))
             gate.set()
             await self.ready(pilot)
             self.assertEqual(self.profile_file.read_text(encoding="utf-8"), MODELS_TEXT)
             await pilot.press("up")
-            self.assertEqual(app.prompt.value, "/modell status gemma4:26b")
+            self.assertEqual(app.prompt.value, "/model status gemma4:26b")
             await pilot.press("ctrl+q")
 
     async def test_while_starting_the_hint_says_after_the_start(self) -> None:
@@ -1536,10 +1536,10 @@ class TestModelPicker(TuiCase):
             await self.ready(pilot)
             await self.send(pilot, "/Hilfe")
             await self.until(pilot, lambda: isinstance(app.screen, tui.HelpScreen), what="Hilfe")
-            self.assertIn(tui.UI_HELP["modell"], app.screen.text)
+            self.assertIn(tui.UI_HELP["model"], app.screen.text)
             await pilot.press("escape")
             await pilot.press("ctrl+q")
-        command = next(command for command in session.COMMANDS if command.name == "modell")
+        command = next(command for command in session.COMMANDS if command.name == "model")
         self.assertIn("im Vollbild die Auswahl", command.help)  # auch die Hilfe der Sitzung stimmt dort
 
     async def test_enter_on_bleibt_changes_nothing(self) -> None:
@@ -1554,7 +1554,7 @@ class TestModelPicker(TuiCase):
             await pilot.press("enter")  # Enter allein: „bleibt“
             await self.until(pilot, lambda: not isinstance(app.screen, tui.ModelScreen), what="zu")
             await self.ready(pilot)
-            self.assertNotIn("› /modell", self.transcript(app))
+            self.assertNotIn("› /model", self.transcript(app))
             await pilot.press("ctrl+q")
         self.assertEqual(self.profile_file.read_text(encoding="utf-8"), MODELS_TEXT)
 
@@ -1562,7 +1562,7 @@ class TestModelPicker(TuiCase):
         app = self.make_app(installed=self.installed, profile_file=self.profile_file)
         async with app.run_test(size=WIDE) as pilot:
             await self.ready(pilot)
-            command = next(command for command in session.COMMANDS if command.name == "modell")
+            command = next(command for command in session.COMMANDS if command.name == "model")
             app.run_palette_command(command)
             await self.until(pilot, lambda: isinstance(app.screen, tui.ModelScreen), what="Auswahl")
             self.assertEqual(app.prompt.value, "")  # kein halber Befehl in der Eingabe
@@ -1580,15 +1580,15 @@ class TestModelPicker(TuiCase):
             await self.ready(pilot)
             await pilot.press("enter")
             await self.open_card(pilot)
-            app._model_chosen("/modell status gemma4:26b")  # die Auswahl schloss erst, als die Karte schon da war
-            line = tui.NOT_SENT.format(text="/modell status gemma4:26b")
+            app._model_chosen("/model status gemma4:26b")  # die Auswahl schloss erst, als die Karte schon da war
+            line = tui.NOT_SENT.format(text="/model status gemma4:26b")
             self.assertIn(line, self.transcript(app))
             self.assertIn(tui.CARD_FIRST_AT_CARD.format(esc=tui.ESC_ASIDE), app.hints)
             await pilot.press("enter")
             await self.ready(pilot)
             self.assertEqual(self.profile_file.read_text(encoding="utf-8"), MODELS_TEXT)  # nichts geschrieben
             await pilot.press("up")
-            self.assertEqual(app.prompt.value, "/modell status gemma4:26b")  # ↑ holt die Zeile zurueck
+            self.assertEqual(app.prompt.value, "/model status gemma4:26b")  # ↑ holt die Zeile zurueck
             await pilot.press("enter")
             await self.until(pilot, lambda: "status (Status-Agent) nutzt jetzt gemma4:26b" in self.transcript(app), what="gewählt")
             await pilot.press("ctrl+q")
@@ -1629,7 +1629,7 @@ class TestModelPicker(TuiCase):
             app.post_message(events.Key("enter", "\r"))  # kam im selben Lesevorgang an
             await self.until(pilot, lambda: "status (Status-Agent) nutzt jetzt" in self.transcript(app), what="gewählt")
             await self.ready(pilot)
-            self.assertEqual(self.transcript(app).count("› /modell status"), 1)
+            self.assertEqual(self.transcript(app).count("› /model status"), 1)
             self.assertIsNone(app.return_code)  # laeuft weiter
             await pilot.press("ctrl+q")
 
@@ -1659,7 +1659,7 @@ class TestModelPicker(TuiCase):
         app = self.make_app(installed=self.installed, profile_file=self.profile_file)
         async with app.run_test(size=WIDE) as pilot:
             await self.ready(pilot)
-            await self.send(pilot, "/modell liste")
+            await self.send(pilot, "/model liste")
             await self.until(pilot, lambda: "Lokal installiert (Ollama)" in self.transcript(app), what="Liste")
             await self.ready(pilot)
             self.assertNotIsInstance(app.screen, tui.ModelScreen)

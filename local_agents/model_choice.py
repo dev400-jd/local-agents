@@ -1,6 +1,6 @@
 """Modell je Agent waehlen: die installierten lokalen Ollama-Modelle und der Eintrag unter [models].
 
-Grundlage fuer ``/modell`` in der Sitzung (session.py) und fuer die Auswahl in
+Grundlage fuer ``/model`` in der Sitzung (session.py) und fuer die Auswahl in
 der Vollbild-Oberflaeche (tui.py).
 
 Angeboten wird nur, was im lokalen Ollama liegt und Text schreibt: keine reinen

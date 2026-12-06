@@ -121,7 +121,7 @@ class ViewReady(Message):
 
 @dataclass
 class ProfileChanged(Message):
-    """Das Profil nach /modell AGENT MODELL (eingefroren); die App zeigt danach das neue Modell."""
+    """Das Profil nach /model AGENT MODELL (eingefroren); die App zeigt danach das neue Modell."""
 
     profile: Profile
 
