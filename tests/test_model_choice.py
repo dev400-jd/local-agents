@@ -314,6 +314,28 @@ class TestWriteModel(unittest.TestCase):
         self.assertTrue(link.is_symlink())
         self.assertIn('status = "gpt-oss:20b"', self.text())
 
+    def test_an_unreadable_profile_is_a_profile_error(self) -> None:
+        self.path.write_bytes(PROFILE_TEXT.encode("utf-8") + "# Kunde Müller\n".encode("latin-1"))
+        for call in (lambda: model_choice.read_models(self.path), lambda: model_choice.write_model("status", "x:1", self.path)):
+            with self.assertRaises(ProfileError) as caught:
+                call()
+            self.assertIn("nicht in UTF-8 gespeichert", str(caught.exception))
+        folder = self.folder / "ordner.toml"
+        folder.mkdir()
+        self.assertEqual(model_choice.read_models(folder), {})  # kein Profil: nichts
+
+    def test_read_models(self) -> None:
+        self.assertEqual(model_choice.read_models(self.path), {"default": "gpt-oss:20b-ctx16k", "fragen": "qwen-turbo:iq3-m-ctx16k"})
+        self.assertEqual(model_choice.read_models(self.folder / "fehlt.toml"), {})
+        self.path.write_text("[models\n", encoding="utf-8")
+        with self.assertRaises(ProfileError):
+            model_choice.read_models(self.path)
+
+    def test_several_changes_in_one_write(self) -> None:
+        models = model_choice.write_models({"default": "gemma4:26b", "fragen": "", "status": ""}, self.path)
+        self.assertEqual(models, {"default": "gemma4:26b"})
+        self.assertEqual(self.text(), PROFILE_TEXT.replace('"gpt-oss:20b-ctx16k"', '"gemma4:26b"').replace('fragen = "qwen-turbo:iq3-m-ctx16k"\n', ""))
+
     def test_short_path(self) -> None:
         self.assertEqual(model_choice.short_path(Path.home() / ".config" / "x.toml"), os.path.join("~", ".config", "x.toml"))
         self.assertEqual(model_choice.short_path(Path("/etc/x.toml")), "/etc/x.toml")

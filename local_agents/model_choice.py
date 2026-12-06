@@ -325,11 +325,39 @@ def edited(text: str, agent: str, spec: str) -> str:
     return "".join(lines)
 
 
+def _read(target: Path, path: Path) -> str:
+    """Der Text des Profils; was sich nicht lesen laesst, ist ein ProfileError mit Grund (nie ein Absturz der Oberflaeche)."""
+    try:
+        return target.read_bytes().decode("utf-8")  # Bytes: Zeilenenden bleiben, wie sie sind
+    except UnicodeDecodeError as exc:
+        raise ProfileError(
+            f"{path}: Die Datei ist nicht in UTF-8 gespeichert (Byte {exc.start}); bitte im Editor als UTF-8 speichern."
+        ) from exc
+    except OSError as exc:
+        raise ProfileError(f"{path}: Die Datei lässt sich nicht lesen ({exc.strerror or exc}).") from exc
+
+
+def read_models(path: Path | None = None) -> dict[str, str]:
+    """Die Eintraege unter [models], wie sie jetzt in der Datei stehen (wie load_profile); ohne Datei keine."""
+    path = (path or profile_path()).expanduser()
+    target = path.resolve() if path.is_symlink() else path
+    if not target.is_file():
+        return {}
+    models = _parse(_read(target, path), path).get(SECTION, {})
+    return {str(key): str(value) for key, value in models.items()} if isinstance(models, dict) else {}
+
+
 def write_model(agent: str, spec: str, path: Path | None = None) -> dict[str, str]:
-    """Setzt den Eintrag von ``agent`` unter [models] (leeres ``spec``: entfernt ihn) und gibt die Eintraege danach zurueck.
+    """Setzt den Eintrag von ``agent`` unter [models] (leeres ``spec``: entfernt ihn); siehe ``write_models``."""
+    return write_models({agent: spec}, path)
+
+
+def write_models(changes: dict[str, str], path: Path | None = None) -> dict[str, str]:
+    """Setzt Eintraege unter [models] (je Agent ein ``spec``; leer: entfernt ihn), alle in einem Schreibvorgang,
+    und gibt die Eintraege danach zurueck.
 
     Die Datei aendert sich nur, wenn die Gegenprobe stimmt: dieselben Daten wie
-    vorher, nur dieser eine Eintrag anders. Geschrieben wird ueber eine
+    vorher, nur diese Eintraege anders. Geschrieben wird ueber eine
     Zwischendatei (nie halb), mit den Rechten der alten Datei; eine neue Datei
     bekommt nur Lese- und Schreibrecht fuer dich, denn das Profil enthaelt
     Kundennamen.
@@ -337,25 +365,31 @@ def write_model(agent: str, spec: str, path: Path | None = None) -> dict[str, st
     path = (path or profile_path()).expanduser()
     target = path.resolve() if path.is_symlink() else path
     exists = target.is_file()
-    text = target.read_bytes().decode("utf-8") if exists else ""  # Bytes: Zeilenenden bleiben, wie sie sind
+    text = _read(target, path) if exists else ""
     before = _parse(text, path)
-    after_text = edited(text, agent, spec)
+    after_text = text
+    for agent, spec in changes.items():
+        after_text = edited(after_text, agent, spec)
     try:
         after = tomllib.loads(after_text) if after_text != text else before
     except tomllib.TOMLDecodeError:
         after = None  # etwa [models] als Punkt-Schluessel an anderer Stelle: dann lieber von Hand
     expected = dict(before.get(SECTION, {})) if isinstance(before.get(SECTION, {}), dict) else None
     if expected is not None:
-        if spec:
-            expected[agent] = spec
-        else:
-            expected.pop(agent, None)
+        for agent, spec in changes.items():
+            if spec:
+                expected[agent] = spec
+            else:
+                expected.pop(agent, None)
     rest_before = {key: value for key, value in before.items() if key != SECTION}
     rest_after = {key: value for key, value in (after or {}).items() if key != SECTION}
     if after is None or expected is None or after.get(SECTION, {}) != expected or rest_before != rest_after:
-        line = f'{agent} = "{spec}"' if spec else f"die Zeile {agent} = … entfernen"
+        lines = [f'{agent} = "{spec}"' for agent, spec in changes.items() if spec]
+        removed = [agent for agent, spec in changes.items() if not spec]
+        if removed:
+            lines.append(f"die Zeilen {', '.join(removed)} entfernen" if len(removed) > 1 else f"die Zeile {removed[0]} = … entfernen")
         raise ChoiceError(
-            f"{path}: Der Abschnitt [models] lässt sich nicht sicher ändern. Bitte von Hand: unter [models] {line}."
+            f"{path}: Der Abschnitt [models] lässt sich nicht sicher ändern. Bitte von Hand: unter [models] {'; '.join(lines)}."
         )
     if after_text != text:
         target.parent.mkdir(parents=True, exist_ok=True)
