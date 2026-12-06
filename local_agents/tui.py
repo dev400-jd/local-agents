@@ -10,11 +10,13 @@ Offenes). Die Logik bleibt in ``session.Session``, die in ihrem eigenen Thread
 laeuft (tui_channel.py); diese Datei zeigt nur an und uebersetzt Tasten in die
 Antworten, die auch das Terminal kennt (``Card.pick``/``Card.read``).
 
-``/model`` (auch aus der Palette) oeffnet die Auswahl „Modell je Agent“: erst
-den Agenten, dann eines der lokal installierten Ollama-Modelle (model_choice.py).
-Die Wahl geht wie getippt als Zeile ``/model AGENT MODELL`` an die Sitzung; die
-schreibt sie ins Profil. Die Fusszeile nennt das Standardmodell und wie viele
-Agenten ausserhalb laufen; beides zeigt sie nach einer Wahl sofort neu.
+``/model`` (auch aus der Palette) oeffnet die Seite „Modell je Agent“ im ganzen
+Fenster: erst den Agenten, dann eines der lokal installierten Ollama-Modelle
+(model_choice.py). Die Wahl geht wie getippt als Zeile ``/model AGENT MODELL``
+an die Sitzung; die schreibt sie ins Profil, und die Seite bleibt fuer den
+naechsten Agenten offen.
+Die Fusszeile nennt das Standardmodell und wie viele Agenten ausserhalb laufen;
+beides zeigt sie nach einer Wahl sofort neu.
 
 Was hier festgehalten ist:
 
@@ -44,9 +46,10 @@ import sys
 import time
 from collections.abc import Callable, Iterable
 from concurrent.futures import Future
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import partial
+from pathlib import Path
 from typing import Literal, cast
 
 from textual import events
@@ -69,7 +72,7 @@ from textual.worker import Worker, WorkerState
 from local_agents import asana_actions, day, freshness, llm, model_choice, runtime, session
 from local_agents.asana_mirror import age_text
 from local_agents.holidays import WEEKDAYS
-from local_agents.profile import Profile, load_profile
+from local_agents.profile import Profile, ProfileError, load_profile
 from local_agents.session import Card, Decision, Option
 from local_agents.status_agent import HEADINGS, OVERDUE, TODAY
 from local_agents.store import db_path
@@ -154,6 +157,10 @@ MODELS_LATER = "/model öffnet die Auswahl, wenn der laufende Schritt fertig ist
 MODELS_AFTER_START = "/model öffnet die Auswahl, sobald der Start fertig ist."
 MODELS_ERROR_KEYS = "Esc schließt"
 MODELS_ERROR_HINT = "Übersicht ohne Ollama: /model übersicht"
+MODELS_SAVING = "Wird gespeichert …"
+MODELS_MORE = "… mehr im Verlauf"  # die Antwort passt nicht ganz auf die Seite
+MODELS_CHANGED = "Das Profil wurde inzwischen geändert; die Liste zeigt jetzt den Stand der Datei. Bitte noch einmal wählen."
+MODELS_SAVED = "Gespeichert."
 # Eine Wahl, die nicht abging, weil die Sitzung inzwischen arbeitete (wie NOT_SENT bei einer Karte).
 MODEL_NOT_SENT = "⧗ nicht gesendet: {text} (gerade lief ein Schritt; ↑ holt die Zeile zurück)"
 MODELS_NOTE = (
@@ -1223,22 +1230,23 @@ def model_prompt(model: model_choice.Installed, width: int, current: bool) -> Co
     )
 
 
-class ModelScreen(ModalScreen[str | None]):
-    """Modell je Agent waehlen: erst den Agenten, dann ein lokal installiertes Ollama-Modell.
+class ModelScreen(ModalScreen[None]):
+    """Modell je Agent waehlen, als eigene Seite im ganzen Fenster: erst den Agenten, dann ein lokales Modell.
 
     Die Agenten kommen aus dem Profil (ohne Netz), die Modelle liest ``load`` im
     eigenen Thread aus dem lokalen Ollama; geladen wird dafuer keines. Enter in
-    der Modellliste schliesst mit der Zeile ``/model AGENT MODELL`` (oder
-    ``standard``), die die App wie getippt an die Sitzung schickt; geschrieben
-    wird erst dort. Esc geht von den Modellen zurueck zu den Agenten und schliesst
-    von dort ohne Ergebnis.
+    der Modellliste schickt die Zeile ``/model AGENT MODELL`` (oder ``standard``)
+    ueber die App an die Sitzung, wie getippt; geschrieben wird erst dort. Die
+    Seite bleibt offen: Ist die Sitzung fertig (``saved``), steht ihre Antwort
+    unten, die Liste zeigt den neuen Stand, und der naechste Agent ist dran. Esc
+    geht von den Modellen zurueck zu den Agenten und schliesst von dort.
 
     Vorgewaehlt ist immer, was jetzt gilt, sodass Enter allein nichts aendert:
     das installierte Modell des eigenen Eintrags (auch ``gemma4`` fuer
     ``gemma4:latest``), ohne eigenen Eintrag „Standard“, und ist der eigene
     Eintrag nicht lokal installiert oder laeuft er ausserhalb, eine Zeile
-    „bleibt“, die ohne Ergebnis schliesst. Geschlossen wird nur einmal, auch wenn
-    zwei Enter zugleich ankommen.
+    „bleibt“. Waehrend die Sitzung schreibt, nimmt die Seite keine Wahl an, auch
+    kein zweites Enter, das schon unterwegs war.
     """
 
     BINDINGS = [Binding("escape", "back", show=False)]
@@ -1254,6 +1262,8 @@ class ModelScreen(ModalScreen[str | None]):
         # Je Zeile der Modellliste: Modellname, model_choice.STANDARD oder None (bleibt, wie es ist).
         self.values: list[str | None] = []
         self.narrow: bool | None = None  # wie die Agentenliste gerade gezeichnet ist
+        self.saving: str | None = None  # der Agent, dessen Wahl die Sitzung gerade schreibt
+        self.status_full = MODELS_LOADING  # der ganze Stand; auf der Seite steht so viel, wie Platz hat
         self.closed = False
 
     def compose(self) -> ComposeResult:
@@ -1274,12 +1284,17 @@ class ModelScreen(ModalScreen[str | None]):
         return self.query_one("#modelle", OptionList)
 
     @property
+    def status_text(self) -> str:
+        """Der ganze Stand unten, auch wenn auf der Seite nur sein Anfang Platz hat."""
+        return self.status_full
+
+    @property
     def text(self) -> str:
         """Was gerade zu sehen ist, als reiner Text (fuer Tests)."""
         shown = self.models if self.agent is not None else self.agents
         lines = [str(self.query_one("#modellwahl-kopf", Static).content)]
         lines += [str(shown.get_option_at_index(index).prompt) for index in range(shown.option_count)]
-        return "\n".join([*lines, str(self.query_one("#modellwahl-stand", Static).content)])
+        return "\n".join([*lines, self.status_text])
 
     def on_mount(self) -> None:
         self.models.display = False
@@ -1292,10 +1307,10 @@ class ModelScreen(ModalScreen[str | None]):
         self._draw_agents()
         self._fit()
 
-    def _draw_agents(self) -> None:
+    def _draw_agents(self, force: bool = False) -> None:
         """Die Agentenliste, in schmalen Fenstern ohne die Spalte mit dem Schluessel."""
         narrow = self.app.size.width < MODELS_NARROW
-        if narrow == self.narrow:
+        if narrow == self.narrow and not force:
             return
         self.narrow = narrow
         agents = self.agents
@@ -1304,35 +1319,36 @@ class ModelScreen(ModalScreen[str | None]):
         agents.highlighted = highlighted if highlighted is not None else 0
 
     def _fit(self) -> None:
-        """Verteilt die Hoehe des Rahmens: der Stand immer ganz, die Liste mindestens drei Zeilen (oder so
-        viele, wie sie hat), der Kopf nur, wenn dafuer noch Platz ist. Bei einem Fehler steht nur der Grund da.
+        """Verteilt die Hoehe der Seite: die Liste bekommt mindestens drei Zeilen (oder so viele, wie sie hat),
+        der Stand unten den Rest bis zu seiner ganzen Laenge, der erklaerende Kopf nur, was dann noch bleibt.
+        Passt der Stand nicht ganz, steht sein Anfang da und „… mehr im Verlauf“ (dort steht er ganz). Bei
+        einem Fehler steht nur der Grund da.
 
-        Die Hoehe von Kopf und Stand rechnet es aus ihrem Text und der Breite des
-        Rahmens, statt sie abzulesen: Gleich nach einem neuen Text stuende dort noch
+        Die Hoehe von Kopf und Stand rechnet es aus ihrem Text und der Breite der
+        Seite, statt sie abzulesen: Gleich nach einem neuen Text stuende dort noch
         die alte. Die markierte Zeile holt PickList nach jeder Groessenaenderung zurueck.
         """
         size = self.app.size
         box = self.query_one("#modellwahl")
         kopf = self.query_one("#modellwahl-kopf", Static)
         stand = self.query_one("#modellwahl-stand", Static)
-        width = max(1, min(size.width, 100) - box.styles.gutter.width)  # #modellwahl: width 100, max-width 100%
-
-        def tall(widget: Widget) -> int:
-            margin = widget.styles.margin
-            return widget.get_content_height(size, size, width) + margin.top + margin.bottom
-
-        if self.problem:  # nichts zu waehlen: Der Grund bekommt den ganzen Rahmen
+        width = max(1, size.width - box.styles.gutter.width)
+        inner = size.height - box.styles.gutter.height
+        stand_margin = stand.styles.margin.top + stand.styles.margin.bottom
+        lists = self.agents.styles.margin.top + self.agents.styles.margin.bottom
+        shown = self.models if self.agent is not None and self.models.display else self.agents
+        least = 0 if self.problem else min(3, max(1, shown.option_count)) + lists  # was die Liste mindestens braucht
+        lines = plain(self.status_full).wrap(width) or [Content("")]
+        room = max(1, inner - least - stand_margin)
+        if len(lines) > room:
+            lines = [*lines[: room - 1], Content.styled(MODELS_MORE, "italic")]
+        stand.update(Content("\n").join(lines))
+        if self.problem:  # nichts zu waehlen: Der Grund bekommt die ganze Seite
             kopf.display = self.agents.display = self.models.display = False
             return
-        shown = self.models if self.agent is not None and self.models.display else self.agents
-        lists = self.agents.styles.margin
-        # So hoch darf der Rahmen werden (max-height 90 %), ohne Rand und Innenabstand.
-        rows = int(size.height * 0.9) - box.styles.gutter.height - tall(stand) - lists.top - lists.bottom
-        head = tall(kopf)
-        kopf.display = rows - head >= min(3, max(1, shown.option_count))
-        room = rows - (head if kopf.display else 0)
-        for options in (self.agents, self.models):
-            options.styles.max_height = max(1, room)
+        margin = kopf.styles.margin
+        head = kopf.get_content_height(size, size, width) + margin.top + margin.bottom
+        kopf.display = inner - len(lines) - stand_margin - least - head >= 0
 
     def on_worker_state_changed(self, event: Worker.StateChanged) -> None:
         if event.worker.group != "modelle":
@@ -1341,10 +1357,11 @@ class ModelScreen(ModalScreen[str | None]):
         if event.state == WorkerState.SUCCESS:
             self.listed = list(event.worker.result or [])
             self.installed = model_choice.choosable(self.listed)
-            count = len(self.installed)
-            self._status(f"{count} {'Modell' if count == 1 else 'Modelle'} lokal installiert." if count else MODELS_NONE)
+            if self.saving is None:
+                count = len(self.installed)
+                self._status(f"{count} {'Modell' if count == 1 else 'Modelle'} lokal installiert." if count else MODELS_NONE)
         elif event.state == WorkerState.ERROR and event.worker.error is not None:
-            # Ohne Modelle gibt es nichts zu waehlen: Der Rahmen zeigt nur noch den Grund, Esc schliesst.
+            # Ohne Modelle gibt es nichts zu waehlen: Die Seite zeigt nur noch den Grund, Esc schliesst.
             self.problem = session.problem_text(event.worker.error)
             self.agent = None
             self.query_one("#modellwahl").border_subtitle = MODELS_ERROR_KEYS
@@ -1355,10 +1372,11 @@ class ModelScreen(ModalScreen[str | None]):
         if self.agent is not None:
             self._show_models()
 
-    def _status(self, text: str, warning: bool = False) -> None:
+    def _status(self, text: str, warning: bool = False, done: bool = False) -> None:
+        self.status_full = text
         line = self.query_one("#modellwahl-stand", Static)
-        line.update(plain(text))
         line.set_class(warning, "-warnung")
+        line.set_class(done and not warning, "-erledigt")
         self._fit()
 
     def _head(self, content: Content) -> None:
@@ -1367,19 +1385,66 @@ class ModelScreen(ModalScreen[str | None]):
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         event.stop()
-        if self.closed:
-            return  # ein zweites Enter, das schon unterwegs war
+        if self.closed or self.saving is not None:
+            return  # ein zweites Enter, das schon unterwegs war, oder die Sitzung schreibt noch
         if event.option_list is self.agents:
             self.agent = event.option.id
             self._show_models()
         elif self.agent is not None and 0 <= event.option_index < len(self.values):
-            value = self.values[event.option_index]
-            self._close(None if value is None else f"/model {self.agent} {value}")
+            self._choose(self.agent, self.values[event.option_index])
 
-    def _close(self, result: str | None) -> None:
+    def _choose(self, agent: str, value: str | None) -> None:
+        """Eine Wahl: an die Sitzung, oder bei „bleibt“ ohne sie zurueck zu den Agenten."""
+        row = next(row for row in self.rows if row.agent == agent)
+        if value is None:
+            self._back_to_agents(agent)
+            self._status(f"Unverändert: {agent} nutzt weiter {row.name}.", done=True)
+            return
+        line = f"/model {agent} {value}"
+        app = cast("MeinTagApp", self.app)
+        try:
+            fresh = app.read_models()
+        except ProfileError as exc:
+            self._back_to_agents(agent)
+            self._status(str(exc), warning=True)
+            return
+        if fresh != self.profile.models:
+            # Die Datei hat sich geaendert, seit die Seite sie las: Was du gewaehlt hast, bezog sich auf einen alten Stand.
+            self.profile = replace(self.profile, models=fresh)
+            self.rows = model_choice.assignments(self.profile)
+            self._draw_agents(force=True)
+            self._back_to_agents(agent)
+            self._status(MODELS_CHANGED, warning=True)
+            return
+        if app.pick_model(self, line):
+            self.saving = agent
+            self._back_to_agents(agent)  # gleich zurueck: Wohin du danach gehst, bleibt, wenn die Antwort kommt
+            self._status(MODELS_SAVING)
+        else:
+            self._back_to_agents(agent)
+            self._status(MODEL_NOT_SENT.format(text=line), warning=True)
+
+    def saved(self, profile: Profile, said: list[tuple[str, bool]]) -> None:
+        """Die Sitzung ist mit der Wahl fertig: der neue Stand, ihre Antwort unten, und zurueck zu den Agenten.
+
+        Der Stand kommt aus der Datei, auch wenn die Sitzung nichts geschrieben hat
+        (Ollama aus, Modell fehlt): Sonst zeigte die Seite wieder den Stand vom Start.
+        """
+        self.saving = None
+        try:
+            models = cast("MeinTagApp", self.app).read_models()
+        except ProfileError:
+            models = self.profile.models  # die Datei ist gerade nicht lesbar: der Stand, den die Seite schon zeigt
+        self.profile = replace(profile, models=models)
+        self.rows = model_choice.assignments(self.profile)
+        self._draw_agents(force=True)  # dieselbe Reihenfolge: Die Markierung bleibt, wo du sie hingestellt hast
+        text = "\n".join(text for text, _ in said if text.strip()) or MODELS_SAVED
+        self._status(text, warning=any(problem for _, problem in said), done=True)
+
+    def _close(self) -> None:
         if not self.closed:
             self.closed = True
-            self.dismiss(result)
+            self.dismiss(None)
 
     def _show_models(self) -> None:
         """Zweiter Schritt: die Modelle fuer den gewaehlten Agenten; vorgewaehlt ist, was jetzt gilt."""
@@ -1415,7 +1480,7 @@ class ModelScreen(ModalScreen[str | None]):
                 reason = "nicht lokal installiert"
             options.append(ListOption(Content.styled(f"● bleibt: {row.name} ({row.source}, {reason})", "italic")))
             self.values.append(None)
-        options.append(ListOption(Content.styled(("● " if not row.own else "  ") + first, "italic")))
+        options.append(ListOption(Content.styled(("● " if not row.own and not self.values else "  ") + first, "italic")))
         self.values.append(model_choice.STANDARD)
         width = max(len(model.name) for model in self.installed) + 2
         options += [ListOption(model_prompt(model, width, model == current)) for model in self.installed]
@@ -1433,11 +1498,15 @@ class ModelScreen(ModalScreen[str | None]):
         self.query_one("#modellwahl").border_subtitle = MODELS_MODEL_KEYS
         self._fit()
 
-    def _back_to_agents(self) -> None:
+    def _back_to_agents(self, agent: str | None = None) -> None:
+        """Zurueck zur Agentenliste; ``agent`` ist dort markiert (etwa der, der eben gewaehlt wurde)."""
         self.agent = None
         self.models.display = False
-        self.agents.display = True
-        self.agents.focus()
+        agents = self.agents
+        agents.display = True
+        if agent is not None:
+            agents.highlighted = next((index for index, row in enumerate(self.rows) if row.agent == agent), 0)
+        agents.focus()
         self.query_one("#modellwahl").border_subtitle = MODELS_AGENT_KEYS
         self._head(Content.styled(MODELS_NOTE, MUTED))
 
@@ -1447,7 +1516,7 @@ class ModelScreen(ModalScreen[str | None]):
         if self.agent is not None and not self.problem:
             self._back_to_agents()
         else:
-            self._close(None)
+            self._close()
 
 
 def _highlight(matcher: Matcher, text: str) -> Content:
@@ -1740,29 +1809,23 @@ class MeinTagApp(App[int]):
         margin-top: 1;
         color: $text-warning;
     }
-    ModelScreen {
-        align: center middle;
-    }
     #modellwahl {
-        width: 100;
-        max-width: 100%;
-        height: auto;
-        max-height: 90%;
+        width: 100%;
+        height: 100%;
         border: round $primary;
         border-title-color: $text-primary;
         border-title-style: bold;
         border-subtitle-color: $text-muted;
         border-subtitle-align: right;
-        background: $surface;
+        background: $background;
         padding: 0 1;
     }
     #modellwahl > OptionList {
-        height: auto;
-        max-height: 17;
+        height: 1fr;
         border: none;
         padding: 0;
         margin-top: 1;
-        background: $surface;
+        background: $background;
     }
     #modellwahl > #modellwahl-stand {
         margin-top: 1;
@@ -1770,6 +1833,9 @@ class MeinTagApp(App[int]):
     }
     #modellwahl > #modellwahl-stand.-warnung {
         color: $text-warning;
+    }
+    #modellwahl > #modellwahl-stand.-erledigt {
+        color: $text-success;
     }
     """.replace("PANEL_WIDTH", str(PANEL_WIDTH))
 
@@ -1784,10 +1850,14 @@ class MeinTagApp(App[int]):
         key_guard: float = KEY_GUARD,
         status_seconds: float = STATUS_SECONDS,
         installed: model_choice.Loader = model_choice.installed_models,
+        profile_file: Path | None = None,
     ) -> None:
         super().__init__()
         self.profile = profile
         self.installed = installed  # die Modelle im lokalen Ollama fuer die Auswahl /model
+        self.profile_file = profile_file  # dieselbe Datei, in die die Sitzung schreibt; None: profile.profile_path()
+        self.picking_for: ModelScreen | None = None  # die Auswahl, deren Wahl die Sitzung gerade schreibt
+        self.picked: list[tuple[str, bool]] = []  # was die Sitzung dazu sagt (Text, ist ein Problem)
         self.host = SessionHost(run, self.post_message)
         self.status_source = status_source or partial(freshness.read_status, db_path())
         self.now, self.clock, self.key_guard, self.status_seconds = now, clock, key_guard, status_seconds
@@ -1964,6 +2034,8 @@ class MeinTagApp(App[int]):
     # Nachrichten der Sitzung
 
     def on_said(self, message: Said) -> None:
+        if self.picking_for is not None:
+            self.picked.append((message.text.rstrip(), False))
         text = message.text.rstrip()  # etwa der Entwurf mit "\n" am Ende: keine leere Zeile im Verlauf
         if not text.strip():
             return
@@ -1976,6 +2048,8 @@ class MeinTagApp(App[int]):
         self.history.add_text(text, kind, headings=message.headings)
 
     def on_problem_said(self, message: ProblemSaid) -> None:
+        if self.picking_for is not None:
+            self.picked.append((message.text, True))
         self.history.add_problem(message.text)
 
     def on_profile_changed(self, message: ProfileChanged) -> None:
@@ -2032,6 +2106,9 @@ class MeinTagApp(App[int]):
         self._show_running()
 
     def on_text_wanted(self, message: TextWanted) -> None:
+        picker, self.picking_for = self.picking_for, None
+        if picker is not None and picker in self.screen_stack:
+            picker.saved(self.profile, self.picked)  # die Wahl ist verarbeitet: die Auswahl zeigt den neuen Stand
         self._end_of_command()
         self.pending = message.reply
         self.host.writing = False
@@ -2045,7 +2122,7 @@ class MeinTagApp(App[int]):
                 entry.set_classes("echo")
             self._send(queued, echo=False)
             return
-        if self.card is None and not self.text_mode:
+        if self.card is None and not self.text_mode and not self.picking:
             self.prompt.focus()
 
     def on_choice_wanted(self, message: ChoiceWanted) -> None:
@@ -2359,32 +2436,40 @@ class MeinTagApp(App[int]):
             return
         if self.mode is Mode.ENDED or self.picking:
             return
+        try:
+            # Die Seite zeigt die Datei, wie sie jetzt ist (auch was seit dem Start von Hand dazukam): Danach handelt die Sitzung.
+            models = self.read_models()
+        except ProfileError as exc:
+            self.hint(str(exc), "warning")
+            return
         self.main_screen_covered()
-        self.push_screen(ModelScreen(self.profile, self.installed), callback=self._model_chosen)
+        self.push_screen(ModelScreen(replace(self.profile, models=models), self.installed))
+
+    def read_models(self) -> dict[str, str]:
+        """Die Eintraege unter [models], wie sie jetzt in der Profildatei stehen."""
+        return model_choice.read_models(self.profile_file)
 
     @property
     def picking(self) -> bool:
         """Ob die Auswahl offen ist, auch unter Hilfe oder Palette."""
         return any(isinstance(screen, ModelScreen) for screen in self.screen_stack)
 
-    def _model_chosen(self, line: str | None) -> None:
-        """Die Wahl aus der Auswahl, wie getippt, aber nur, wenn die Sitzung auf eine Eingabe wartet.
+    def pick_model(self, picker: ModelScreen, line: str) -> bool:
+        """Eine Wahl aus der offenen Auswahl: geht wie getippt an die Sitzung; True, wenn sie abging.
 
-        Arbeitet sie inzwischen (oder kam eine Karte), geht die Wahl nicht ab und
-        wird auch nicht eingereiht: Eine eingereihte Zeile ersetzte sie sonst still.
-        Der Verlauf sagt es, und ↑ holt die Zeile zurueck.
+        Was die Sitzung dazu sagt, sammelt die App, und wenn die Sitzung wieder auf
+        eine Eingabe wartet, bekommt die Auswahl es mit dem neuen Profil (``saved``).
+        Wartet die Sitzung nicht (sie arbeitet, oder eine Karte ist offen), geht die
+        Wahl nicht ab und wird auch nicht eingereiht: Eine eingereihte Zeile
+        ersetzte sie sonst still. Der Verlauf sagt es, und ↑ holt die Zeile zurueck.
         """
-        if not line:
-            return
-        if self.mode is Mode.READY:
-            self._line(line)
-            return
+        if self.mode is Mode.READY and self.pending is not None and self.picking_for is None:
+            self.picking_for, self.picked = picker, []
+            self._send(line)
+            return True
         self.prompt.remember(line)
         self.history.add_text((NOT_SENT if self.mode is Mode.CARD else MODEL_NOT_SENT).format(text=line), "queued")
-        if self.mode is Mode.CARD:
-            self._card_first()
-        else:
-            self.hint(MODELS_LATER)
+        return False
 
     def action_command_palette(self) -> None:
         if self.picking:

@@ -805,15 +805,20 @@ class Session:
     def choose_model(self, agent_word: str, model_word: str) -> None:
         """Schreibt ein lokal installiertes Modell als Eintrag des Agenten ins Profil; ``standard`` nimmt ihn zurueck.
 
-        Ein Modell ausserhalb des Rechners waehlt man hier nicht (dafuer gibt es
-        die Freigabe in ``python -m local_agents.llm einrichten``). Es gilt ab dem
-        naechsten Befehl; ein Modell wird dafuer nicht gefragt.
+        Massgeblich ist die Profildatei, wie sie jetzt ist, auch was seit dem
+        Start von Hand dazukam. Ein Modell ausserhalb des Rechners waehlt man
+        hier nicht (dafuer gibt es die Freigabe in ``python -m local_agents.llm
+        einrichten``). Es gilt ab dem naechsten Befehl; ein Modell wird dafuer
+        nicht gefragt.
         """
         agent = model_choice.find_agent(agent_word)
         if agent is None:
             self.channel.say(f"Unbekannter Agent „{agent_word}“. Agenten: {', '.join(model_choice.AGENTS)}")
             return
-        row = next(row for row in model_choice.assignments(self.profile) if row.agent == agent)
+        # Massgeblich ist die Datei, wie sie jetzt ist: auch was seit dem Start von Hand dazukam.
+        path = self.profile_file or profile_path()
+        now = dataclasses.replace(self.profile, models=model_choice.read_models(path))
+        row = next(row for row in model_choice.assignments(now) if row.agent == agent)
         model = None
         if model_word.casefold() == model_choice.STANDARD:
             spec = ""
@@ -840,10 +845,11 @@ class Session:
             spec = model_choice.spec_for(model.name)
             # Derselbe Eintrag, auch anders geschrieben (gemma4 statt gemma4:latest): nichts zu schreiben.
             same = bool(row.own) and row.installed(installed) == model
-        if same or self.profile.models.get(agent, "") == spec:
+        if same or now.models.get(agent, "") == spec:
+            if now.models != self.profile.models:
+                self.apply_profile(now)  # von Hand geaendert: die Sitzung zieht nach
             self.channel.say(f"{agent} nutzt schon {row.name} ({row.source}); nichts geändert.")
             return
-        path = self.profile_file or profile_path()
         models = model_choice.write_model(agent, spec, path)
         self.apply_profile(dataclasses.replace(self.profile, models=models))
         self.channel.say("\n".join(self.chosen_lines(agent, model, path)))

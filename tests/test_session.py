@@ -741,12 +741,20 @@ class TestChooseModel(SessionCase):
         self.assertIn("16K festlegen: python -m local_agents.context_window einrichten ollama:ollama:v1", self.text())
 
     def test_an_entry_written_differently_is_the_same_model(self) -> None:
+        text = MODELS_TEXT.replace('fragen = "qwen-turbo:iq3-m-ctx16k"', 'fragen = "Gemma4:26B"')
+        self.profile_file.write_text(text, encoding="utf-8")
         self.profile = dataclasses.replace(self.profile, models={"default": "gpt-oss:20b-ctx16k", "fragen": "Gemma4:26B"})
         current = self.choose("/model fragen gemma4:26b", "/model liste")
         self.assertEqual(current.profile.models["fragen"], "Gemma4:26B")
         self.assertIn("fragen nutzt schon Gemma4:26B (eigener Eintrag); nichts geändert.", self.text())
         self.assertIn("gemma4:26b          25.2B · Q4_0 · 15,6 GB · nutzt: fragen", self.text())
-        self.assertEqual(self.profile_file.read_text(encoding="utf-8"), MODELS_TEXT)
+        self.assertEqual(self.profile_file.read_text(encoding="utf-8"), text)
+
+    def test_nothing_to_change_still_takes_the_hand_edit(self) -> None:
+        self.profile_file.write_text(MODELS_TEXT.replace('default = "gpt-oss:20b-ctx16k"', 'default = "gemma4:26b"'), encoding="utf-8")
+        current = self.choose("/model fragen qwen-turbo:iq3-m-ctx16k", "/model fragen standard")
+        self.assertEqual(current.profile.models, {"default": "gemma4:26b"})
+        self.assertIn("fragen hat keinen eigenen Eintrag mehr und nutzt gemma4:26b (Standard), lokal.", self.text())
 
     def test_the_same_model_changes_nothing(self) -> None:
         self.choose("/model standard gpt-oss:20b-ctx16k")

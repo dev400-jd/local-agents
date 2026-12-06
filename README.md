@@ -292,24 +292,28 @@ läuft dieselbe Sitzung als einfache Eingabe, mit dem Hinweis
   (etwa 80 Spalten), steht das Modell kurz da (ohne „Inhalte verlassen den
   Rechner“; ☁ und Warnfarbe bleiben), Offenes endet mit „…“, und der Stand der
   Daten weicht zuerst; `? Hilfe` wird nie gekürzt.
-- **Modell je Agent wählen:** `/model` (oder Strg+P, „/model“) öffnet eine
-  Auswahl. Oben steht je Agent, welches Modell gilt und woher (eigener Eintrag,
-  Standard, „wie planner“; ☁ für ein Modell außerhalb). ↑ ↓ und Enter wählen
-  den Agenten, danach eines der Modelle, die im lokalen Ollama installiert sind,
-  mit Größe, Quantisierung, Platz und festem Kontextfenster; ● markiert das, das
-  jetzt gilt, und es ist vorgewählt: Enter allein ändert nichts. Oben steht
-  „Standard, kein eigener Eintrag“; ist der eigene Eintrag nicht lokal
-  installiert oder läuft er außerhalb, steht darüber „bleibt: …“. Enter
-  übernimmt, Esc geht zurück und schließt. Die Wahl erscheint im Verlauf wie
-  getippt (`› /model status gemma4:26b`), und die Sitzung schreibt sie ins
-  Profil. Die Fußzeile nennt das Standardmodell und wie viele Agenten außerhalb
-  laufen; eine Wahl für `default` zeigt sie sofort. Die Auswahl öffnet nur,
-  wenn gerade nichts läuft; während der Arbeit sagt ein Hinweis, dass sie
-  danach geht, und über der offenen Auswahl startet Strg+P keine Befehle. Ist
-  Ollama nicht erreichbar, zeigt sie nur den Grund (Esc schließt; die Übersicht
-  geht ohne Ollama mit `/model übersicht`). In kleinen Fenstern weicht zuerst
-  der erklärende Kopf, damit Liste und Stand ganz zu sehen sind. Mehr unter
-  [Modell je Agent](#modell-je-agent).
+- **Modell je Agent wählen:** `/model` (oder Strg+P, „/model“) öffnet die
+  Seite „Modell je Agent“ im ganzen Fenster. Oben steht je Agent, welches
+  Modell gilt und woher (eigener Eintrag, Standard, „wie planner“; ☁ für ein
+  Modell außerhalb). ↑ ↓ und Enter wählen den Agenten, danach eines der
+  Modelle, die im lokalen Ollama installiert sind, mit Größe, Quantisierung,
+  Platz und festem Kontextfenster; ● markiert das, das jetzt gilt, und es ist
+  vorgewählt: Enter allein ändert nichts. Oben steht „Standard, kein eigener
+  Eintrag“; ist der eigene Eintrag nicht lokal installiert oder läuft er
+  außerhalb, steht darüber „bleibt: …“. Enter übernimmt: Die Wahl erscheint im
+  Verlauf wie getippt (`› /model status gemma4:26b`), die Sitzung schreibt sie
+  ins Profil, und die Seite bleibt offen. Unten steht, was gespeichert wurde
+  (passt es nicht ganz, sein Anfang und „… mehr im Verlauf“), die Liste zeigt
+  den neuen Stand, und der nächste Agent ist dran. Esc geht von den Modellen
+  zurück zu den Agenten und schließt von dort. Maßgeblich ist die Profildatei,
+  wie sie gerade ist, auch was du seit dem Start von Hand geändert hast. Die
+  Fußzeile nennt das Standardmodell und wie viele Agenten außerhalb laufen.
+  Die Seite öffnet nur, wenn gerade nichts läuft; während der Arbeit sagt ein
+  Hinweis, dass sie danach geht, und über der offenen Seite startet Strg+P
+  keine Befehle. Ist Ollama nicht erreichbar, zeigt sie nur den Grund (Esc
+  schließt; die Übersicht geht ohne Ollama mit `/model übersicht`). In kleinen
+  Fenstern weicht zuerst der erklärende Kopf, damit Liste und Stand ganz zu
+  sehen sind. Mehr unter [Modell je Agent](#modell-je-agent).
 
 | Taste | Wirkung |
 |---|---|
@@ -2420,7 +2424,7 @@ default = "qwen3.8:27b-mlx"
 ```
 
 In [Mein Tag](#mein-tag-der-einstieg) geht das ohne Editor: `/model` öffnet in
-der Vollbild-Oberfläche die Auswahl je Agent (in der einfachen Eingabe:
+der Vollbild-Oberfläche die Seite „Modell je Agent“ (in der einfachen Eingabe:
 `/model AGENT MODELL`, etwa `/model fragen gemma4:26b-a4b-it-qat`; `standard`
 als Agent meint `default`, als Modell nimmt es den eigenen Eintrag zurück).
 Zur Wahl stehen nur Modelle im lokalen Ollama, die Text schreiben: Reine
