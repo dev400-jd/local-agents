@@ -1915,7 +1915,10 @@ Arbeitgebers erlaubt ist, musst du selbst klären.
 | Unteraufgabe anlegen, dir zugewiesen | „Füge bei … die Unteraufgabe … hinzu" |
 | Abschnitt im Projekt anlegen | „Leg den Abschnitt … an" |
 | Beschreibung aus einem Dokument des Vaults schreiben | „Schreib die Beschreibung für … aus dem Workshop-Recap" |
+| Kommentar hinzufügen | „Kommentiere Angebot prüfen: Die Freigabe liegt vor.“ |
 | Passende Dateien als Link auf SharePoint anhängen | „Häng die passenden Dateien an … an" |
+
+Bei „Kommentiere bei Angebot prüfen, dass die Freigabe vorliegt“ formuliert der Agent einen deutschen Kommentar und zeigt ihn vor dem Senden. Mit „Kommentiere Angebot prüfen: Die Freigabe liegt vor.“ gibst du den Wortlaut selbst vor.
 
 Statt des Namens geht auch ein Verweis auf die Aufgabe der letzten Aktion:
 „den eben angelegten Task", „die Aufgabe von gerade", „die letzte Aufgabe".
@@ -1927,7 +1930,7 @@ mit `dquote>` auf das Ende des Textes (`Strg+C` bricht ab).
 Die Beschreibung kannst du vorerst nur annehmen oder ablehnen; einen
 Änderungswunsch wie beim Nachrichten-Agenten gibt es noch nicht.
 
-Was es nicht gibt: Kommentare, Zuweisungen an andere, Löschen, mehrere
+Was es nicht gibt: Zuweisungen an andere, Löschen, mehrere
 Aktionen in einem Satz, „alle Aufgaben …", Änderungen an Unteraufgaben, an
 Projekten oder außerhalb des freigegebenen Projekts. Auf solche Sätze antwortet
 der Agent mit der Liste dessen, was geht.

@@ -334,6 +334,8 @@ class TestCallSites(unittest.TestCase):
                 agent = getattr(module, variable)
                 self.assertIsInstance(agent, Agent, f"{path.stem}.{variable}")
                 agents[f"{path.stem}.{variable}"] = agent.name
+        # Kommentarentwurf und Aktionsplanung verwenden dieselbe Modellwahl und Datenfreigabe.
+        self.assertEqual(agents.pop("asana_actions.comment_agent"), agents["asana_actions.wish_agent"])
         self.assertEqual(len(agents), 14, agents)
         for where, name in agents.items():
             self.assertIn(name, llm.AGENT_CLASSES, where)

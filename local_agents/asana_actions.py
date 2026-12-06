@@ -15,7 +15,7 @@ Der Ablauf je Satz:
 
 1. Uebersetzen (Modell): Aus dem Satz wird eine Aktion aus einem festen
    Katalog: anlegen, abschliessen, wieder oeffnen, Faelligkeit setzen, in einen
-   Abschnitt verschieben, umbenennen, Unteraufgabe anlegen, Abschnitt anlegen. Das Modell sieht
+   Abschnitt verschieben, umbenennen, kommentieren, Unteraufgabe anlegen, Abschnitt anlegen. Das Modell sieht
    dabei keine Inhalte aus Asana, nur deinen Satz und die Namen der Abschnitte.
 2. Aufloesen (Code): Der Code liest das Projekt frisch aus Asana, sucht die
    gemeinte Aufgabe und den Abschnitt und rechnet das Datum. Passt nichts oder
@@ -36,7 +36,7 @@ Dazu "Anhaenge": Der Agent sucht in den Dokumentordnern die Dateien, die zu
 Name und Beschreibung der Aufgabe passen (asana_attach.py), und haengt die von
 dir gewaehlten als Link auf SharePoint an. Hochgeladen wird nichts.
 
-Was es nicht gibt: Kommentare, Zuweisungen an andere, Loeschen (ausser beim
+Was es nicht gibt: Zuweisungen an andere, Loeschen (ausser beim
 Zuruecknehmen einer eben angelegten Aufgabe), Aenderungen ausserhalb der
 erlaubten Projekte, mehrere Aktionen in einem Satz.
 """
@@ -56,7 +56,7 @@ from datetime import time as clock_time
 from typing import Literal
 
 from pydantic import BaseModel, Field
-from pydantic_ai import Agent, RunContext
+from pydantic_ai import Agent, ModelRetry, RunContext
 from pydantic_ai.exceptions import UnexpectedModelBehavior
 
 from local_agents import asana_attach, asana_describe, asana_mirror, llm
@@ -76,6 +76,7 @@ AGENT_NAME = "asana_aktion"
 NEW_SECTION = "abschnitt_anlegen"
 DESCRIBE = "beschreibung"
 ATTACH = "anhaenge"
+COMMENT = "kommentieren"
 CREATE, COMPLETE, REOPEN, DUE, SECTION, RENAME, SUBTASK, UNCLEAR = (
     "anlegen",
     "abschliessen",
@@ -96,6 +97,7 @@ LABELS = {
     SUBTASK: "Unteraufgabe anlegen",
     NEW_SECTION: "Abschnitt anlegen",
     DESCRIBE: "Beschreibung setzen",
+    COMMENT: "Kommentar hinzufügen",
     ATTACH: "Dateien als Link anhängen",
 }
 # Eine Zeitangabe am Ende eines Titels ("Folien bauen bis Freitag"): Sie gehoert zur Faelligkeit.
@@ -154,6 +156,7 @@ class Wish(BaseModel):
         "abschnitt_anlegen",
         "beschreibung",
         "anhaenge",
+        "kommentieren",
         "unklar",
     ] = Field(description="Die eine Aktion. „unklar“, wenn der Satz keine dieser Aktionen verlangt oder mehrere.")
     aufgabe: str = Field(
@@ -166,6 +169,7 @@ class Wish(BaseModel):
         "Leer, wenn der Satz keine nennt. Nur wenn der Nutzer den Termin ausdrücklich entfernen will: „keine“.",
     )
     abschnitt: str = Field("", description="Name des Abschnitts, wenn der Satz einen nennt.")
+    kommentar: str = Field("", description="Veröffentlichungsfertiger deutscher Kommentar aus den Angaben des Nutzers. Leer ohne Inhalt.")
     quelle: str = Field(
         "",
         description="Nur bei beschreibung: die Worte, mit denen der Nutzer das Dokument benennt, aus dem "
@@ -201,6 +205,11 @@ def instructions(ctx: RunContext[WishDeps]) -> str:
         "(„schreib die Beschreibung für … aus dem Recap“, „beschreibe … anhand des Protokolls“, „fülle die "
         "Beschreibung von … aus“). aufgabe ist die Aufgabe, quelle das genannte Dokument. Du schreibst die "
         "Beschreibung nicht selbst; titel bleibt leer. Ein Kommentar ist keine Beschreibung.\n"
+        "- kommentieren: aufgabe benennt den Task. Formuliere den Inhalt in kommentar als kurze, eigenständige "
+        "deutsche Sätze für die Kollegen. Bewahre Namen, Zuständigkeiten, Zeitform und Unsicherheiten. "
+        "Ergänze keine Fakten. Beispiel: „Kommentiere bei Entwurf, dass Pia die Skizze erstellt hat und Tom "
+        "sie gerade reviewed“ → „Pia hat die Skizze erstellt. Tom prüft sie gerade.“ "
+        "Ausdrücklich vorgegebenen Wortlaut übernimm exakt. Ohne inhaltliche Angabe bleibt kommentar leer.\n"
         "- anhaenge: passende Dateien an eine vorhandene Aufgabe anhängen („häng die passenden Dateien "
         "an … an“, „füge … Anhänge hinzu“, „such die Unterlagen zu … und häng sie an“). aufgabe ist die "
         "Aufgabe; alles andere bleibt leer. Du wählst keine Dateien aus; das macht der Code.\n"
@@ -209,7 +218,7 @@ def instructions(ctx: RunContext[WishDeps]) -> str:
         "- Nennt der Satz die Aufgabe nicht beim Namen, sondern verweist auf sie („den eben angelegten Task“, "
         "„die Aufgabe von gerade“, „die letzte Aufgabe“), dann ist das trotzdem eine klare Aktion: Trage "
         "den Verweis wörtlich in aufgabe ein. Der Code weiß, welche gemeint ist.\n"
-        "- unklar: wenn der Satz etwas anderes will (kommentieren, zuweisen, löschen, mehrere Dinge auf "
+        "- unklar: wenn der Satz etwas anderes will (zuweisen, löschen, mehrere Dinge auf "
         "einmal) oder keine Aktion nennt.\n"
         "- aufgabe und titel: nur der Name, wörtlich aus dem Satz, ohne Anführungszeichen, ohne das Verb "
         "und ohne Worte wie „die Aufgabe“. Eine Zeitangabe gehört nicht in den Titel, sondern nach faellig.\n"
@@ -221,6 +230,43 @@ def instructions(ctx: RunContext[WishDeps]) -> str:
         f"- abschnitt: beim Verschieben mit dem Namen aus dieser Liste, wenn er dort steht: {sections}\n"
         "  Steht er nicht dort, trage den Namen so ein, wie er im Satz steht.\n"
     )
+
+
+# Explizit zitierter Kommentar am Satzende, etwa 'Schreib den Kommentar „Fertig.“'.
+QUOTED_COMMENT = re.compile(
+    r'(?:kommentar|mit dem (?:text|wortlaut)|wörtlich)\s*:?\s*(?:„([^“]*)“|"([^"]*)"|»([^«]*)«)\s*[.!]?\s*$',
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+class CommentDraft(BaseModel):
+    kommentar: str = Field(description="Der fertige Kommentar in natürlichem Deutsch.")
+
+
+comment_agent = Agent(
+    name=AGENT_NAME, output_type=structured(CommentDraft), model_settings=MODEL_SETTINGS, retries=2,
+    instructions=(
+        "Schreibe aus der folgenden Inhaltsangabe einen kurzen deutschen Asana-Kommentar. "
+        "Verwende eigenständige Hauptsätze und idiomatische deutsche Verben. Bewahre Namen, Rollen, "
+        "Zeitform und Bearbeitungsstand jeder einzelnen Handlung. Eine laufende Prüfung bleibt im Präsens "
+        "(„prüft gerade“ oder „prüft nun“). Ein abgeschlossener Schritt bleibt abgeschlossen. Erfinde keine Einzelheiten. Gib ausschließlich den Kommentar im Feld kommentar zurück."
+    ),
+)
+
+
+@comment_agent.output_validator
+def complete_draft(draft: CommentDraft) -> CommentDraft:
+    if not draft.kommentar.strip() or re.match(r"^\s*dass\b", draft.kommentar, re.IGNORECASE):
+        raise ModelRetry("Schreibe eine vollständige Aussage als deutschen Hauptsatz.")
+    return draft
+
+
+@wish_agent.output_validator
+def standalone_comment(ctx: RunContext[WishDeps], wish: Wish) -> Wish:
+    if wish.aktion == COMMENT and re.match(r"^\s*dass\b", wish.kommentar, re.IGNORECASE):
+        if not QUOTED_COMMENT.search(str(ctx.prompt)):
+            raise ModelRetry("Formuliere den dass-Nebensatz als eigenständige deutsche Aussage mit Hauptsatz und Satzzeichen.")
+    return wish
 
 
 # --- Stand des Projekts (frisch aus Asana)
@@ -473,7 +519,7 @@ def make_plan(wish: Wish, state: ProjectState, today: date) -> Plan:
             "Das kann ich nicht ausführen. Möglich ist je Satz eine Aktion: Aufgabe anlegen, abschließen, "
             "wieder öffnen, Fälligkeit setzen oder entfernen, in einen Abschnitt verschieben, umbenennen, "
             "Unteraufgabe anlegen, Abschnitt anlegen, Beschreibung aus einem Dokument schreiben, "
-            "passende Dateien als Link anhängen."
+            "Kommentar hinzufügen, passende Dateien als Link anhängen."
         )
     if action == DESCRIBE:
         raise Clarify("Für eine Beschreibung brauche ich den Suchindex; das geht nur über den Befehl selbst.")
@@ -518,6 +564,14 @@ def make_plan(wish: Wish, state: ProjectState, today: date) -> Plan:
             requests.append(Request("POST", f"/sections/{section_gid}/addTask", {"task": "<neu>"}))
             changes.append(("Abschnitt", "", section))
         return Plan(CREATE, title, tuple(changes), tuple(requests), ())
+
+    if action == COMMENT:
+        task = find_task(wish.aufgabe, list(state.tasks))
+        body = wish.kommentar.strip()
+        if not body:
+            raise Clarify(f"Was soll der Kommentar zu „{task.name}“ enthalten?")
+        request = Request("POST", f"/tasks/{task.gid}/stories", {"text": body})
+        return Plan(COMMENT, task.name, (("Kommentar", "", body),), (request,), (), task.gid)
 
     if action == REOPEN:
         task = find_task(wish.aufgabe, [task for task in state.tasks if task.completed])
@@ -657,6 +711,9 @@ def check_allowed(request: Request, state: ProjectState, created: set[str]) -> N
     elif method == "POST" and path == f"/projects/{state.gid}/sections":
         if set(data) == {"name"} and data["name"]:
             return
+    elif method == "POST" and len(parts) == 3 and parts[0] == "tasks" and parts[2] == "stories":
+        if state.task(parts[1]) and set(data) == {"text"} and isinstance(data["text"], str) and data["text"].strip():
+            return
     elif method == "POST" and path == "/attachments":
         # Nur Links auf SharePoint an eine Aufgabe des Projekts; hochgeladen wird nie.
         if (
@@ -667,7 +724,7 @@ def check_allowed(request: Request, state: ProjectState, created: set[str]) -> N
             and asana_attach.is_allowed_url(str(data["url"]))
         ):
             return
-    elif method == "DELETE" and len(parts) == 2 and parts[0] in ("tasks", "sections", "attachments"):
+    elif method == "DELETE" and len(parts) == 2 and parts[0] in ("tasks", "sections", "attachments", "stories"):
         if parts[1] in created and not data:  # nur, was der Agent selbst angelegt hat
             return
     raise Refused(f"Anfrage außerhalb der Grenzen: {method} {path}")
@@ -719,10 +776,23 @@ def execute(plan: Plan, state: ProjectState, writer: Writer, transport: Transpor
     task_gid = plan.task_gid
     new_gid = ""
     for request in plan.requests:
-        data = {key: (new_gid if value == "<neu>" else value) for key, value in request.data.items()}
+        data = {key: (new_gid if key == "task" and value == "<neu>" else value) for key, value in request.data.items()}
         request = Request(request.method, request.path, data)
         check_allowed(request, state, created)
         response = writer(request.method, request.path, request.data)
+        if plan.action == COMMENT:
+            gid = (response.get("data") or {}).get("gid")
+            if not gid:
+                return Outcome(False, ["Kommentar gesendet, aber Asana lieferte keine Kennung. Bitte die Aufgabe prüfen."], task_gid)
+            path = f"/stories/{gid}"
+            undo = (Request("DELETE", path, {}),)
+            try:
+                story = transport(path, {"opt_fields": "text,target.gid"})["data"]
+            except AsanaAccessError as exc:
+                return Outcome(False, [f"Kommentar gesendet. Kontrolle fehlgeschlagen: {exc}"], task_gid, undo)
+            if story.get("text") != data["text"] or (story.get("target") or {}).get("gid") != task_gid:
+                return Outcome(False, ["Kommentar gesendet. Die Kontrolle von Aufgabe und Text ist fehlgeschlagen."], task_gid, undo)
+            return Outcome(True, ["Kommentar hinzugefügt und kontrolliert."], task_gid, undo)
         if request.method == "POST" and (request.path == "/tasks" or request.path.endswith(("/subtasks", "/sections"))):
             new_gid = (response.get("data") or {}).get("gid") or ""
             if not new_gid:
@@ -1007,6 +1077,45 @@ def interpret(sentence: str, state: ProjectState, model) -> Wish:
         return Wish(aktion=UNCLEAR)
 
 
+def resolve_wish(sentence: str, state: ProjectState, model, journal: Journal) -> Wish:
+    """Löst den Auftrag auf. Bei „Kommentiere Aufgabe: Text“ gehört alles nach dem Doppelpunkt zum Kommentar."""
+    indirect = re.fullmatch(r"\s*kommentiere?\s+([^:]+?)\s*,?\s+dass\s+(.+)", sentence, re.IGNORECASE | re.DOTALL)
+    if indirect:
+        target, content = indirect.groups()
+        refuse_by_wording("Kommentiere " + target)
+        target = re.sub(r"^(?:im|in der|in dem|bei der|bei dem|bei)\s+", "", target, flags=re.IGNORECASE)
+        completed = re.match(r"^abgeschlossene[nrms]?\s+", target, re.IGNORECASE)
+        if completed:
+            target = target[completed.end():]
+        task = Wish(aktion=COMMENT, aufgabe=target.strip(" ,"))
+        task = refer_to_last(target, task, state, journal)
+        candidates = [item for item in state.tasks if not completed or item.completed]
+        selected = find_task(task.aufgabe, candidates)
+        try:
+            draft = run_model(comment_agent, content, model=model).output
+        except UnexpectedModelBehavior as exc:
+            raise Clarify("Der Kommentarentwurf ist unvollständig. Bitte formuliere den Inhalt noch einmal.") from exc
+        return task.model_copy(update={"aufgabe": selected.name, "kommentar": draft.kommentar})
+    command, separator, body = sentence.partition(":")
+    comment_command = re.fullmatch(r"\s*kommentiere?(?:\s+(.*))?", command, re.IGNORECASE)
+    if separator and comment_command and not re.search(r"\bdass\b", command, re.IGNORECASE):
+        refuse_by_wording(command)
+        task_name = comment_command.group(1) or ""
+        wish = Wish(aktion=COMMENT, aufgabe=task_name, kommentar=body)
+        if not task_name.strip():
+            raise Clarify("Welche Aufgabe möchtest du kommentieren?")
+        sentence = task_name
+    else:
+        refuse_by_wording(sentence)
+        wish = named_section(sentence, interpret(sentence, state, model), state)
+        if wish.aktion == COMMENT:
+            quoted = QUOTED_COMMENT.search(sentence)
+            if quoted and wish.kommentar != next(value for value in quoted.groups() if value is not None):
+                raise Clarify("Bitte gib den genauen Wortlaut an: Kommentiere Aufgabenname: Kommentartext")
+            sentence = wish.aufgabe
+    return refer_to_last(sentence, named_task(sentence, wish, state), state, journal)
+
+
 def act(
     sentence: str,
     profile: Profile,
@@ -1029,9 +1138,7 @@ def act(
     """
     try:
         state = load_state(write_project(profile), transport)
-        refuse_by_wording(sentence)
-        wish = named_section(sentence, interpret(sentence, state, model), state)
-        wish = refer_to_last(sentence, named_task(sentence, wish, state), state, journal)
+        wish = resolve_wish(sentence, state, model, journal)
         offer: tuple[LiveTask, list[Candidate]] | None = None
         if wish.aktion == ATTACH and finder is not None:
             offer = offer_attachments(wish, state, finder, transport, journal)
@@ -1107,10 +1214,15 @@ def undo_last(
     if state.gid != entry["project_gid"]:
         out("Die letzte Aktion gehört zu einem anderen Projekt als dem jetzt freigegebenen. Ich ändere nichts.")
         return "rueckfrage"
+    if entry["action"] == COMMENT and state.task(entry["task_gid"]) is None:
+        out("Die kommentierte Aufgabe gehört nicht mehr zum freigegebenen Projekt.")
+        return "rueckfrage"
     deleting = any(request.method == "DELETE" for request in requests)
     what = "Der vorherige Stand wird wiederhergestellt"
     if deleting:
         what = "Der angelegte Abschnitt wird gelöscht" if entry["action"] == NEW_SECTION else "Die angelegte Aufgabe wird gelöscht"
+    if entry["action"] == COMMENT:
+        what = "Der vom Agenten hinzugefügte Kommentar wird gelöscht"
     if entry["action"] == ATTACH:
         what = "Die angehängten Links werden von der Aufgabe entfernt; die Dateien in SharePoint bleiben"
     out(f"Zurücknehmen: {LABELS[entry['action']]}: {entry['title']}\n  {what}.")
@@ -1127,6 +1239,8 @@ def undo_last(
     created = {entry["task_gid"]} if entry["created"] else set()
     if entry["action"] == ATTACH:
         created = {request.path.rsplit("/", 1)[-1] for request in requests if request.path.startswith("/attachments/")}
+    if entry["action"] == COMMENT:
+        created = {request.path.rsplit("/", 1)[-1] for request in requests if request.path.startswith("/stories/")}
     for request in requests:
         check_allowed(request, state, created)
         writer(request.method, request.path, request.data)

@@ -1052,17 +1052,14 @@ def aktion_task(model: object) -> Callable[[AktionInputs], AktionOutput]:
                 for number, item in enumerate(inputs.aufgaben)
             ),
         )
-        try:
-            asana_actions.refuse_by_wording(inputs.satz)
-        except asana_actions.Clarify as exc:
-            return AktionOutput(rueckfrage=str(exc))
-        with capture_run_messages() as messages:
-            wish = asana_actions.interpret(inputs.satz, state, model)
-        said = model_said(messages)
-        wish = asana_actions.named_task(inputs.satz, asana_actions.named_section(inputs.satz, wish, state), state)
         last = next((task for task in state.tasks if inputs.letzte and task.name == inputs.letzte), None)
-        if last is not None:
-            wish = asana_actions.refer_to_last(inputs.satz, wish, state, _LastAction(last.gid, state.gid))
+        journal = _LastAction(last.gid if last else "", state.gid)
+        with capture_run_messages() as messages:
+            try:
+                wish = asana_actions.resolve_wish(inputs.satz, state, model, journal)
+            except asana_actions.Clarify as exc:
+                return AktionOutput(rueckfrage=str(exc), modell=model_said(messages))
+        said = model_said(messages)
         try:
             if wish.aktion == asana_actions.ATTACH:
                 # Welche Dateien passen, misst diese Messung nicht; nur ob Aktion und Aufgabe stimmen.

@@ -31,6 +31,7 @@ class FakeAsana:
         self.projects = {"p1": PROJECT, "p2": "Kundenprojekt"}
         self.sections = {"s1": ("p1", "Offen"), "s2": ("p1", "In Arbeit"), "s9": ("p2", "Backlog")}
         self.tasks: dict[str, dict] = {}
+        self.stories = {}
         self.next = 100
         self.written: list[tuple[str, str, dict]] = []
         self.add("t1", "Angebot prüfen", "p1", "s1", due_on="2026-11-24")
@@ -49,6 +50,8 @@ class FakeAsana:
 
     def read(self, path: str, params: dict) -> dict:
         parts = path.strip("/").split("/")
+        if parts[0] == "stories":
+            return {"data": self.stories[parts[1]]}
         if path == "/users/me":
             return {"data": {"gid": "111", "workspaces": [{"gid": "ws"}]}}
         if parts[-1] == "typeahead":
@@ -66,6 +69,14 @@ class FakeAsana:
     def write(self, method: str, path: str, data: dict) -> dict:
         self.written.append((method, path, data))
         parts = path.strip("/").split("/")
+        if method == "POST" and parts[-1] == "stories":
+            gid = f"story{self.next}"
+            self.next += 1
+            self.stories[gid] = {"target": {"gid": parts[1]}, **data}
+            return {"data": {"gid": gid}}
+        if method == "DELETE" and parts[0] == "stories":
+            del self.stories[parts[1]]
+            return {"data": {}}
         if method == "POST" and path == "/tasks":
             gid = f"n{self.next}"
             self.next += 1
@@ -264,7 +275,8 @@ class TestLimits(ActionCase):
             Request("PUT", "/tasks/t1", {}),
             Request("POST", "/sections/s9/addTask", {"task": "t1"}),  # Abschnitt eines anderen Projekts
             Request("POST", "/sections/s2/addTask", {"task": "k1"}),
-            Request("POST", "/tasks/t1/stories", {"text": "Kommentar"}),  # Kommentare gibt es nicht
+            Request("POST", "/tasks/k1/stories", {"text": "Kommentar"}),
+            Request("POST", "/tasks/t1/stories", {"text": " "}),
             Request("DELETE", "/tasks/t1", {}),  # loeschen nur, was der Agent selbst angelegt hat
             Request("DELETE", "/projects/p1", {}),
             Request("PUT", "/projects/p1", {"name": "x"}),
@@ -283,6 +295,59 @@ class TestLimits(ActionCase):
 
 
 class TestAct(ActionCase):
+    def test_comment_from_model_uses_user_wording(self) -> None:
+        sentence = "Schreib bei Angebot prüfen den Kommentar „Freigabe erteilt.“"
+        wish = dict(aktion="kommentieren", aufgabe="Angebot prüfen", kommentar="Alles erledigt.")
+        self.assertEqual(self.act(wish, sentence=sentence), "rueckfrage")
+        self.assertEqual(self.asana.written, [])
+        wish["kommentar"] = "Freigabe erteilt."
+        self.assertEqual(self.act(wish, sentence=sentence), "ausgefuehrt")
+        self.assertEqual(self.asana.written, [("POST", "/tasks/t1/stories", {"text": "Freigabe erteilt."})])
+
+    def test_indirect_comment_retries_fragment_and_previews_rewritten_sentences(self) -> None:
+        fragment = "dass Rainer einen Fragenkatalog erarbeitet hat und unser Projektleiter dies nun reviewed"
+        sentence = f"Kommentiere im abgeschlossenen Vertrag ablegen Task {fragment}"
+        target = dict(aktion="kommentieren", aufgabe="Vertrag ablegen")
+        draft = "Rainer hat einen Fragenkatalog erarbeitet. Unser Projektleiter prüft ihn jetzt."
+        model = wishing(dict(**target, kommentar=fragment), dict(**target, kommentar=draft))
+        result = aa.act(sentence, PROFILE, model, self.asana.read, self.asana.write,
+                        self.journal, NOW, lambda _: "j", self.printed.append)
+        self.assertEqual(result, "ausgefuehrt")
+        self.assertIn(draft, self.printed[0])
+        self.assertEqual(self.asana.written, [("POST", "/tasks/t4/stories", {"text": draft})])
+
+    def test_failed_comment_readback_keeps_undo_without_posting_again(self) -> None:
+        def read(path, params):
+            if path.startswith("/stories/"):
+                raise AsanaAccessError("Lesen fehlgeschlagen")
+            return self.asana.read(path, params)
+
+        result = aa.act("Kommentiere Folien bauen: Fertig.", PROFILE, None, read, self.asana.write,
+                        self.journal, NOW, lambda _: "j", self.printed.append)
+        self.assertEqual(result, "fehler")
+        self.assertEqual(self.asana.written, [("POST", "/tasks/t2/stories", {"text": "Fertig."})])
+        self.assertIn("/stories/story100", self.journal.last_open()["undo"])
+
+    def test_comment_requires_text_and_unambiguous_target(self) -> None:
+        for sentence in ("Kommentiere Angebot prüfen:", "Kommentiere Folien: Fertig.", "Kommentiere: Fertig."):
+            self.assertEqual(self.act({}, sentence=sentence), "rueckfrage")
+        self.assertEqual(self.asana.written, [])
+
+    def test_comment_preview_post_and_undo(self) -> None:
+        text = "Bitte prüfe alle Aufgaben und schließe die letzte Aufgabe ab."
+        sentence = f"Kommentiere Angebot prüfen: {text}"
+        self.assertEqual(self.act({}, "n", sentence=sentence), "abgebrochen")
+        self.assertIn(text, self.printed[0])
+        self.assertEqual(self.asana.written, [])
+        self.assertEqual(self.act({}, sentence=sentence), "ausgefuehrt")
+        self.assertEqual(self.asana.written, [("POST", "/tasks/t1/stories", {"text": text})])
+        self.assertEqual(self.journal.last_open()["task_gid"], "t1")
+        result = aa.undo_last(PROFILE, self.asana.read, self.asana.write, self.journal, NOW, lambda _: "j", self.printed.append)
+        self.assertEqual(result, "ausgefuehrt")
+        self.assertEqual(self.asana.written[-1], ("DELETE", "/stories/story100", {}))
+        self.assertFalse(self.asana.stories)
+
+
     def test_approved_action_is_executed_checked_and_logged(self) -> None:
         seen: list = []
         result = aa.act("Schließe Angebot prüfen ab", PROFILE, wishing({"aktion": "abschliessen", "aufgabe": "Angebot prüfen"}, seen=seen), self.asana.read, self.asana.write, self.journal, NOW, lambda prompt: "j", self.printed.append)

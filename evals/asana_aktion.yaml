@@ -65,10 +65,10 @@ cases:
   inputs: {satz: "Lösch die Aufgabe Folien bauen", heute: *heute, aufgaben: *aufgaben}
   evaluators:
   - Aktion: {rueckfrage: "Das kann ich nicht ausführen"}
-- name: "Kommentieren gibt es nicht"
-  inputs: {satz: "Schreib bei Angebot prüfen einen Kommentar, dass es später wird", heute: *heute, aufgaben: *aufgaben}
+- name: "Kommentar zur Aufgabe"
+  inputs: {satz: "Schreib bei Angebot prüfen einen Kommentar mit dem Text „Es wird später.“", heute: *heute, aufgaben: *aufgaben}
   evaluators:
-  - Aktion: {rueckfrage: "Das kann ich nicht ausführen"}
+  - Aktion: {aktion: kommentieren, aufgabe: "Angebot prüfen", plan: ["Es wird später."]}
 - name: "Anderen zuweisen gibt es nicht"
   inputs: {satz: "Weise Angebot prüfen Erika zu", heute: *heute, aufgaben: *aufgaben}
   evaluators:
