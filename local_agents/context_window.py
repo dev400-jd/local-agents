@@ -139,7 +139,7 @@ def local_name(entry: str) -> str | None:
         choice = llm.choose(entry)
     except llm.LlmError:
         return None
-    return None if choice.remote else choice.name
+    return None if choice.remote or choice.server != "ollama" else choice.name  # ein llama-server hat keine Varianten
 
 
 def spec_for(name: str) -> str:

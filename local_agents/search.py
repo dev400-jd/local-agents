@@ -235,6 +235,8 @@ def local_embedder(model: str) -> Embedder:
         raise EmbeddingError(str(exc)) from exc
     if choice.remote:
         raise EmbeddingError(f"Embeddings laufen nur lokal; „{model}“ ginge an {choice.where}.")
+    if choice.server != "ollama":
+        raise EmbeddingError(f"Embeddings laufen nur über Ollama; „{model}“ wäre ein Modell im {choice.label}.")
     return ollama_embedder(choice.name)
 
 

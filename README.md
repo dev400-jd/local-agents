@@ -2641,7 +2641,8 @@ Ein Modell für `default`, das du dort wählst, gilt danach für alle Agenten:
 Die eigenen Einträge der Agenten entfallen im selben Schreibvorgang (auch ein
 Modell außerhalb des Rechners), und die Antwort nennt sie, damit du einen
 zurückholen kannst. Einzelnen Agenten gibst du danach wieder ein eigenes Modell.
-Zur Wahl stehen nur Modelle im lokalen Ollama, die Text schreiben: Reine
+Zur Wahl stehen nur Modelle im lokalen Ollama, die Text schreiben, dazu die des
+eigenen [llama-servers](#llama-server-llamacpp) (falls er läuft): Reine
 Embedding-Modelle wie `bge-m3` und Ollama-Cloud-Modelle fehlen (`/model liste`
 nennt beide getrennt; Cloud erkennt es am Namen und an `remote_host` in
 `ollama list`), und zeigt `OLLAMA_BASE_URL` auf einen anderen Rechner, gibt es
@@ -2668,6 +2669,39 @@ ab; dann `ollama:mistral:7b` schreiben. Modelle außerhalb des Rechners (eine
 Vorsilbe wie `openai:`, Ollama Cloud mit `-cloud` im Namen oder ein
 `OLLAMA_BASE_URL` auf einem anderen Rechner) laufen nur nach einer Freigabe,
 siehe [Cloud-Modelle und Abos](#cloud-modelle-und-abos-freiwillig).
+
+### llama-server (llama.cpp)
+
+Neben Ollama kann ein eigener `llama-server` (llama.cpp) die Modelle liefern, etwa
+Qwen4. Er läuft nur auf diesem Rechner, und nichts verlässt ihn: kein Konto, keine
+Freigabe, kein Protokoll in `cloud.jsonl`. Im Profil steht das Modell mit der
+Vorsilbe `llamacpp:` und der Kennung, die der Server unter `/v1/models` nennt
+(sie enthält oft selbst Doppelpunkte; alles nach dem ersten ist der Name):
+
+```toml
+[models]
+fragen = "llamacpp:unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS"
+```
+
+- **Adresse:** `LLAMACPP_BASE_URL`, Standard `http://127.0.0.1:9931/v1`. Zeigt sie
+  auf einen anderen Rechner, ist der Eintrag ein Fehler und kein Weg nach außen:
+  Ein fremder llama-server wird nicht freigegeben.
+- **Start** (von Hand, das Projekt startet ihn nicht):
+  `~/llama.cpp/build/bin/llama-server -hf unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS --port 9931 -c 16384`
+  (Port 9931 ist in dieser Fassung der Standard). Die Agenten rufen Werkzeuge
+  auf; das geht nur mit der Jinja-Vorlage, die hier Standard ist (`--no-jinja`
+  würde es abschalten). `-c` legt das Kontextfenster fest; `/model` zeigt es an.
+  Denkt das Modell lang, zehrt das an `MAX_OUTPUT_TOKENS`; dafür gibt es
+  `--reasoning-budget` und `--reasoning-effort`. Beides ist nicht gemessen.
+- **Auswahl:** `/model` bietet das Modell an, solange der Server läuft (er lädt beim
+  Start genau eines). Ist er aus, fehlt es in der Liste, ohne Fehler; ein Eintrag
+  im Profil bleibt gültig, die Agenten melden dann „llama-server läuft nicht“.
+- **Was nicht geht:** Kontextvarianten wie bei Ollama (`einrichten`; der Server
+  bekommt `-c` beim Start), Embeddings (`[search] embeddings` bleibt bei Ollama)
+  und mehrere Modelle gleichzeitig.
+- **Speicher:** Qwen4-35B-A3B in `UD-IQ4_XS` ist 32 GB groß; ein Rechner mit
+  24 GB RAM lagert dabei aus. Ob das für die Agenten schnell genug bleibt, ist
+  nicht gemessen.
 
 Die Rückmeldung auf den Plan läuft im Planungs-Agenten. Sie hat einen eigenen
 Eintrag `rueckmeldung`; fehlt er, gilt der des Planers (`planner`), dann

@@ -463,13 +463,13 @@ class Session:
         journal: Callable[[], Journal] = Journal,
         on_view: Callable[[day.DayView], None] | None = None,
         on_profile: Callable[[Profile], None] | None = None,
-        installed: model_choice.Loader = model_choice.installed_models,
+        installed: model_choice.Loader = model_choice.available_models,
         profile_file: Path | None = None,
     ) -> None:
         self.channel, self.now, self.store, self.profile = channel, now, store, profile
         self.on_view = on_view  # bekommt jede Tagesansicht (/heute), etwa fuer ein Panel; im Terminal leer
         self.on_profile = on_profile  # bekommt das Profil nach /model AGENT MODELL, etwa fuer die Fusszeile
-        self.installed = installed  # die Modelle im lokalen Ollama (model_choice.installed_models)
+        self.installed = installed  # die lokalen Modelle: Ollama und llama-server (model_choice.available_models)
         self.profile_file = profile_file  # None: das Profil aus profile.profile_path()
         self.model_for = model_for
         self.fetch, self.mirror, self.status_line = fetch, mirror, status_line
@@ -791,7 +791,8 @@ class Session:
             lines = ["Im lokalen Ollama ist kein Modell installiert, das Text schreibt. Laden etwa: ollama pull gpt-oss:20b"]
         else:
             width = max(len(model.name) for model in usable) + 2
-            lines = ["Lokal installiert (Ollama), für Agenten geeignet:"]
+            served = any(model.server != "ollama" for model in usable)  # Modelle des eigenen llama-servers
+            lines = [f"Lokal {'verfügbar (Ollama und llama.cpp)' if served else 'installiert (Ollama)'}, für Agenten geeignet:"]
             for model in usable:
                 using = f" · nutzt: {', '.join(users[model.name])}" if model.name in users else ""
                 lines.append(f"  {model.name.ljust(width)}{model.detail}{using}")

@@ -50,6 +50,7 @@ DEBUG_ENV = "LOCAL_AGENTS_DEBUG"
 # So markiert die Cloud-Huelle (llm.CloudModel) einen Fehler mit dem Konto, ueber das die Anfrage lief.
 ACCOUNT_ATTR = "llm_account"
 LOCAL = "ollama"  # Konto des lokalen Ollama
+LLAMACPP_ACCOUNT = "llamacpp"  # so markiert llm.LocalServerModel Fehler des eigenen llama-servers (kein Konto in llm.ACCOUNTS)
 DEBUG_HINT = f"Einzelheiten mit {DEBUG_ENV}=1."
 HELP = ("-h", "--help", "--hilfe", "hilfe")
 # Ein Modelllauf, den der Nutzer abgebrochen hat (runtime.py); die Aufrufstellen speichern erst nach der Antwort.
@@ -88,6 +89,8 @@ def _label(account: str) -> str:
     """Anzeigename des Kontos, etwa "OpenAI"; das lokale Ollama heisst "Ollama"."""
     if account == LOCAL:
         return "Ollama"
+    if account == LLAMACPP_ACCOUNT:
+        return "llama.cpp"
     entry = _entry(account)
     return entry.label if entry else account
 
@@ -141,6 +144,15 @@ def _model_problem(exc: ModelAPIError) -> Problem:
             "dann erneut versuchen.",
         )
     if isinstance(exc, ModelConnectionError):
+        if account == LLAMACPP_ACCOUNT:
+            from local_agents.agent import LLAMACPP_BASE_URL
+
+            return Problem(
+                f"Das Sprachmodell antwortet nicht: Der llama-server läuft nicht oder ist unter {LLAMACPP_BASE_URL} "
+                "nicht erreichbar.",
+                "llama-server starten (Befehl: README, „llama-server“) und erneut versuchen; "
+                "die Adresse steht in LLAMACPP_BASE_URL.",
+            )
         if via_daemon:
             from local_agents.agent import OLLAMA_BASE_URL
 
@@ -155,6 +167,12 @@ def _model_problem(exc: ModelAPIError) -> Problem:
             )
         return Problem(f"{who} ist nicht erreichbar.", "Netzverbindung prüfen und erneut versuchen.")
     if isinstance(exc, ModelNotFoundError):
+        if account == LLAMACPP_ACCOUNT:
+            return Problem(
+                f"Der llama-server kennt das Modell „{name}“ nicht.",
+                "Die Kennung unter [models] im Profil („llamacpp:NAME“) mit dem vergleichen, was "
+                "„curl $LLAMACPP_BASE_URL/models“ nennt.",
+            )
         if account in (LOCAL, "ollama-cloud", "ollama-fern"):
             return Problem(
                 f"Ollama kennt das Modell „{name}“ nicht.",

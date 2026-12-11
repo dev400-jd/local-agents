@@ -1,9 +1,11 @@
-"""Modell je Agent waehlen: die installierten lokalen Ollama-Modelle und der Eintrag unter [models].
+"""Modell je Agent waehlen: die lokalen Modelle (Ollama, dazu der eigene llama-server) und der Eintrag unter [models].
 
 Grundlage fuer ``/model`` in der Sitzung (session.py) und fuer die Auswahl in
 der Vollbild-Oberflaeche (tui.py).
 
-Angeboten wird nur, was im lokalen Ollama liegt und Text schreibt: keine reinen
+Angeboten wird nur, was im lokalen Ollama liegt und Text schreibt, dazu die Modelle,
+die der eigene llama-server (llama.cpp, ``llamacpp.py``) gerade bietet; sie stehen
+als ``llamacpp:NAME`` da. Nicht angeboten werden keine reinen
 Embedding-Modelle (etwa bge-m3), keine Modelle aus Ollama Cloud und nichts,
 wenn ``OLLAMA_BASE_URL`` auf einen anderen Rechner zeigt. Ein Modell ausserhalb
 des Rechners waehlt man hier nicht; das bleibt beim Profil und bei
@@ -27,7 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from local_agents import agent as defaults
-from local_agents import llm
+from local_agents import llamacpp, llm
 from local_agents.context_window import Call, OllamaError, api, fixed_context
 from local_agents.profile import MODEL_FALLBACKS, Profile, ProfileError, profile_path
 
@@ -56,6 +58,7 @@ class Installed:
     capabilities: tuple[str, ...] = ()  # laut /api/show; leer, wenn Ollama sie nicht nennt
     context: int | None = None  # im Modell festgelegtes Kontextfenster; None = Ollama waehlt es selbst
     remote: bool = False  # in `ollama list`, rechnet aber in Ollama Cloud (remote_host oder Cloud-Name)
+    server: str = "ollama"  # "ollama" oder llm.LLAMACPP (eigener llama-server; dann heisst es "llamacpp:NAME")
 
     @property
     def local(self) -> bool:
@@ -142,6 +145,43 @@ def installed_models(call: Call = api, base_url: str = "") -> list[Installed]:
     return sorted(found, key=lambda model: model.name.casefold())
 
 
+def llamacpp_installed(models: list[llamacpp.LlamaModel]) -> list[Installed]:
+    """Die Modelle des llama-servers als Auswahl, mit Namen ``llamacpp:KENNUNG`` (so steht es auch im Profil)."""
+    return [
+        Installed(
+            f"{llm.LLAMACPP}:{model.id}",
+            model.size,
+            f"{model.parameters / 1e9:.1f}B" if model.parameters else "",
+            "",
+            "",
+            (),
+            model.context,
+            False,
+            llm.LLAMACPP,
+        )
+        for model in models
+    ]
+
+
+def available_models(
+    call: Call = api, base_url: str = "", llama: Callable[[], list[llamacpp.LlamaModel]] = llamacpp.models
+) -> list[Installed]:
+    """Alles, was zur Wahl steht: die Modelle in Ollama und die im llama-server, zusammen nach Namen sortiert.
+
+    Ein Weg, der nicht antwortet, fehlt einfach (der llama-server laeuft oft nicht);
+    nur wenn beide nichts bieten, kommt der Fehler von Ollama (OllamaError, ChoiceError).
+    """
+    try:
+        found = installed_models(call, base_url)
+        error = None
+    except (OllamaError, ChoiceError) as exc:
+        found, error = [], exc
+    served = llamacpp_installed(llama())
+    if error is not None and not served:
+        raise error
+    return sorted(found + served, key=lambda model: model.name.casefold())
+
+
 def choosable(installed: list[Installed]) -> list[Installed]:
     """Was zur Wahl steht: lokal und schreibt Text."""
     return [model for model in installed if model.local and model.usable]
@@ -176,8 +216,23 @@ def outside(word: str) -> str:
     return "Ollama Cloud" if llm.is_cloud_name(name.removeprefix("ollama:")) else ""  # Schreibung egal, wie bei Ollama
 
 
+def installed_for(spec: str, installed: list[Installed]) -> Installed | None:
+    """Das Modell in der Auswahl zu einem Eintrag aus [models]; None, wenn es ausserhalb laeuft, unklar ist oder fehlt."""
+    try:
+        choice = llm.choose(spec)
+    except llm.LlmError:
+        return None
+    if choice.remote:
+        return None
+    if choice.server == llm.LLAMACPP:
+        return next((model for model in installed if model.name == f"{llm.LLAMACPP}:{choice.name}"), None)
+    return ollama_match(choice.name, installed)
+
+
 def spec_for(name: str) -> str:
-    """Der Eintrag unter [models] fuer ein lokales Ollama-Modell; ``ollama:NAME``, wo der Name wie ein Anbieter aussieht."""
+    """Der Eintrag unter [models] fuer ein lokales Modell; ``ollama:NAME``, wo der Ollama-Name wie ein Anbieter aussieht."""
+    if name.startswith(f"{llm.LLAMACPP}:"):
+        return name  # ein Modell des llama-servers heisst schon so, wie es im Profil steht
     try:
         choice = llm.choose(name, "http://127.0.0.1:11434")
     except llm.LlmError:
@@ -223,7 +278,7 @@ class Assignment:
 
     def installed(self, installed: list[Installed]) -> Installed | None:
         """Das installierte Modell, das fuer diesen Agenten gilt; None, wenn es ausserhalb laeuft oder fehlt."""
-        return None if self.remote else ollama_match(self.name, installed)  # name ist schon der Ollama-Name
+        return installed_for(self.spec, installed)
 
 
 def assignments(profile: Profile) -> list[Assignment]:
@@ -413,4 +468,4 @@ def short_path(path: Path) -> str:
     return "~" + text[len(home):] if text == home or text.startswith(home + os.sep) else text
 
 
-Loader = Callable[[], list[Installed]]
+Loader = Callable[[], list[Installed]]  # Standard der Oberflaechen: available_models

@@ -16,6 +16,10 @@ Profil, nach festen Regeln in dieser Reihenfolge (``choose``):
 1. Leer: das Standardmodell (``LOCAL_AGENTS_MODEL``, sonst gpt-oss:20b).
 2. ``ollama:NAME``: ein Ollama-Modell, auch wenn NAME selbst einen Doppelpunkt
    hat (``ollama:mistral:7b``).
+   ``llamacpp:NAME``: ein Modell im eigenen llama-server (llama.cpp, Adresse
+   ``LLAMACPP_BASE_URL``). Auch es bleibt auf diesem Rechner: Zeigt die Adresse
+   woandershin, ist der Eintrag ein Fehler, kein Weg nach aussen. Es braucht
+   deshalb weder Konto noch Freigabe.
 3. ``VORSILBE:NAME`` mit einer Vorsilbe aus ``ACCOUNTS`` (etwa ``openai:`` oder
    ``claude-abo:``): das Modell eines Anbieters, ausserhalb des Rechners.
 4. Eine andere Vorsilbe, die Pydantic AI als Anbieter kennt (``mistral:``,
@@ -60,13 +64,14 @@ from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.settings import ModelSettings
 
 from local_agents import agent as defaults
-from local_agents import chatgpt_abo, claude_abo, keychain
-from local_agents.agent import ollama_model
-from local_agents.errors import ACCOUNT_ATTR, guarded
+from local_agents import chatgpt_abo, claude_abo, keychain, llamacpp
+from local_agents.agent import llamacpp_model, ollama_model
+from local_agents.errors import ACCOUNT_ATTR, LLAMACPP_ACCOUNT, guarded
 from local_agents.profile import Profile, ProfileError, load_profile
 from local_agents.store import db_path
 
 LOCAL = "ollama"  # Konto des lokalen Ollama
+LLAMACPP = "llamacpp"  # Vorsilbe im Profil und Name des lokalen Servers (llama.cpp); kein Konto in ACCOUNTS
 OPENAI_URL = "https://api.openai.com/v1"
 # Vorsilben, die Pydantic AI als Anbieter kennt (providers.infer_provider_class).
 # Ein Test haelt die Liste mit der installierten Fassung abgeglichen.
@@ -262,10 +267,13 @@ class Choice:
     name: str  # Modellname beim Anbieter bzw. in Ollama
     remote: bool  # True: die Inhalte verlassen den Rechner
     where: str  # "lokal", der Anbieter oder der fremde Rechner
+    server: str = "ollama"  # lokal: "ollama" oder LLAMACPP; beide haben das Konto LOCAL
 
     @property
     def label(self) -> str:
-        return "Ollama (lokal)" if self.account == LOCAL else ACCOUNTS[self.account].label
+        if self.account == LOCAL:
+            return "llama.cpp (lokal)" if self.server == LLAMACPP else "Ollama (lokal)"
+        return ACCOUNTS[self.account].label
 
 
 def is_loopback(host: str) -> bool:
@@ -297,10 +305,21 @@ def _ollama_choice(spec: str, name: str, base_url: str) -> Choice:
     return Choice(spec, LOCAL, name, False, "lokal")
 
 
-def choose(spec: str, base_url: str = "") -> Choice:
+def _llamacpp_choice(spec: str, name: str, url: str) -> Choice:
+    host = urllib.parse.urlparse(url).hostname or ""
+    if not is_loopback(host):
+        raise LlmSetupError(
+            f"„{spec}“: LLAMACPP_BASE_URL zeigt auf {host or url}, nicht auf diesen Rechner. Ein llama-server "
+            "außerhalb ist kein Weg, den dieses Projekt freigibt; er muss auf diesem Rechner laufen."
+        )
+    return Choice(spec, LOCAL, name, False, "lokal", LLAMACPP)
+
+
+def choose(spec: str, base_url: str = "", llamacpp_url: str = "") -> Choice:
     """Loest einen Eintrag aus [models] auf, nach den Regeln oben; ohne Netz und ohne Profil.
 
-    ``base_url`` ist die Adresse von Ollama (Standard: ``OLLAMA_BASE_URL``).
+    ``base_url`` ist die Adresse von Ollama (Standard: ``OLLAMA_BASE_URL``),
+    ``llamacpp_url`` die des llama-servers (Standard: ``LLAMACPP_BASE_URL``).
     """
     base_url = base_url or defaults.OLLAMA_BASE_URL
     name = spec.strip() or defaults.MODEL_NAME
@@ -309,6 +328,8 @@ def choose(spec: str, base_url: str = "") -> Choice:
         raise LlmSetupError(f"Nach „{prefix}:“ fehlt der Modellname (unter [models] im Profil).")
     if colon and prefix == "ollama":
         return _ollama_choice(spec, rest, base_url)
+    if colon and prefix == LLAMACPP:
+        return _llamacpp_choice(spec, rest, llamacpp_url or defaults.LLAMACPP_BASE_URL)
     if colon and prefix in PREFIXES:
         account = PREFIXES[prefix]
         return Choice(spec, account.id, rest, True, account.label)
@@ -759,6 +780,54 @@ class CloudModel(WrapperModel):
             _answered(line, stream.get())
 
 
+class LocalServerModel(WrapperModel):
+    """Huelle um ein Modell im eigenen llama-server: aendert nichts an Anfrage und Antwort.
+
+    Sie markiert nur Fehler mit dem Server (``errors.LLAMACPP_ACCOUNT``), damit der
+    Hinweis (errors.explain) „llama-server läuft nicht“ sagt statt „Ollama läuft
+    nicht“. Kein Protokoll und keine Freigabe: Nichts verlaesst den Rechner.
+    """
+
+    account: str
+
+    def __init__(self, wrapped: Model, *, account: str = LLAMACPP_ACCOUNT) -> None:
+        super().__init__(wrapped)
+        self.account = account
+
+    def _tag(self, exc: BaseException) -> None:
+        if isinstance(exc, ModelAPIError):
+            setattr(exc, ACCOUNT_ATTR, self.account)
+
+    async def request(
+        self,
+        messages: list[ModelMessage],
+        model_settings: ModelSettings | None,
+        model_request_parameters: ModelRequestParameters,
+    ) -> ModelResponse:
+        try:
+            return await self.wrapped.request(messages, model_settings, model_request_parameters)
+        except BaseException as exc:
+            self._tag(exc)
+            raise
+
+    @asynccontextmanager
+    async def request_stream(
+        self,
+        messages: list[ModelMessage],
+        model_settings: ModelSettings | None,
+        model_request_parameters: ModelRequestParameters,
+        run_context: RunContext[Any] | None = None,
+    ) -> AsyncIterator[StreamedResponse]:
+        try:
+            async with self.wrapped.request_stream(
+                messages, model_settings, model_request_parameters, run_context
+            ) as stream:
+                yield stream
+        except BaseException as exc:
+            self._tag(exc)
+            raise
+
+
 _NOTICED: set[str] = set()  # Konten, zu denen dieser Prozess den Hinweis schon gezeigt hat
 
 
@@ -793,6 +862,8 @@ def model_for(
     """
     choice = choose(spec or profile.model_for(agent), defaults.OLLAMA_BASE_URL)
     if not choice.remote:
+        if choice.server == LLAMACPP:
+            return LocalServerModel(llamacpp_model(choice.name))
         return ollama_model(choice.name)
     account = ACCOUNTS[choice.account]
     options = {"unattended": unattended, "measuring": measuring, "consent_file": consent_file}
@@ -883,6 +954,8 @@ def context_tokens(profile: Profile, agent: str, call=None) -> int | None:
     except LlmError:
         return None
     if not choice.remote:
+        if choice.server == LLAMACPP:
+            return llamacpp.context_tokens()
         from local_agents.context_window import OllamaError, api, fixed_context
 
         try:

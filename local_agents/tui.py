@@ -1491,7 +1491,7 @@ class ModelScreen(ModalScreen[None]):
             )))
             self.values.append(None)
         elif row.own and current is None:
-            listed = None if row.remote else model_choice.ollama_match(row.name, self.listed)  # schon der Ollama-Name
+            listed = model_choice.installed_for(row.spec, self.listed)
             if row.remote or (listed is not None and not listed.local):
                 reason = "außerhalb des Rechners"
             elif listed is not None:
@@ -1869,7 +1869,7 @@ class MeinTagApp(App[int]):
         clock: Callable[[], float] = time.monotonic,
         key_guard: float = KEY_GUARD,
         status_seconds: float = STATUS_SECONDS,
-        installed: model_choice.Loader = model_choice.installed_models,
+        installed: model_choice.Loader = model_choice.available_models,
         profile_file: Path | None = None,
     ) -> None:
         super().__init__()
