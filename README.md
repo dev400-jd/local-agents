@@ -2699,9 +2699,14 @@ fragen = "llamacpp:unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS"
 - **Was nicht geht:** Kontextvarianten wie bei Ollama (`einrichten`; der Server
   bekommt `-c` beim Start), Embeddings (`[search] embeddings` bleibt bei Ollama)
   und mehrere Modelle gleichzeitig.
-- **Speicher:** Qwen4-35B-A3B in `UD-IQ4_XS` ist 32 GB groß; ein Rechner mit
-  24 GB RAM lagert dabei aus. Ob das für die Agenten schnell genug bleibt, ist
-  nicht gemessen.
+- **Speicher:** Qwen4-35B-A3B in `UD-IQ4_XS` ist 32 GB groß, der Rechner hat 24 GB
+  RAM (`iogpu.wired_limit_mb` 21504). Der Start oben endete am 2026-12-11 mit
+  `Insufficient Memory (kIOGPUCommandBufferCallbackErrorOutOfMemory)` schon beim
+  ersten Prompt: Die Gewichte passen nicht in den Grafikspeicher. Ungetestet, aber
+  naheliegend für ein MoE-Modell mit 3 B aktiven Parametern: die Experten im
+  Arbeitsspeicher lassen und weniger parallel rechnen,
+  `llama-server -hf … --port 9931 -c 16384 --cpu-moe -np 1 -b 512`. Ob das schnell
+  genug für die Agenten ist, ist nicht gemessen.
 
 Die Rückmeldung auf den Plan läuft im Planungs-Agenten. Sie hat einen eigenen
 Eintrag `rueckmeldung`; fehlt er, gilt der des Planers (`planner`), dann
