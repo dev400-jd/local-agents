@@ -362,6 +362,8 @@ Für Einstieg, Modellschicht und Hintergrunddienst gelten die offenen Stufen im
   (`llamacpp:NAME` unter `[models]`, Adresse `LLAMACPP_BASE_URL`, Standard
   `http://127.0.0.1:9931/v1`). Er ist kein Konto in `llm.ACCOUNTS`: Der Weg
   bleibt auf diesem Rechner, braucht keine Freigabe, und `NOTICE_FINGERPRINT`
-  bleibt gleich, damit keine Freigabe verfällt. Gebaut und mit Stubs getestet;
-  noch nicht mit laufendem Server erprobt. Qwen4-35B-A3B (`UD-IQ4_XS`, 32 GB)
-  übersteigt die 24 GB RAM dieses Rechners.
+  bleibt gleich, damit keine Freigabe verfällt. Gebaut, mit Stubs getestet und
+  am echten llama-server mit einem kleinen Modell (`bonsai-2`, 2,5 GB)
+  erprobt: einfache Antwort, Werkzeugaufruf, Schemaantwort und der Hinweis bei
+  abgeschaltetem Server. Mit Qwen4 selbst nicht erprobt; Qwen4-35B-A3B
+  (`UD-IQ4_XS`, 32 GB) übersteigt die 24 GB RAM dieses Rechners.

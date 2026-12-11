@@ -808,6 +808,24 @@ class TestChooseModel(SessionCase):
         self.assertIn("Keine Aufgaben.", self.text())  # der naechste Befehl geht
         self.assertEqual(self.profile_file.read_text(encoding="utf-8"), MODELS_TEXT)
 
+    def test_a_model_of_the_llama_server(self) -> None:
+        served = model_choice.Installed("llamacpp:unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS", 0, "35.0B", "", "", (), 32768, False, "llamacpp")
+        self.installed = lambda: [*INSTALLED, served]
+        current = self.choose("/model fragen llamacpp:unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS", "/model liste")
+        self.assertEqual(current.profile.models["fragen"], "llamacpp:unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS")
+        self.assertIn('fragen = "llamacpp:unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS"', self.profile_file.read_text(encoding="utf-8"))
+        text = self.text()
+        self.assertIn("nutzt jetzt unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS, lokal.", text)
+        self.assertNotIn("kein festes Kontextfenster", text)
+        self.assertIn("Lokal verfügbar (Ollama und llama.cpp), für Agenten geeignet:", text)
+        self.assertIn("nutzt: fragen", text)
+
+    def test_a_server_model_that_is_not_offered_does_not_send_you_to_ollama_pull(self) -> None:
+        self.choose("/model fragen llamacpp:qwen")
+        self.assertIn("bietet der llama-server gerade nicht an", self.text())
+        self.assertNotIn("ollama pull", self.text())
+        self.assertEqual(self.profile_file.read_text(encoding="utf-8"), MODELS_TEXT)
+
     def test_the_list(self) -> None:
         self.choose("/model liste")
         text = self.text()

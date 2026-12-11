@@ -204,6 +204,8 @@ def find_installed(word: str, installed: list[Installed]) -> Installed | None:
     found = ollama_match(word, installed)
     if found is None and word.startswith("ollama:"):
         found = ollama_match(word.removeprefix("ollama:"), installed)
+    if found is None and not word.startswith(f"{llm.LLAMACPP}:"):  # die Kennung des llama-servers auch ohne Vorsilbe
+        found = next((model for model in installed if model.name == f"{llm.LLAMACPP}:{word}"), None)
     return found
 
 

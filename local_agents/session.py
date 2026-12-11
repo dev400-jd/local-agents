@@ -843,6 +843,12 @@ class Session:
                 return
             if model is None or not model.usable:
                 offered = ", ".join(found.name for found in model_choice.choosable(installed)) or "keines"
+                if model is None and model_word.startswith(f"{llm.LLAMACPP}:"):
+                    self.channel.say(
+                        f"„{model_word}“ bietet der llama-server gerade nicht an (läuft er? Adresse: "
+                        f"LLAMACPP_BASE_URL). Zur Wahl: {offered}."
+                    )
+                    return
                 why = "schreibt keinen Text" if model is not None else "ist im lokalen Ollama nicht installiert"
                 self.channel.say(f"„{model_word}“ {why}. Zur Wahl: {offered}. Laden: ollama pull NAME")
                 return
@@ -892,7 +898,7 @@ class Session:
         lines.append(f"Gespeichert unter [models] in {model_choice.short_path(path)}; gilt ab dem nächsten Befehl.")
         if model is not None and not model.tools:
             lines.append(f"Hinweis: {model.name} ruft laut Ollama keine Werkzeuge auf; Agenten mit Werkzeugen können damit scheitern.")
-        if model is not None and model.context is None:
+        if model is not None and model.context is None and model.server == "ollama":
             lines.append(
                 f"Hinweis: {model.name} hat kein festes Kontextfenster; Ollama lädt es dann oft mit 4K bis 8K und "
                 f"schneidet ab. 16K festlegen: python -m local_agents.context_window einrichten "

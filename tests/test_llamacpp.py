@@ -162,6 +162,11 @@ class TestChoice(unittest.TestCase):
         self.assertIs(row.installed(found), found[0])
         self.assertIsNone(model_choice.Assignment("status", "", "gpt-oss:20b", "Standard").installed(found))
 
+    def test_the_bare_server_id_finds_the_server_model(self) -> None:
+        found = model_choice.llamacpp_installed(self.served)
+        self.assertIs(model_choice.find_installed(QWEN, found), found[0])
+        self.assertIsNone(model_choice.find_installed("llamacpp:anderes", found))
+
     def test_ollama_entries_still_match_by_ollama_rules(self) -> None:
         row = model_choice.Assignment("status", "", "gpt-oss:20b", "Standard")
         self.assertIs(row.installed(self.ollama), self.ollama[0])
