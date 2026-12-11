@@ -1,0 +1,376 @@
+# Methodik-Katalog des Klarheitstools: Aufbau mit Platzhaltern.
+#
+# Der echte Katalog enthaelt den Wortlaut des Leitfadens und gehoert NICHT ins
+# Repo. Er liegt standardmaessig unter ~/.config/local-agents/klarheit-katalog.toml
+# (anderer Ort: Umgebungsvariable LOCAL_AGENTS_KLARHEIT_KATALOG oder katalog unter
+# [klarheit] im Profil). Die Methodik-Verantwortlichen pflegen ihn.
+#
+# Pruefen und als Uebersicht zeigen:
+#   python -m local_agents.klarheit_catalog [pfad] [--voll]
+# Die Pruefung meldet alle Maengel auf einmal: Tippfehler in Feldnamen, doppelte
+# ids, Verweise auf Fragen oder Facetten, die es nicht gibt, doppelte Farben.
+#
+# Regeln fuer die Pflege:
+# - ids nur aus Kleinbuchstaben, Ziffern und _ (etwa "sq_1"). Hilfsfragen,
+#   Nicht-tun-Eintraege, Facetten und Luecken haben je im ganzen Katalog eindeutige ids,
+#   weil andere Stellen darauf verweisen.
+# - Jede Aenderung aendert die Katalogversion (version plus Pruefsumme der Datei).
+#   Geplant (ab Stufe 2, mit dem Befund): Jeder Lauf haelt sie fest, und nach einer
+#   Aenderung laeuft die Messung neu. Heute liest noch kein Lauf den Katalog.
+# - Texte in Anfuehrungszeichen stehen in '...' (TOML-Literal), dann darf der Text
+#   selbst "..." enthalten. Mehrzeilig: '''...'''.
+
+# Von Menschen gepflegt, etwa Datum und Herkunft der Fassung. Pflicht.
+version = "beispiel-1"
+quelle = "Platzhalter: Woher die Fassung stammt (Board, Leitfaden, Datum)."
+
+# Gespraechsarten, fuer die der Katalog gilt. Erlaubt: vorqualifizierung, beratungsgespraech.
+gespraechsarten = ["vorqualifizierung", "beratungsgespraech"]
+
+# Grenzen fuer den Text einer Karte (ein Zettel auf dem Board).
+[karte]
+max_zeichen = 60
+min_woerter = 3
+max_woerter = 7
+
+# Die sechs Bloecke. Jeder steht genau einmal da.
+#   id:        status_quo, probleme, ziele, echte_ziele, huerden, weg
+#   nr:        Nummer auf dem Board; nur ziele und echte_ziele duerfen sie teilen
+#   farbe:     Farbe der Miro-Haftnotiz. Sie bestimmt auf dem Board den Block, also
+#              je Block eine eigene. Erlaubt: gray, light_yellow, yellow, orange,
+#              light_green, green, dark_green, cyan, light_pink, pink, violet, red,
+#              light_blue, blue, dark_blue, black
+#   seite:     aktuell, zukunft oder weg (Bereich auf dem Board)
+#   leitfrage: die Frage, der sich der Block widmet
+#
+# Je Block:
+#   [[block.hilfsfrage]]  id, text
+#   [[block.nicht_tun]]   id, text, art = "verbot" oder "empfehlung"
+#   [[block.facette]]     id, name, fragen = ids von Hilfsfragen dieses Blocks
+#   [[block.luecke]]      wann der Block unvollstaendig ist, siehe unten
+
+[[block]]
+id = "status_quo"
+nr = 0
+label = "Status Quo"
+farbe = "light_yellow"
+seite = "aktuell"
+leitfrage = "Platzhalter: Leitfrage zum Status Quo"
+
+[[block.hilfsfrage]]
+id = "sq_1"
+text = "Platzhalter: Hilfsfrage zum Status Quo 1"
+
+[[block.hilfsfrage]]
+id = "sq_2"
+text = "Platzhalter: Hilfsfrage zum Status Quo 2"
+
+[[block.nicht_tun]]
+id = "sq_nicht_1"
+text = "Platzhalter: Nicht tun im Status Quo 1"
+art = "verbot"
+
+[[block.facette]]
+id = "organisation"
+name = "Organisation"
+fragen = ["sq_1"]
+
+[[block.facette]]
+id = "staerken"
+name = "Stärken"
+fragen = ["sq_2"]
+
+# Luecken: Es gibt drei Regeln.
+#   regel = "block_leer"        Der Block hat keine Karte.
+#   regel = "facette_fehlt"     Keine Karte des Blocks hat eine der facetten.
+#   regel = "karte_ohne_bezug"  Zu einer Karte mit einer der von_facetten (dieser Block)
+#                               fehlt eine Karte mit fehlt_facette (beliebiger Block), die
+#                               sich auf sie bezieht. Dafuer braucht es einen passenden
+#                               [[bezug]] (siehe unten).
+# folgefragen: ids von Hilfsfragen (beliebiger Block), mindestens eine.
+# gilt_fuer:   Gespraechsarten, fuer die die Regel gilt; ohne das Feld gelten alle.
+# hinweis:     optionaler Text an den Consultant.
+
+[[block.luecke]]
+id = "sq_leer"
+regel = "block_leer"
+folgefragen = ["sq_1"]
+
+[[block.luecke]]
+id = "sq_ohne_staerken"
+regel = "facette_fehlt"
+facetten = ["staerken"]
+folgefragen = ["sq_2"]
+gilt_fuer = ["beratungsgespraech"]
+
+[[block]]
+id = "probleme"
+nr = 1
+label = "Probleme"
+farbe = "red"
+seite = "aktuell"
+leitfrage = "Platzhalter: Leitfrage zu den Problemen"
+
+[[block.hilfsfrage]]
+id = "pr_1"
+text = "Platzhalter: Hilfsfrage zu den Problemen 1"
+
+[[block.hilfsfrage]]
+id = "pr_2"
+text = "Platzhalter: Hilfsfrage zu den Problemen 2"
+
+[[block.nicht_tun]]
+id = "pr_nicht_1"
+text = "Platzhalter: Nicht tun bei den Problemen 1"
+art = "verbot"
+
+[[block.facette]]
+id = "problem"
+name = "Problem"
+fragen = ["pr_1"]
+
+[[block.facette]]
+id = "ursache"
+name = "Ursache"
+fragen = ["pr_2"]
+
+[[block.luecke]]
+id = "pr_leer"
+regel = "block_leer"
+folgefragen = ["pr_1"]
+
+[[block.luecke]]
+id = "pr_ohne_ursache"
+regel = "karte_ohne_bezug"
+von_facetten = ["problem"]
+fehlt_facette = "ursache"
+folgefragen = ["pr_2"]
+
+[[block]]
+id = "ziele"
+nr = 2
+label = "Ziele"
+farbe = "light_green"
+seite = "zukunft"
+leitfrage = "Platzhalter: Leitfrage zu den Zielen"
+
+[[block.hilfsfrage]]
+id = "zi_1"
+text = "Platzhalter: Hilfsfrage zu den Zielen 1"
+
+[[block.hilfsfrage]]
+id = "zi_2"
+text = "Platzhalter: Hilfsfrage zu den Zielen 2"
+
+[[block.nicht_tun]]
+id = "zi_nicht_1"
+text = "Platzhalter: Nicht tun bei den Zielen 1"
+art = "verbot"
+
+[[block.nicht_tun]]
+id = "zi_nicht_2"
+text = "Platzhalter: Empfehlung bei den Zielen 1"
+art = "empfehlung"
+
+[[block.facette]]
+id = "ergebnis"
+name = "Ergebnis"
+fragen = ["zi_1"]
+
+[[block.facette]]
+id = "messgroesse"
+name = "Messgröße"
+fragen = ["zi_2"]
+
+[[block.luecke]]
+id = "zi_leer"
+regel = "block_leer"
+folgefragen = ["zi_1"]
+
+[[block.luecke]]
+id = "zi_ohne_messgroesse"
+regel = "karte_ohne_bezug"
+von_facetten = ["ergebnis"]
+fehlt_facette = "messgroesse"
+folgefragen = ["zi_2"]
+hinweis = "Platzhalter: Hinweis an den Consultant"
+
+[[block]]
+id = "echte_ziele"
+nr = 2
+label = "Echte Ziele"
+farbe = "green"
+seite = "zukunft"
+leitfrage = "Platzhalter: Leitfrage zu den echten Zielen"
+
+[[block.hilfsfrage]]
+id = "ez_1"
+text = "Platzhalter: Hilfsfrage zu den echten Zielen 1"
+
+[[block.hilfsfrage]]
+id = "ez_2"
+text = "Platzhalter: Hilfsfrage zu den echten Zielen 2"
+
+[[block.nicht_tun]]
+id = "ez_nicht_1"
+text = "Platzhalter: Nicht tun bei den echten Zielen 1"
+art = "verbot"
+
+[[block.facette]]
+id = "persoenlich"
+name = "Persönliche Ebene"
+fragen = ["ez_1"]
+
+[[block.facette]]
+id = "zeitpunkt"
+name = "Zeitpunkt"
+fragen = ["ez_2"]
+
+[[block.luecke]]
+id = "ez_leer"
+regel = "block_leer"
+folgefragen = ["ez_1"]
+
+[[block.luecke]]
+id = "ez_ohne_persoenlich"
+regel = "facette_fehlt"
+facetten = ["persoenlich"]
+folgefragen = ["ez_1", "ez_2"]
+
+[[block]]
+id = "huerden"
+nr = 3
+label = "Hürden"
+farbe = "orange"
+seite = "aktuell"
+leitfrage = "Platzhalter: Leitfrage zu den Hürden"
+
+[[block.hilfsfrage]]
+id = "hu_1"
+text = "Platzhalter: Hilfsfrage zu den Hürden 1"
+
+[[block.hilfsfrage]]
+id = "hu_2"
+text = "Platzhalter: Hilfsfrage zu den Hürden 2"
+
+[[block.nicht_tun]]
+id = "hu_nicht_1"
+text = "Platzhalter: Nicht tun bei den Hürden 1"
+art = "verbot"
+
+[[block.nicht_tun]]
+id = "hu_nicht_2"
+text = "Platzhalter: Empfehlung bei den Hürden 1"
+art = "empfehlung"
+
+[[block.facette]]
+id = "personen"
+name = "Personen"
+fragen = ["hu_1"]
+
+[[block.facette]]
+id = "budget"
+name = "Budget"
+fragen = ["hu_2"]
+
+[[block.luecke]]
+id = "hu_leer"
+regel = "block_leer"
+folgefragen = ["hu_1"]
+
+[[block.luecke]]
+id = "hu_ohne_baustein"
+regel = "karte_ohne_bezug"
+von_facetten = ["personen", "budget"]
+fehlt_facette = "baustein"
+folgefragen = ["hu_2", "we_1"]
+
+[[block]]
+id = "weg"
+nr = 4
+label = "Weg"
+farbe = "blue"
+seite = "weg"
+leitfrage = "Platzhalter: Leitfrage zum Weg"
+
+[[block.hilfsfrage]]
+id = "we_1"
+text = "Platzhalter: Hilfsfrage zum Weg 1"
+
+[[block.nicht_tun]]
+id = "we_nicht_1"
+text = "Platzhalter: Nicht tun beim Weg 1"
+art = "verbot"
+
+[[block.facette]]
+id = "naechster_schritt"
+name = "Nächster Schritt"
+fragen = ["we_1"]
+
+[[block.facette]]
+id = "baustein"
+name = "Baustein"
+
+[[block.luecke]]
+id = "we_ohne_naechsten_schritt"
+regel = "facette_fehlt"
+facetten = ["naechster_schritt"]
+folgefragen = ["we_1"]
+
+# Erlaubte Bezuege einer Karte auf eine andere: von und nach als "block" oder
+# "block.facette". Ein Eintrag mit nur "block" gilt fuer jede Facette des Blocks.
+[[bezug]]
+von = "probleme.ursache"
+nach = "probleme.problem"
+
+[[bezug]]
+von = "ziele.messgroesse"
+nach = "ziele.ergebnis"
+
+[[bezug]]
+von = "echte_ziele"
+nach = "ziele"
+
+[[bezug]]
+von = "huerden"
+nach = "ziele"
+
+[[bezug]]
+von = "weg.baustein"
+nach = "huerden"
+
+# Marken: Wendungen, an denen der Code Teile des Beraters und Abschnitte im
+# Transkript erkennt. Listen duerfen leer sein.
+[marken]
+recap = ["Platzhalter: Recap-Wendung 1"]
+ideenangebot = ["Platzhalter: Ideenangebot 1"]
+framing = ["Platzhalter: Framing-Satz 1"]
+kritische_hinterfragung = ["Platzhalter: kritische Nachfrage 1"]
+abgleich = ["Platzhalter: Abgleich am Ende 1"]
+zustimmung = ["Platzhalter: Zustimmungswort 1"]
+
+# Fragen zur Gespraechsfuehrung quer durch alle Bloecke.
+# behandlung = "keine_karte": Antworten darauf werden keine Karte.
+# behandlung = "normal":      Antworten darauf werden wie andere Aussagen zugeordnet.
+[[fragengruppe]]
+id = "gruppe_1"
+name = "Platzhalter: Fragengruppe ohne Karte"
+behandlung = "keine_karte"
+fragen = ["Platzhalter: Frage zur Gesprächsführung 1"]
+
+[[fragengruppe]]
+id = "gruppe_2"
+name = "Platzhalter: Fragengruppe mit Karten"
+behandlung = "normal"
+fragen = ["Platzhalter: Frage zur Gesprächsführung 2"]
+
+# Wortlisten fuer die Pruefung der Karten.
+#   bewertung:       Woerter, die eine Aussage bewerten
+#   relativierung:   Woerter, die ein Problem kleinreden
+#   vage:            Schlagworte, die eine Nachfrage brauchen
+#   loesung_technik: Produkt-, Technik- und Massnahmenwoerter (Loesung statt Ziel?)
+[woerter]
+bewertung = ["Platzhalter: Bewertungswort 1"]
+relativierung = ["Platzhalter: Relativierung 1"]
+vage = ["Platzhalter: Schlagwort 1"]
+loesung_technik = ["Platzhalter: Technikwort 1"]

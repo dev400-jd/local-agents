@@ -117,6 +117,20 @@ enabled = true
 model = "large-v3-turbo"
 language = "de"
 
+# Klarheitstool: Der Methodik-Katalog (Leitfragen, Hilfsfragen, Luecken) ist eine
+# eigene Datei ausserhalb des Repos; Aufbau wie klarheit.example.toml. Pruefen mit
+# "python -m local_agents.klarheit_catalog". LOCAL_AGENTS_KLARHEIT_KATALOG geht diesem
+# Eintrag vor; ohne beides gilt ~/.config/local-agents/klarheit-katalog.toml.
+# audio_tage und transkript_tage: Frist in Tagen ab Anlage eines Laufs (ganze Zahlen
+# von 1 bis 3650). Danach loescht der naechste Aufruf von "klarheit" die Aufnahme
+# bzw. den ganzen Lauf; ohne Aufruf wird nichts geloescht. Anders als im Rest der
+# Datei sind die Schluessel hier deutsch, wie die Felder des Methodik-Katalogs;
+# ein unbekannter Schluessel (etwa audio_days) ist ein Fehler.
+# [klarheit]
+# katalog = "~/.config/local-agents/klarheit-katalog.toml"
+# audio_tage = 14
+# transkript_tage = 90
+
 # Modell: default gilt fuer alle Agenten, ein Agentenname fuer diesen einen.
 # In Mein Tag waehlt /model je Agent eines der lokal installierten
 # Ollama-Modelle und schreibt die Zeile hierher; Kommentare bleiben stehen.

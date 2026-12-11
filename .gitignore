@@ -5,3 +5,7 @@ __pycache__/
 research/**/run.lock
 # Arbeitsdateien von Claude Code (Worktrees, gespeicherte Workflows)
 .claude/
+# Echter Methodik-Katalog des Klarheitstools (Wortlaut des Leitfadens, nicht oeffentlich);
+# im Repo liegt nur klarheit.example.toml
+klarheit-katalog*.toml
+*.privat.toml

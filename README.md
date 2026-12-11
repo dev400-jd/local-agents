@@ -42,7 +42,10 @@ Was die Messung der Agenten ergeben hat, steht in
 | Testhilfen | `local_agents/testing.py` | Antworten des geskripteten Modells für beide Ausgabearten |
 | Kurzfassung | `local_agents/briefing.py` | Überblick über die offenen Aufgaben in wenigen Sätzen, zum Vorlesen |
 | Sprachausgabe | `local_agents/voice.py` | liest Text mit dem lokalen Sprachmodell Piper vor |
-| Spracheingabe | `local_agents/listen.py` | nimmt eine gesprochene Antwort auf und erkennt sie lokal mit Whisper |
+| Spracheingabe | `local_agents/listen.py` | nimmt eine gesprochene Antwort auf und erkennt sie lokal mit Whisper; setzt auch Aufnahmedateien in Segmente mit Zeitmarken um (`transcribe_file`) |
+| Klarheitstool | `local_agents/klarheit.py` | Stufe 1: aus der Aufnahme eines Kundengesprächs ein Transkript mit Zeitmarken, je Gespräch ein Lauf mit Einwilligung, Fristen und Löschen |
+| Transkript | `local_agents/transcript.py` | Segmente mit Zeitmarken: WebVTT lesen, mögliche Erkennungsfehler markieren, als JSONL und Markdown ablegen |
+| Methodik-Katalog | `local_agents/klarheit_catalog.py` | liest und prüft den Katalog des Klarheitstools (Blöcke, Hilfsfragen, Lücken) aus einer Datei außerhalb des Repos |
 | Rückmeldung | `local_agents/feedback.py` | setzt die Antwort auf den Plan um: Aufgaben herausnehmen oder ergänzen |
 | Status-Agent | `local_agents/status_agent.py` | kennt Datum und Uhrzeit, nennt die eine Aufgabe, die als Nächstes dran ist |
 | Termin-Agent | `local_agents/meeting_agent.py` | erkennt die Art des Termins und welche Ergebnisse dir dafür helfen |
@@ -2093,6 +2096,209 @@ kommt über Asana auch nicht hinein. Sichtbar werden in Asana aber Dateiname
 und Pfad. Dokumente außerhalb der Dokumentordner (etwa ein Recap im Vault)
 haben keine SharePoint-Adresse und werden nicht angeboten.
 
+## Klarheitstool
+
+Mit der Miro-Vorlage „Klarheitstool“ halten Consultants im Kundengespräch
+(Vorqualifizierung oder Beratungsgespräch) die Lage des Kunden in sechs
+Blöcken fest: Status Quo, Probleme, Ziele, Echte Ziele, Hürden und Weg. Ziel
+ist ein lokaler Agent, der aus der Aufnahme eines Gesprächs die Zettel des
+Boards befüllt. Das Board legt der Consultant vorher als leere Kopie der
+Vorlage an; der Agent soll später nur leere Zettel beschreiben, und die Farbe
+eines Zettels bestimmt den Block.
+
+Gebaut sind zwei Stufen, beide ohne Sprachmodell und ohne Miro:
+
+| Stufe | Was | Bausteine |
+|---|---|---|
+| 0 | Methodik-Katalog als Datendatei: Blöcke, Hilfsfragen, Lückenregeln | `klarheit_catalog.py` |
+| 1 | Transkript mit Zeitmarken aus der Aufnahme, je Gespräch ein Lauf | `klarheit.py`, `transcript.py`, `listen.transcribe_file` |
+
+Noch nicht gebaut sind der Befund aus dem Transkript (mit Modell), Prüfung und
+Freigabe, das Schreiben aufs Board und ein Befehl in „Mein Tag“.
+
+### Transkript (Stufe 1)
+
+```bash
+.venv/bin/python -m local_agents.klarheit einrichten       # Voraussetzungen prüfen
+.venv/bin/python -m local_agents.klarheit transkript ~/Downloads/gespraech.m4a --art vorqualifizierung
+.venv/bin/python -m local_agents.klarheit transkript 20261210-143012   # abgebrochenen Lauf fortsetzen
+.venv/bin/python -m local_agents.klarheit liste            # alle Läufe mit Status und Fristen
+.venv/bin/python -m local_agents.klarheit loeschen 20261210-143012 --nur-audio
+.venv/bin/python -m local_agents.klarheit loeschen 20261210-143012
+```
+
+So sieht ein Lauf im Terminal aus (Zahlen aus einer Probe mit einer
+synthetischen Aufnahme von 25 Sekunden):
+
+```text
+„gespraech.m4a“ wird nach der Einwilligung in den Lauf-Ordner verschoben, nicht kopiert.
+Haben alle Beteiligten, auch Kollegen, der Aufnahme und der lokalen Auswertung zugestimmt? (j/n) j
+Einwilligung am (JJJJ-MM-TT oder TT.MM.JJJJ, Enter = heute, 10.12.2026):
+Durch wen (alle, die zugestimmt haben, etwa Namen oder Rollen): Kundin, Kollege, ich
+Form (z. B. mündlich auf der Aufnahme, schriftlich, Einladung): mündlich auf der Aufnahme
+Kunde (Enter = ohne): Beispiel GmbH
+Lauf 20261210-143012 angelegt: ~/.local/share/local-agents/klarheit/20261210-143012
+Die Datei ist verschoben: ~/.local/share/local-agents/klarheit/20261210-143012/quelle/gespraech.m4a (vorher: ~/Downloads/gespraech.m4a)
+Erkenne die Aufnahme lokal mit Whisper (large-v3-turbo, mit VAD); Strg+C bricht ab …
+Transkript fertig nach 2 s: 00:24 · 7 Segmente · keine Hinweise
+Lesen: ~/.local/share/local-agents/klarheit/20261210-143012/transkript.md
+Fristen: Aufnahme bis 24.12.2026, Transkript bis 10.03.2027; danach löscht der nächste Aufruf. Vorher löschen: python -m local_agents.klarheit loeschen 20261210-143012 [--nur-audio]
+```
+
+- **Eingang:** eine Audiodatei oder ein WebVTT. Was nicht schon WAV mit
+  16 kHz und 16 bit ist, wandelt macOS `afconvert` um (etwa m4a, mp3, aiff,
+  caf); die Umwandlung entsteht im Lauf-Ordner und ist gleich wieder weg. Ein
+  WebVTT (`.vtt`, etwa das Transkript aus Teams) bringt die Sprechernamen mit;
+  Whisper allein erkennt keine Sprecher. Bevor die Datei verschoben wird,
+  prüft der Befehl, ob sie Ton enthält (macOS `afinfo`, liest nur) bzw. ob
+  sich das WebVTT lesen lässt und Text hat; sonst entsteht kein Lauf, und die
+  Datei bleibt, wo sie ist.
+- **Erkennung:** Whisper läuft mit VAD, einem kleinen Modell, das Sprechpausen
+  erkennt. Ohne VAD erfindet Whisper in langer Stille Sätze und wiederholt sie
+  in Schleifen. Whisper bekommt keine Vorgabe (auch nicht den Kundennamen):
+  In der Abnahme ließ es mit Vorgabe alle 7 Zeilen einer schlecht erkannten
+  synthetischen Stimme weg, ohne Vorgabe 3 davon, darunter das Budget; die
+  übrigen kamen als Kauderwelsch an. Modell und Sprache stehen unter
+  `[listen]` im Profil. Je
+  fünf Minuten erkannten Tons steht eine Zeile „… 05:00 erkannt“ auf stderr.
+- **Prüfung:** Markiert wird, was nach einem Fehler der Erkennung aussieht:
+  derselbe Text dreimal und öfter hintereinander, mehr als 30 Sekunden ohne
+  Text, bekannte Abspann-Floskeln von Whisper und „Zeit unsicher“: ein
+  Segment über 10 Sekunden mit weniger als einem Wort je Sekunde. Whisper legt
+  mit VAD Sätze vor und nach einer langen Pause manchmal in ein Segment; die
+  Pause ist dann keine Lücke zwischen Segmenten, und die Zeitmarke stimmt für
+  den zweiten Satz nicht. Entfernt wird nichts.
+- **Fehler:** Scheitert die Erkennung oder bricht Strg+C sie ab, steht der Lauf
+  auf `fehler`, mit Grund in `lauf.json`, und die Datei bleibt im Lauf-Ordner.
+  `transkript <lauf-id>` setzt fort, ohne neue Einwilligung. Hilft ein neuer
+  Versuch nicht (keine Rede erkannt), nennt die Ausgabe den Befehl, mit dem
+  die Datei an ihren Ursprung zurückkommt. `liste` zeigt den Grund und welche
+  Läufe nicht fertig sind. Strg+C wirkt auch beim ersten Laden des
+  Whisper-Modells sofort; eine halb geladene Datei bleibt nicht liegen.
+- **Gesprächsart:** ohne `--art` Beratungsgespräch.
+- **Lesen:** `transkript.md` im Lauf-Ordner, oder
+  `python -m local_agents.transcript <lauf-ordner>/segmente.jsonl`.
+
+Rückgabe: 0 erledigt, 1 Fehler oder nicht ausgeführt (keine Einwilligung,
+keine Bestätigung), 2 falscher Aufruf.
+
+### Einwilligung
+
+Ohne Einwilligung entsteht kein Lauf und kein Transkript. Im Terminal fragt
+`transkript` immer, ob alle Beteiligten, auch Kollegen, der Aufnahme und der
+lokalen Auswertung zugestimmt haben; nur `j` oder `ja` gilt. Danach fragt er
+nach dem Datum, wer zugestimmt hat und in welcher Form, und nach dem Kunden
+(Enter = ohne). Stehen Datum, wer und Form schon als Optionen da, zeigt er sie
+und fragt, ob sie für dieses Gespräch gelten; so gilt eine Einwilligung aus
+einem früheren Befehl (etwa aus der Shell-History) nie unbemerkt für ein neues
+Gespräch. Ohne Terminal geht es nur mit allen drei Angaben als Optionen, dann
+ohne Frage; sonst bricht der Befehl mit einem Hinweis ab:
+
+```bash
+.venv/bin/python -m local_agents.klarheit transkript gespraech.vtt \
+  --einwilligung-am 2026-12-10 --einwilligung-durch "alle Beteiligten" \
+  --einwilligung-form "mündlich auf der Aufnahme"
+```
+
+Die Angaben stehen in `lauf.json`. Sie sind eine Selbstauskunft: Der Code kann
+nicht prüfen, ob sie stimmen. Das ist ein Hinweis, keine Rechtsprüfung.
+
+### Ablage und Löschen
+
+Je Gespräch gibt es einen Ordner unter
+`~/.local/share/local-agents/klarheit/<lauf-id>/` (anderer Ort:
+`LOCAL_AGENTS_KLARHEIT_DIR`), nur für dich lesbar. Die Lauf-id ist ein
+Zeitstempel; der Kundenname steht nie im Ordnernamen.
+
+| Datei | Inhalt |
+|---|---|
+| `lauf.json` | Kunde, Gesprächsart, Einwilligung, Ursprung der Datei, Status, Fristen, Zahl der Hinweise je Art |
+| `quelle/` | die Aufnahme oder das WebVTT |
+| `segmente.jsonl` | das Transkript, eine Zeile je Segment mit Kennung (`S0001`, …) und Zeitmarken |
+| `transkript.md` | dasselbe zum Lesen |
+
+- Die Datei wird in den Lauf-Ordner **verschoben**, nicht kopiert, damit das
+  Löschen vollständig ist. Wohin sie ging, steht im Terminal, woher sie kam,
+  in `lauf.json`.
+- Die Fristen zählen in Tagen ab Anlage des Laufs und stehen im Profil:
+
+  ```toml
+  [klarheit]
+  audio_tage = 14        # danach löscht der nächste Aufruf die Aufnahme
+  transkript_tage = 90   # danach löscht der nächste Aufruf den ganzen Lauf
+  ```
+
+- Jeder Aufruf von `klarheit` (`transkript`, `liste`, `loeschen`,
+  `einrichten`) löscht zuerst, was über der Frist ist, und sagt es. Ohne
+  Aufruf wird nichts gelöscht; einen Dienst dafür gibt es noch nicht. Einen
+  Lauf mit unlesbarer `lauf.json` löscht nur `loeschen`.
+- `loeschen <lauf-id>` löscht den ganzen Lauf-Ordner, `--nur-audio` nur die
+  Aufnahme; das Transkript bleibt, und `lauf.json` vermerkt `audio_geloescht`.
+  Hat der Lauf noch kein Transkript, warnt der Befehl, denn ohne Aufnahme
+  lässt er sich nicht mehr transkribieren. Im Terminal fragt der Befehl nach,
+  ohne Terminal löscht er nur mit `--ja`.
+- Jede Löschung, nach Frist oder auf Befehl, steht als eine Zeile ohne Inhalt
+  in `protokoll.jsonl` im Daten-Ordner: Lauf-id, was, wann und warum; kein
+  Kunde und kein Dateiname.
+- Was außerhalb des Lauf-Ordners liegt, löscht der Agent nicht: Kopien der
+  Aufnahme (etwa in Sprachmemos, Teams oder unter Downloads) und die
+  Shell-History, in der Dateiname und Optionen des Aufrufs stehen. Nach dem
+  Löschen nennt er, woher die Datei kam.
+- `einrichten` prüft Daten-Ordner, Spracherkennung, `afconvert`, Whisper- und
+  VAD-Modell und den Katalog (für Stufe 1 kein Muss).
+
+### Was den Rechner verlässt
+
+Nichts. Stufe 1 fragt kein Sprachmodell, schreibt nicht auf Miro und schickt
+nichts ins Netz; Whisper läuft lokal. Heruntergeladen werden nur einmalig das
+Whisper-Modell und das VAD-Modell (dieses mit geprüfter SHA-256-Summe).
+
+### Methodik-Katalog (Stufe 0)
+
+Was das Board je Block fragt (Leitfrage, Hilfsfragen, was man im Gespräch
+lassen sollte) und welche Lücken der Agent später meldet, steht in einer
+TOML-Datei außerhalb des Repos. Den Wortlaut pflegen die
+Methodik-Verantwortlichen dort; er gehört nicht ins öffentliche Repo. Im Repo
+zeigt `klarheit.example.toml` den Aufbau, nur mit Platzhaltern.
+
+```bash
+.venv/bin/python -m local_agents.klarheit_catalog            # Katalog am Fundort prüfen, Übersicht
+.venv/bin/python -m local_agents.klarheit_catalog --voll     # dazu alle Texte
+.venv/bin/python -m local_agents.klarheit_catalog klarheit.example.toml
+```
+
+Die Übersicht ohne `--voll` zeigt nur Zahlen, ids, Farben und Blocknamen,
+keine Texte aus dem Katalog. Nur sie gehört in ein Issue, einen PR oder die
+Doku; die Ausgabe mit `--voll` enthält den Wortlaut. Eine Kopie des Katalogs
+im Repo unter `klarheit-katalog*.toml` oder `*.privat.toml` übergeht Git
+(`.gitignore`), und ein Test sucht in allen Dateien, die Git sieht, nach
+Board-Adressen und Item-ids von Miro.
+
+Fundort, das erste gewinnt: Pfad als Argument, `LOCAL_AGENTS_KLARHEIT_KATALOG`,
+`katalog` unter `[klarheit]` im Profil, sonst
+`~/.config/local-agents/klarheit-katalog.toml`. Rückgabe: 0 gültig, 1 Mängel
+(Liste auf stderr), 2 falscher Aufruf. Die Katalogversion ist `version` aus
+der Datei plus die ersten 12 Zeichen ihrer SHA-256-Summe; jede Änderung an der
+Datei ändert sie.
+
+### Grenzen
+
+- Geprüft nur mit Tests und synthetischen `say`-Aufnahmen (zuletzt 135
+  Sekunden mit 40 Sekunden Pause). Dauer und Fehler der Erkennung an echten
+  Gesprächen von 60 bis 90 Minuten sind nicht gemessen.
+- Rede, die Whisper still weglässt (Lücken unter 30 Sekunden) oder
+  unverständlich erkennt, wird nicht markiert; „Zeit unsicher“ fängt nur einen
+  Teil davon. Die Schwellen der Prüfung sind an echten Gesprächen nicht
+  gemessen. Die Fragen im Terminal (Einwilligung,
+  Bestätigung beim Löschen) sind nur mit nachgestellten Eingaben getestet.
+- Keine Sprechertrennung; nur ein WebVTT bringt Namen mit.
+- Der Katalog ist von den Methodik-Verantwortlichen noch nicht abgenommen.
+  Facetten, Bezüge und Lückenregeln sind aus dem Board abgeleitet, die
+  Kartengrenzen vorläufig.
+- In „Mein Tag“ gibt es noch keinen Befehl. Eine lange Transkription liefe
+  dort im Sitzungs-Thread und hielte ihn auf; deshalb vorerst über die
+  Kommandozeile.
+
 ## Gesprächs-Agent
 
 Im Einstieg: freier Text.
@@ -2845,6 +3051,7 @@ Felder der Datei:
 | `[messages]` `form` | Anrede in den Entwürfen des [Nachrichten-Agenten](#nachrichten-agent), `du` oder `Sie` |
 | `[voice]` `enabled`, `model`, `speed`, `speaker`, `voice` | Sprachausgabe, siehe [Stimme anpassen](#stimme-anpassen) |
 | `[listen]` `enabled`, `model`, `language` | Spracheingabe, siehe [Gesprochene Antwort](#gesprochene-antwort) |
+| `[klarheit]` `katalog`, `audio_tage`, `transkript_tage` | Klarheitstool: Fundort des Methodik-Katalogs (leer: `~/.config/local-agents/klarheit-katalog.toml`) und Fristen in Tagen ab Anlage eines Laufs für Aufnahme und ganzen Lauf (Standard 14 und 90, höchstens 3650); danach löscht der nächste Aufruf von `klarheit`. Deutsche Schlüssel wie im Katalog; ein unbekannter Schlüssel ist ein Fehler. Siehe [Klarheitstool](#klarheitstool) |
 | `[telegram]` `enabled`, `chat_id`, `ask_at` | Telegram-Kanal des Scrum Masters, siehe [Telegram (freiwillig)](#telegram-freiwillig); ohne Eintrag aus |
 | `[models]` `<agent>` | Modell je Agent: Ollama-Name (mit Vorsilbe `ollama:NAME`, wenn er wie ein Anbieter aussieht) oder ein Modell außerhalb des Rechners (`openai:…`, `claude-abo:…`, `chatgpt-abo:…`, Name mit `-cloud`), Letzteres erst nach Freigabe; siehe [Modell je Agent](#modell-je-agent) und [Cloud-Modelle und Abos](#cloud-modelle-und-abos-freiwillig) |
 | `[planning]` `skip` | Planungs-Agent: Stichwörter im Titel, für die keine Aufgabe entsteht |

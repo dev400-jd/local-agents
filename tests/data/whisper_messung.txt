@@ -1,0 +1,91 @@
+# Ausschnitte aus einer Messung der Spracherkennung (Whisper large-v3-turbo, lokal) auf einem
+# erfundenen Gespraech, das macOS "say" nachgesprochen hat. Nur Aussagen der Kundenseite und
+# Zeilen, die Whisper erfunden hat. Format: [Anfang-Ende in Sekunden] erkannter Text.
+
+## ohne_vad_stille: ohne VAD nach 60 s leisem Rauschen; Schleife mit falscher Zahl (30.000 statt 50.000)
+[  128.3-  136.3] Ja, genau so. Und bitte nicht vergessen, dass unser Budget für externe Beratung dieses Jahr bei rund 50.000 Euro liegt.
+[  138.7-  168.7] Ja, genau so. Und bitte nicht vergessen, dass unser Budget für externe Beratung dieses Jahr bei rund 30.000 Euro liegt.
+[  168.7-  198.7] Ja, genau so. Und bitte nicht vergessen, dass unser Budget für externe Beratung dieses Jahr bei rund 30.000 Euro liegt.
+[  198.7-  203.7] Ja, genau so. Und bitte nicht vergessen, dass unser Budget für externe Beratung dieses Jahr bei rund 30.000 Euro liegt.
+[  203.7-  204.7] Ja, genau so. Und bitte nicht vergessen, dass unser Budget für externe Beratung dieses Jahr bei rund 30.000 Euro liegt.
+[  204.7-  228.7] Ja, genau so. Und bitte nicht vergessen, dass unser Budget für externe Beratung dieses Jahr bei rund 30.000 Euro liegt.
+[  228.7-  234.7] Ja, genau so. Und bitte nicht vergessen, dass unser Budget für externe Beratung dieses Jahr bei rund 30.000 Euro liegt.
+[  234.7-  235.7] Ja, genau so. Und bitte nicht vergessen, dass unser Budget für externe Beratung dieses Jahr bei rund 30.000 Euro liegt.
+[  235.7-  243.7] Und bitte nicht vergessen, dass unser Budget für externe Beratung dieses Jahr bei rund 30.000 Euro liegt.
+[  243.7-  249.7] Was ist das? Und bitte nicht vergessen, dass unser Budget für externe Beratung dieses Jahr bei rund 30.000 Euro liegt.
+[  249.7-  257.7] Und bitte nicht vergessen, dass unser Budget für externe Beratung dieses Jahr bei rund 30.000 Euro liegt.
+[  257.7-  259.7] Und bitte nicht vergessen, dass unser Budget für externe Beratung dieses Jahr bei rund 30.000 Euro liegt.
+[  259.7-  265.7] Und bitte nicht vergessen, dass unser Budget für externe Beratung dieses Jahr bei rund 30.000 Euro liegt.
+[  265.7-  273.7] Und bitte nicht vergessen, dass unser Budget für externe Beratung dieses Jahr bei rund 30.000 Euro liegt.
+[  273.7-  285.7] Das ist das zweite große Thema. Uns fehlen vier Servicetechniker. Die Stellen sind seit acht Monaten offen.
+[  285.7-  298.7] Unser Produktionsleiter, Herr Berger, wäre bereit. Er braucht aber klare Kennzahlen und Befugnisse.
+
+## ohne_vad_lang: ohne VAD, lange Datei; Schleife, die "God." mehrmals unterbricht
+[  792.7-  801.7] Wenn wir einen festen Vertriebsprozess hätten und ich jede Woche einen Überblick über die wichtigsten Zahlen bekäme, ohne nachfragen zu müssen.
+[  801.7-  804.7] God. Damn old Hitschfest.
+[  804.7-  806.7] God. Damn old Hitschfest.
+[  806.7-  807.7] God. Damn old Hitschfest.
+[  807.7-  808.7] God. Damn old Hitschfest.
+[  808.7-  809.7] God. Damn old Hitschfest.
+[  809.7-  810.7] God. Damn old Hitschfest.
+[  810.7-  811.7] God. Damn old Hitschfest.
+[  811.7-  812.7] God. Damn old Hitschfest.
+[  812.7-  813.7] God. Damn old Hitschfest.
+[  813.7-  814.7] God. Damn old Hitschfest.
+[  814.7-  815.7] God. Damn old Hitschfest.
+[  815.7-  816.7] God. Damn old Hitschfest.
+[  816.7-  817.7] God. Damn old Hitschfest.
+[  817.7-  818.7] God. Damn old Hitschfest.
+[  818.7-  819.7] God. Damn old Hitschfest.
+[  819.7-  820.7] God. Damn old Hitschfest.
+[  820.7-  821.7] God. Damn old Hitschfest.
+[  821.7-  822.7] God. Damn old Hitschfest.
+[  822.7-  823.7] God.
+[  823.7-  824.7] God. Damn old Hitschfest.
+[  824.7-  825.7] God.
+[  825.7-  826.7] God. Damn old Hitschfest.
+[  826.7-  827.7] God. Damn old Hitschfest.
+[  827.7-  828.7] God. Damn old Hitschfest.
+[  828.7-  829.7] God. Damn old Hitschfest.
+[  829.7-  830.7] God. Damn old Hitschfest.
+[  830.7-  831.7] God. Damn old Hitschfest.
+[  831.7-  832.7] God. Damn old Hitschfest.
+[  832.7-  833.7] God. Damn old Hitschfest.
+[  833.7-  834.7] God. Damn old Hitschfest.
+[  834.7-  835.7] God. Damn old Hitschfest.
+[  835.7-  836.7] God. Damn old Hitschfest.
+[  836.7-  837.7] God. Damn old Hitschfest.
+[  837.7-  838.7] God. Damn old Hitschfest.
+[  838.7-  839.7] God. Damn old Hitschfest.
+[  839.7-  840.7] God. Damn old Hitschfest.
+[  840.7-  841.7] God. Damn old Hitschfest.
+[  841.7-  842.7] God. Damn old Hitschfest.
+[  842.7-  843.7] God. Damn old Hitschfest.
+[  843.7-  844.7] God. Damn old Hitschfest.
+[  844.7-  845.7] God.
+[  845.7-  846.7] God. Damn old Hitschfest.
+[  846.7-  847.7] God. Damn old Hitschfest.
+[  847.7-  848.7] God. Damn old Hitschfest.
+[  848.7-  849.7] God. Damn old Hitschfest.
+[  849.7-  850.7] God. Damn old Hitschfest.
+[  850.7-  851.7] God. Damn old Hitschfest.
+[  851.7-  851.7] God. Damn old Hitschfest.
+[  851.7-  852.7] God. Damn old Hitschfest.
+[  852.7-  853.7] God. Damn old Hitschfest.
+[  853.7-  854.7] God. Damn old Hitschfest.
+[  854.7-  855.7] God. Damn old Hitschfest.
+[  855.7-  856.7] God. Damn old Hitschfest.
+[  856.7-  857.7] God. Damn old Hitschfest.
+[  857.7-  858.7] God. Damn old Hitschfest.
+[  858.7-  859.7] God. Damn old Hitschfest.
+[  859.7-  860.7] God. Damn old Hitschfest.
+[  860.7-  861.7] God. Damn old Hitschfest.
+[  861.7-  862.7] God. Damn old Hitschfest.
+[  862.7-  863.7] God.
+[  863.7-  864.7] God. Damn old Hitschfest.
+[  864.7-  865.7] God. Damn old Hitschfest.
+[  865.7-  883.5] Der Vertrieb. Wir haben keinen planbaren Neukundenprozess. Die Aufträge kommen über Empfehlungen, und das schwankt stark von Quartal zu Quartal.
+
+## mit_vad_stille: dieselbe Stelle mit VAD; keine Schleife, aber eine Luecke
+[  128.4-  136.3] Ja, genau so. Und bitte nicht vergessen, dass unser Budget für externe Beratung dieses Jahr bei rund 50.000 Euro liegt.
+[  204.3-  215.5] Gerne. Wir sind ein Maschinenbauer mit rund 80 Mitarbeitern, Umsatz etwa 12 Millionen Euro im letzten Jahr. Wir wachsen, aber der Gewinn wächst nicht mit.

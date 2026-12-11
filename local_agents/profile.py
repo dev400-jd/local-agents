@@ -115,6 +115,13 @@ class Profile:
     telegram_enabled: bool = False
     telegram_chat_id: int | None = None
     telegram_ask_at: tuple[str, ...] = ()  # Uhrzeiten "HH:MM", an denen der Bot nachfragt
+    # Klarheitstool: Pfad des Methodik-Katalogs (klarheit_catalog.py; LOCAL_AGENTS_KLARHEIT_KATALOG
+    # geht vor, leer = Standardpfad) und die Fristen in Tagen ab Anlage eines Laufs: Danach loescht
+    # der naechste Aufruf von klarheit die Aufnahme bzw. den ganzen Lauf (ohne Aufruf nichts).
+    # Die Schluessel in [klarheit] sind deutsch wie die Felder des Katalogs.
+    klarheit_katalog: str = ""
+    klarheit_audio_tage: int = 14
+    klarheit_transkript_tage: int = 90
 
     def model_for(self, agent: str) -> str:
         """Eintrag fuer den Agenten: sein eigener, sonst der aus ``MODEL_FALLBACKS``
@@ -253,6 +260,37 @@ def _minutes(value: object) -> int:
     return value
 
 
+KLARHEIT_KEYS = ("katalog", "audio_tage", "transkript_tage")
+KLARHEIT_MAX_DAYS = 3650
+
+
+def _klarheit(path: Path, section: object) -> dict[str, object]:
+    """Felder aus ``[klarheit]``: Katalogpfad und Fristen in Tagen (ganze Zahlen von 1 bis 3650).
+
+    Ein unbekannter Schluessel ist ein Fehler, damit eine Loeschfrist nie
+    still wegen eines Tippfehlers (etwa ``audio_days``) auf dem Standard steht.
+    """
+    if not isinstance(section, dict):
+        raise ProfileError(f"{path}: [klarheit] muss ein Abschnitt sein.")
+    unknown = sorted(set(section) - set(KLARHEIT_KEYS))
+    if unknown:
+        raise ProfileError(
+            f"{path}: Unbekannt in [klarheit]: {', '.join(unknown)}. Erlaubt sind {', '.join(KLARHEIT_KEYS)}."
+        )
+    katalog = section.get("katalog", "")
+    if not isinstance(katalog, str):
+        raise ProfileError(f'{path}: katalog in [klarheit] braucht einen Pfad in Anführungszeichen, etwa "~/klarheit.toml".')
+    fields: dict[str, object] = {"klarheit_katalog": katalog.strip()}
+    for key, default in (("audio_tage", 14), ("transkript_tage", 90)):
+        value = section.get(key, default)
+        if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= KLARHEIT_MAX_DAYS:
+            raise ProfileError(
+                f"{path}: {key} in [klarheit] muss eine ganze Zahl von 1 bis {KLARHEIT_MAX_DAYS} sein (Tage)."
+            )
+        fields[f"klarheit_{key}"] = value
+    return fields
+
+
 def load_profile(path: Path | None = None) -> Profile:
     """Laedt das Profil; ohne Datei gibt es ein leeres Profil."""
     path = path or profile_path()
@@ -320,6 +358,7 @@ def load_profile(path: Path | None = None) -> Profile:
         raise ProfileError(f"{path}: form in [messages] muss \"du\" oder \"Sie\" sein.")
     return Profile(
         **days,
+        **_klarheit(path, data.get("klarheit", {})),
         message_form=form,
         voice_enabled=bool(speech.get("enabled", True)),
         voice=str(speech.get("voice", "Anna")),

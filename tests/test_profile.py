@@ -176,6 +176,41 @@ class TestLoadProfile(unittest.TestCase):
         with self.assertRaises(ProfileError):
             load_profile(self.write("[person"))
 
+    def test_klarheit_settings(self) -> None:
+        self.assertEqual(
+            (Profile().klarheit_katalog, Profile().klarheit_audio_tage, Profile().klarheit_transkript_tage), ("", 14, 90)
+        )
+        profile = load_profile(self.write('[klarheit]\nkatalog = " ~/katalog.toml "\naudio_tage = 7\ntranskript_tage = 30\n'))
+        self.assertEqual(
+            (profile.klarheit_katalog, profile.klarheit_audio_tage, profile.klarheit_transkript_tage),
+            ("~/katalog.toml", 7, 30),
+        )
+        self.assertEqual(load_profile(self.write("[klarheit]\naudio_tage = 1\n")).klarheit_transkript_tage, 90)
+        longest = load_profile(self.write("[klarheit]\ntranskript_tage = 3650\n"))
+        self.assertEqual(longest.klarheit_transkript_tage, 3650)
+
+    def test_rejects_nonsense_in_klarheit(self) -> None:
+        for bad in ("audio_tage = 0", "transkript_tage = -5", 'audio_tage = "14"', "audio_tage = true",
+                    "transkript_tage = 1.5", "katalog = 3", "katalog = []", "transkript_tage = 3651",
+                    "audio_tage = 99999999", "audio_days = 7"):  # fmt: skip
+            with self.subTest(line=bad), self.assertRaises(ProfileError):
+                load_profile(self.write(f"[klarheit]\n{bad}\n"))
+        with self.assertRaises(ProfileError):
+            load_profile(self.write('klarheit = "an"\n'))
+
+    def test_example_profile_loads(self) -> None:
+        example = Path(__file__).resolve().parent.parent / "profile.example.toml"
+        profile = load_profile(example)
+        self.assertEqual((profile.klarheit_katalog, profile.klarheit_audio_tage), ("", 14))
+        commented = example.read_text(encoding="utf-8").replace("# [klarheit]", "[klarheit]")
+        for key in ("katalog", "audio_tage", "transkript_tage"):
+            commented = commented.replace(f"# {key} = ", f"{key} = ")
+        profile = load_profile(self.write(commented))
+        self.assertEqual(
+            (profile.klarheit_katalog, profile.klarheit_audio_tage, profile.klarheit_transkript_tage),
+            ("~/.config/local-agents/klarheit-katalog.toml", 14, 90),
+        )
+
 
 class TestModels(unittest.TestCase):
     def test_agent_entry_wins_over_default_and_default_over_nothing(self) -> None:
