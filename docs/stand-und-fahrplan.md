@@ -365,5 +365,7 @@ Für Einstieg, Modellschicht und Hintergrunddienst gelten die offenen Stufen im
   bleibt gleich, damit keine Freigabe verfällt. Gebaut, mit Stubs getestet und
   am echten llama-server mit einem kleinen Modell (`bonsai-2`, 2,5 GB)
   erprobt: einfache Antwort, Werkzeugaufruf, Schemaantwort und der Hinweis bei
-  abgeschaltetem Server. Mit Qwen4 selbst nicht erprobt; Qwen4-35B-A3B
-  (`UD-IQ4_XS`, 32 GB) übersteigt die 24 GB RAM dieses Rechners.
+  abgeschaltetem Server. Qwen4-35B-A3B (`UD-IQ4_XS`, 32 GB) übersteigt die 24 GB RAM dieses Rechners: der
+  einfache Start scheiterte am Grafikspeicher, mit `--load-mode mmap --lazy-mode on`,
+  Token-Einbettung auf der CPU und einem Slot lief der Server (Befehl im README). Eine
+  Agentenantwort über Qwen4 ist noch nicht gemessen (Dauer, Denk-Tokens).

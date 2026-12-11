@@ -2686,12 +2686,21 @@ fragen = "llamacpp:unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS"
 - **Adresse:** `LLAMACPP_BASE_URL`, Standard `http://127.0.0.1:9931/v1`. Zeigt sie
   auf einen anderen Rechner, ist der Eintrag ein Fehler und kein Weg nach außen:
   Ein fremder llama-server wird nicht freigegeben.
-- **Start** (von Hand, das Projekt startet ihn nicht):
-  `~/llama.cpp/build/bin/llama-server -hf unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS --port 9931 -c 16384`
-  (Port 9931 ist in dieser Fassung der Standard). Die Agenten rufen Werkzeuge
-  auf; das geht nur mit der Jinja-Vorlage, die hier Standard ist (`--no-jinja`
-  würde es abschalten). `-c` legt das Kontextfenster fest; `/model` zeigt es an.
-  Denkt das Modell lang, zehrt das an `MAX_OUTPUT_TOKENS`; dafür gibt es
+- **Start** (von Hand, das Projekt startet ihn nicht). Diese Fassung lief am
+  2026-12-11 auf dem 24-GB-Rechner durch:
+  ```
+  ~/llama.cpp/build/bin/llama-server \
+    -hf unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS \
+    --load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU \
+    --spec-type draft-mtp --spec-draft-n-max 2 \
+    --no-mmproj -np 1 -c 16384 \
+    --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0
+  ```
+  Ein Server mit `-np 1` (ein Slot) bedient eine Anfrage nach der anderen.
+  Port 9931 ist in dieser Fassung der Standard. Die Agenten rufen Werkzeuge auf;
+  das geht nur mit der Jinja-Vorlage, die hier Standard ist (`--no-jinja` würde
+  es abschalten). `-c` legt das Kontextfenster fest; `/model` zeigt es an. Denkt
+  das Modell lang, zehrt das an `MAX_OUTPUT_TOKENS`; dafür gibt es
   `--reasoning-budget` und `--reasoning-effort`. Beides ist nicht gemessen.
 - **Auswahl:** `/model` bietet das Modell an, solange der Server läuft (er lädt beim
   Start genau eines). Ist er aus, fehlt es in der Liste, ohne Fehler; ein Eintrag
@@ -2700,13 +2709,12 @@ fragen = "llamacpp:unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS"
   bekommt `-c` beim Start), Embeddings (`[search] embeddings` bleibt bei Ollama)
   und mehrere Modelle gleichzeitig.
 - **Speicher:** Qwen4-35B-A3B in `UD-IQ4_XS` ist 32 GB groß, der Rechner hat 24 GB
-  RAM (`iogpu.wired_limit_mb` 21504). Der Start oben endete am 2026-12-11 mit
-  `Insufficient Memory (kIOGPUCommandBufferCallbackErrorOutOfMemory)` schon beim
-  ersten Prompt: Die Gewichte passen nicht in den Grafikspeicher. Ungetestet, aber
-  naheliegend für ein MoE-Modell mit 3 B aktiven Parametern: die Experten im
-  Arbeitsspeicher lassen und weniger parallel rechnen,
-  `llama-server -hf … --port 9931 -c 16384 --cpu-moe -np 1 -b 512`. Ob das schnell
-  genug für die Agenten ist, ist nicht gemessen.
+  RAM (`iogpu.wired_limit_mb` 21504). Ein einfacher Start mit `-hf … -c 16384`
+  endete mit `Insufficient Memory (kIOGPUCommandBufferCallbackErrorOutOfMemory)`
+  schon beim ersten Prompt; die Gewichte passen nicht in den Grafikspeicher.
+  Mit den Optionen oben (`mmap` mit `--lazy-mode`, die Token-Einbettung auf der CPU,
+  ein Slot, ohne Bild-Teil) lief er durch. Wie schnell er für die Agenten ist,
+  ist nicht gemessen.
 
 Die Rückmeldung auf den Plan läuft im Planungs-Agenten. Sie hat einen eigenen
 Eintrag `rueckmeldung`; fehlt er, gilt der des Planers (`planner`), dann
