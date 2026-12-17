@@ -43,6 +43,7 @@ stillen Wechsel zwischen lokal und Cloud. ``LOCAL_AGENTS_NUR_LOKAL=1`` laesst nu
 lokale Modelle zu. Embeddings laufen immer lokal (search.local_embedder).
 """
 
+import asyncio
 import hashlib
 import ipaddress
 import json
@@ -780,23 +781,56 @@ class CloudModel(WrapperModel):
             _answered(line, stream.get())
 
 
-class LocalServerModel(WrapperModel):
-    """Huelle um ein Modell im eigenen llama-server: aendert nichts an Anfrage und Antwort.
+# Denkaufwand, den die Vorlage eines Modells im llama-server ablehnen kann (HTTP 400): Qwen4 kennt nur low, high
+# und xhigh. Die Agenten senden low, der Termin-Agent medium.
+SERVER_EFFORT = {"minimal": "low", "medium": "low", "max": "high"}
 
-    Sie markiert nur Fehler mit dem Server (``errors.LLAMACPP_ACCOUNT``), damit der
-    Hinweis (errors.explain) „llama-server läuft nicht“ sagt statt „Ollama läuft
-    nicht“. Kein Protokoll und keine Freigabe: Nichts verlaesst den Rechner.
+
+class LocalServerModel(WrapperModel):
+    """Huelle um ein Modell im eigenen llama-server. Kein Protokoll und keine Freigabe: Nichts verlaesst den Rechner.
+
+    Drei Dinge tut sie:
+
+    - Vor der ersten Anfrage prueft sie, dass der Server das eingetragene Modell
+      geladen hat. Ein llama-server mit einem Modell antwortet sonst auf jeden
+      Namen mit dem, was er geladen hat.
+    - Einen Denkaufwand, den die Vorlage ablehnen kann, ersetzt sie (``SERVER_EFFORT``).
+    - Sie markiert Fehler mit dem Server (``errors.LLAMACPP_ACCOUNT``), damit der
+      Hinweis (errors.explain) „llama-server läuft nicht“ sagt statt „Ollama läuft
+      nicht“. Ein Attribut ``account`` hat sie bewusst nicht: Daran erkennt die
+      Anzeige ein Modell ausserhalb des Rechners (runtime.model_identity).
     """
 
-    account: str
-
-    def __init__(self, wrapped: Model, *, account: str = LLAMACPP_ACCOUNT) -> None:
+    def __init__(self, wrapped: Model) -> None:
         super().__init__(wrapped)
-        self.account = account
+        self._served = False  # der Name ist gegen den Server geprueft
 
     def _tag(self, exc: BaseException) -> None:
         if isinstance(exc, ModelAPIError):
-            setattr(exc, ACCOUNT_ATTR, self.account)
+            setattr(exc, ACCOUNT_ATTR, LLAMACPP_ACCOUNT)
+
+    async def _check_served(self) -> None:
+        """``LlmSetupError``, wenn der Server ein anderes Modell geladen hat. Antwortet er nicht, meldet das die Anfrage."""
+        if self._served:
+            return
+        served = await asyncio.to_thread(llamacpp.models)
+        if not served:
+            return
+        name = self.wrapped.model_name
+        if not any(name == model.id or name in model.aliases for model in served):
+            loaded = ", ".join(model.id for model in served)
+            raise LlmSetupError(
+                f"Unter [models] steht „{LLAMACPP}:{name}“, der llama-server hat aber {loaded} geladen. "
+                "Den Server mit dem eingetragenen Modell starten oder mit /model das geladene wählen."
+            )
+        self._served = True
+
+    @staticmethod
+    def _adjusted(settings: ModelSettings | None) -> ModelSettings | None:
+        effort = (settings or {}).get("openai_reasoning_effort")
+        if effort not in SERVER_EFFORT:
+            return settings
+        return {**settings, "openai_reasoning_effort": SERVER_EFFORT[effort]}
 
     async def request(
         self,
@@ -804,8 +838,9 @@ class LocalServerModel(WrapperModel):
         model_settings: ModelSettings | None,
         model_request_parameters: ModelRequestParameters,
     ) -> ModelResponse:
+        await self._check_served()
         try:
-            return await self.wrapped.request(messages, model_settings, model_request_parameters)
+            return await self.wrapped.request(messages, self._adjusted(model_settings), model_request_parameters)
         except BaseException as exc:
             self._tag(exc)
             raise
@@ -818,9 +853,10 @@ class LocalServerModel(WrapperModel):
         model_request_parameters: ModelRequestParameters,
         run_context: RunContext[Any] | None = None,
     ) -> AsyncIterator[StreamedResponse]:
+        await self._check_served()
         try:
             async with self.wrapped.request_stream(
-                messages, model_settings, model_request_parameters, run_context
+                messages, self._adjusted(model_settings), model_request_parameters, run_context
             ) as stream:
                 yield stream
         except BaseException as exc:

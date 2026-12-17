@@ -13,6 +13,7 @@ nicht, gibt es keine Modelle und keinen Fehler fuer die Auswahl.
 import http.client
 import json
 import urllib.error
+import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass
 from urllib.request import Request, urlopen
@@ -35,6 +36,7 @@ class LlamaModel:
     size: int = 0  # Bytes
     parameters: int = 0  # Anzahl Parameter
     context: int | None = None  # eingestelltes Kontextfenster (-c) laut /props; None, wenn der Server es nicht nennt
+    aliases: tuple[str, ...] = ()  # weitere Namen, auf die der Server das Modell nennt
 
 
 def root(base_url: str = "") -> str:
@@ -43,15 +45,27 @@ def root(base_url: str = "") -> str:
 
 
 def api(path: str, base_url: str = "") -> dict:
-    """GET auf den Server; jeder Fehler kommt als ``LlamaCppError`` heraus."""
+    """GET auf den Server; jeder Fehler kommt als ``LlamaCppError`` heraus.
+
+    Gefragt wird nur ein Server auf diesem Rechner: Zeigt die Adresse woandershin
+    (oder ist sie unbrauchbar), geht keine Anfrage hinaus.
+    """
+    from local_agents.llm import is_loopback  # erst hier: llm baut auf diesem Modul auf
+
     url = root(base_url) + path
+    try:
+        host = urllib.parse.urlparse(url).hostname or ""
+    except ValueError:
+        host = ""
+    if not is_loopback(host):
+        raise LlamaCppError(f"Die Adresse des llama-servers zeigt nicht auf diesen Rechner: {url}")
     # Reihenfolge zaehlt: HTTPError ist ein URLError, URLError ein OSError.
     try:
         with urlopen(Request(url), timeout=TIMEOUT_SECONDS) as response:
             raw = response.read()
     except urllib.error.HTTPError as exc:
         raise LlamaCppError(f"llama-server meldet {exc.code} auf {path}") from exc
-    except (OSError, http.client.HTTPException) as exc:
+    except (OSError, ValueError, http.client.HTTPException) as exc:
         raise LlamaCppError(f"llama-server ist nicht erreichbar: {exc}") from exc
     try:
         data = json.loads(raw.decode())
@@ -91,5 +105,14 @@ def models(call: Call | None = None) -> list[LlamaModel]:
         if not isinstance(identifier, str) or not identifier:
             continue
         meta = entry.get("meta") if isinstance(entry.get("meta"), dict) else {}
-        found.append(LlamaModel(identifier, _number(meta.get("size")), _number(meta.get("n_params")), window))
+        aliases = entry.get("aliases") if isinstance(entry.get("aliases"), list) else []
+        found.append(
+            LlamaModel(
+                identifier,
+                _number(meta.get("size")),
+                _number(meta.get("n_params")),
+                window,
+                tuple(alias for alias in aliases if isinstance(alias, str)),
+            )
+        )
     return sorted(found, key=lambda model: model.id.casefold())

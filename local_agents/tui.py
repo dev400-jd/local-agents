@@ -1496,6 +1496,8 @@ class ModelScreen(ModalScreen[None]):
                 reason = "außerhalb des Rechners"
             elif listed is not None:
                 reason = "schreibt keinen Text"
+            elif not any(model.server == "ollama" for model in self.listed):
+                reason = "Ollama antwortet nicht"
             else:
                 reason = "nicht lokal installiert"
             options.append(ListOption(Content.styled(f"● bleibt: {row.name} ({row.source}, {reason})", "italic")))

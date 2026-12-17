@@ -156,7 +156,7 @@ language = "de"
 # status = "qwen3.5:9b-q8_0"
 # fragen = "gpt-oss:20b-ctx16k"    # Gespraechs-Agent; braucht mindestens 8K Kontext
 # asana_aufgaben = "gpt-oss:20b"   # Abfragen auf dem Asana-Spiegel
-# fragen = "llamacpp:unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS"   # Modell im eigenen llama-server (llama.cpp), nur lokal;
+# scrum_master = "llamacpp:unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS"   # Modell im eigenen llama-server (llama.cpp), nur lokal;
 #                                  # Adresse LLAMACPP_BASE_URL, Server von Hand starten (README, "llama-server")
 # asana_aktion = "gpt-oss:20b"     # Asana steuern; ausserhalb etwa "openai:gpt-5-mini", erst nach Freigabe
 # asana_beschreibung = "gpt-oss:20b-ctx16k"   # Beschreibung aus einem Dokument; mit 16K Kontext liest es mehr

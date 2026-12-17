@@ -808,6 +808,14 @@ class TestChooseModel(SessionCase):
         self.assertIn("Keine Aufgaben.", self.text())  # der naechste Befehl geht
         self.assertEqual(self.profile_file.read_text(encoding="utf-8"), MODELS_TEXT)
 
+    def test_ollama_off_is_named_while_the_llama_server_answers(self) -> None:
+        served = model_choice.Installed("llamacpp:qwen", server="llamacpp")
+        self.installed = lambda: [served]
+        self.choose("/model fragen gemma4:26b", "/model liste")
+        self.assertEqual(self.text().count("Ollama antwortet nicht"), 2)
+        self.assertNotIn("ollama pull", self.text())
+        self.assertEqual(self.profile_file.read_text(encoding="utf-8"), MODELS_TEXT)
+
     def test_a_model_of_the_llama_server(self) -> None:
         served = model_choice.Installed("llamacpp:unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS", 0, "35.0B", "", "", (), 32768, False, "llamacpp")
         self.installed = lambda: [*INSTALLED, served]

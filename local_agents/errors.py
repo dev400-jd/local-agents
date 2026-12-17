@@ -117,6 +117,20 @@ def _caused_by(exc: BaseException, kind: type) -> bool:
     return False
 
 
+def _server_context_overflow(exc: BaseException) -> bool:
+    """Ob llama-server die Anfrage als zu lang abgelehnt hat (HTTP 400, ``exceed_context_size_error``).
+
+    Pydantic AI erkennt seine Wortwahl nicht als Fehler des Kontextfensters.
+    """
+    if isinstance(exc, ModelContextWindowExceededError):
+        return True
+    body = getattr(exc, "body", None)
+    if not isinstance(body, dict):
+        return False
+    error = body["error"] if isinstance(body.get("error"), dict) else body
+    return error.get("type") == "exceed_context_size_error"
+
+
 def _model_problem(exc: ModelAPIError) -> Problem:
     account = _account(exc)
     who = _label(account)
@@ -168,10 +182,12 @@ def _model_problem(exc: ModelAPIError) -> Problem:
         return Problem(f"{who} ist nicht erreichbar.", "Netzverbindung prüfen und erneut versuchen.")
     if isinstance(exc, ModelNotFoundError):
         if account == LLAMACPP_ACCOUNT:
+            from local_agents.agent import LLAMACPP_BASE_URL
+
             return Problem(
                 f"Der llama-server kennt das Modell „{name}“ nicht.",
                 "Die Kennung unter [models] im Profil („llamacpp:NAME“) mit dem vergleichen, was "
-                "„curl $LLAMACPP_BASE_URL/models“ nennt.",
+                f"„curl {LLAMACPP_BASE_URL}/models“ nennt.",
             )
         if account in (LOCAL, "ollama-cloud", "ollama-fern"):
             return Problem(
@@ -203,6 +219,11 @@ def _model_problem(exc: ModelAPIError) -> Problem:
         )
     if isinstance(exc, ModelRateLimitError):
         return Problem(f"{who} drosselt die Anfragen.", "In ein paar Minuten erneut versuchen.")
+    if account == LLAMACPP_ACCOUNT and _server_context_overflow(exc):
+        return Problem(
+            f"Die Anfrage ist zu groß für das Kontextfenster des llama-servers ({name}).",
+            "Die Frage enger fassen oder den llama-server mit größerem -c neu starten.",
+        )
     if isinstance(exc, ModelContextWindowExceededError):
         return Problem(
             f"Die Anfrage ist zu groß für das Kontextfenster von {name}.",

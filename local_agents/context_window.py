@@ -142,6 +142,14 @@ def local_name(entry: str) -> str | None:
     return None if choice.remote or choice.server != "ollama" else choice.name  # ein llama-server hat keine Varianten
 
 
+def served_by_llamacpp(entry: str) -> bool:
+    """Ob ein Eintrag ein Modell im eigenen llama-server meint: lokal, aber ohne Ollama-Variante."""
+    try:
+        return llm.choose(entry).server == llm.LLAMACPP
+    except llm.LlmError:
+        return False
+
+
 def spec_for(name: str) -> str:
     """Wie ein Ollama-Name unter [models] stehen muss: mit ``ollama:``, wenn er sonst nicht als Ollama-Name gilt."""
     return name if local_name(name) == name else f"ollama:{name}"
@@ -149,7 +157,11 @@ def spec_for(name: str) -> str:
 
 def remote_names(profile: Profile) -> list[str]:
     """Eintraege aus dem Profil, die nicht lokal laufen oder unklar sind; fuer sie gibt es hier nichts zu pruefen."""
-    return [entry for entry in users_of(profile) if local_name(entry) is None]
+    return [entry for entry in users_of(profile) if local_name(entry) is None and not served_by_llamacpp(entry)]
+
+
+# Bei llama-server legt der Start das Fenster fest; Ollama-Varianten gibt es dafuer nicht.
+SERVER_WINDOW = "läuft im llama-server auf diesem Rechner; das Kontextfenster legt dort -c beim Start fest"
 
 
 def states(profile: Profile, call: Call = api) -> list[ModelState]:
@@ -229,11 +241,18 @@ def main(argv: list[str]) -> int:
             skipped = remote_names(profile)
             if skipped:
                 print(f"Nicht lokal oder nicht eindeutig, nichts zu prüfen: {', '.join(skipped)}")
+            for entry in users_of(profile):
+                if served_by_llamacpp(entry):
+                    print(f"{entry} {SERVER_WINDOW}.")
             if not all(state.enough for state in found):
                 print("\nFestlegen: python -m local_agents.context_window einrichten [modell]")
             return 0
         if args[0] == "einrichten" and len(args) <= 2:
             named = args[1] if len(args) == 2 else ""
+            wanted = named or profile.models.get("default") or MODEL_NAME
+            if served_by_llamacpp(wanted):
+                print(f"{wanted} {SERVER_WINDOW}; eine Variante braucht es nicht.", file=sys.stderr)
+                return 1
             original = original_for(named, profile)
             if original is None:
                 entry = named or profile.models.get("default") or MODEL_NAME

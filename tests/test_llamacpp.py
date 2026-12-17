@@ -1,17 +1,19 @@
 """Tests fuer den eigenen llama-server (llama.cpp) als zweiten lokalen Weg: Eintrag, Modellbau, Fehlertexte, Auswahl."""
 
 import asyncio
+import contextlib
+import io
 import unittest
 from unittest import mock
 
-from pydantic_ai.exceptions import ModelConnectionError
-from pydantic_ai.messages import ModelRequest, UserPromptPart
+from pydantic_ai.exceptions import ModelConnectionError, ModelHTTPError
+from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
 from pydantic_ai.models import ModelRequestParameters
 from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
 
-from local_agents import context_window, errors, llamacpp, llm, model_choice, search
+from local_agents import context_window, errors, llamacpp, llm, model_choice, runtime, search
 from local_agents.model_choice import Installed
 from local_agents.profile import Profile
 
@@ -30,6 +32,21 @@ def server(**paths):
         return paths[path]
 
     return call
+
+
+def recording(sent: list[str], name: str) -> FunctionModel:
+    """Ein Modell dieses Namens, das sich den Denkaufwand jeder Anfrage merkt."""
+
+    def answer(messages, info):
+        sent.append((info.model_settings or {}).get("openai_reasoning_effort", ""))
+        return ModelResponse(parts=[TextPart("ok")])
+
+    return FunctionModel(answer, model_name=name)
+
+
+def ask(model, settings=None):
+    message = [ModelRequest(parts=[UserPromptPart("hi")])]
+    return asyncio.run(model.request(message, settings, ModelRequestParameters()))
 
 
 class TestServerReading(unittest.TestCase):
@@ -58,7 +75,15 @@ class TestServerReading(unittest.TestCase):
             llamacpp.api("/props", "http://127.0.0.1:9")  # Port 9 (discard): nichts lauscht
 
 
-class TestEntry(unittest.TestCase):
+class FixedAddresses(unittest.TestCase):
+    """Feste Adressen: Die Tests haengen weder an LLAMACPP_BASE_URL noch an OLLAMA_BASE_URL der Umgebung."""
+
+    def setUp(self) -> None:
+        self.enterContext(mock.patch.object(llm.defaults, "LLAMACPP_BASE_URL", URL))
+        self.enterContext(mock.patch.object(llm.defaults, "OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1"))
+
+
+class TestEntry(FixedAddresses):
     def test_prefix_keeps_the_colon_in_the_name(self) -> None:
         choice = llm.choose(f"llamacpp:{QWEN}", llamacpp_url=URL)
         self.assertEqual((choice.name, choice.remote, choice.account, choice.server), (QWEN, False, llm.LOCAL, "llamacpp"))
@@ -86,7 +111,7 @@ class TestEntry(unittest.TestCase):
         self.assertEqual(llm.fingerprint(), llm.NOTICE_FINGERPRINT)  # sonst verfielen alle Freigaben
 
 
-class TestModel(unittest.TestCase):
+class TestModel(FixedAddresses):
     def build(self, entry: str):
         notices: list[str] = []
         with mock.patch.dict("os.environ", {llm.ONLY_LOCAL_ENV: "1"}):  # auch im reinen Lokalbetrieb
@@ -108,14 +133,51 @@ class TestModel(unittest.TestCase):
             raise ModelConnectionError(QWEN, "Connection error.")
 
         model = llm.LocalServerModel(FunctionModel(down))
-        message = [ModelRequest(parts=[UserPromptPart("hi")])]
-        with self.assertRaises(ModelConnectionError) as caught:
-            asyncio.run(model.request(message, None, ModelRequestParameters()))
+        with mock.patch.object(llamacpp, "api", server()), self.assertRaises(ModelConnectionError) as caught:
+            ask(model)
         self.assertEqual(getattr(caught.exception, errors.ACCOUNT_ATTR), errors.LLAMACPP_ACCOUNT)
         text = errors.explain(caught.exception)
         self.assertIn("llama-server läuft nicht", text)
         self.assertIn("LLAMACPP_BASE_URL", text)
         self.assertNotIn("Ollama läuft nicht", text)
+
+    def test_the_display_counts_the_server_as_local(self) -> None:
+        model = self.build(f"llamacpp:{QWEN}")
+        self.assertEqual(runtime.model_identity(model), (QWEN, ""))  # ein Konto hiesse „außerhalb“
+
+    def test_another_loaded_model_is_refused_instead_of_answering(self) -> None:
+        sent: list[str] = []
+        model = llm.LocalServerModel(recording(sent, "gewollt"))
+        with mock.patch.object(llamacpp, "api", server(**{"/v1/models": MODELS})):
+            with self.assertRaises(llm.LlmSetupError) as caught:
+                ask(model)
+        self.assertIn(QWEN, str(caught.exception))
+        self.assertIn("gewollt", str(caught.exception))
+        self.assertEqual(sent, [])  # nichts ging an das falsche Modell
+
+    def test_an_alias_of_the_loaded_model_is_enough(self) -> None:
+        listed = {"data": [{"id": "datei.gguf", "aliases": [QWEN]}]}
+        sent: list[str] = []
+        with mock.patch.object(llamacpp, "api", server(**{"/v1/models": listed})):
+            ask(llm.LocalServerModel(recording(sent, QWEN)))
+        self.assertEqual(sent, [""])
+
+    def test_effort_the_template_rejects_is_replaced(self) -> None:
+        for given, expected in (("medium", "low"), ("minimal", "low"), ("max", "high"), ("low", "low"), ("high", "high")):
+            sent: list[str] = []
+            with mock.patch.object(llamacpp, "api", server()):
+                ask(llm.LocalServerModel(recording(sent, QWEN)), {"openai_reasoning_effort": given, "max_tokens": 5})
+            self.assertEqual(sent, [expected], given)
+
+    def test_a_too_long_request_says_so(self) -> None:
+        body = {"code": 400, "type": "exceed_context_size_error", "message": "request exceeds the available context size"}
+        for sent in (body, {"error": body}):
+            exc = ModelHTTPError(400, QWEN, sent)
+            setattr(exc, errors.ACCOUNT_ATTR, errors.LLAMACPP_ACCOUNT)
+            text = errors.explain(exc)
+            self.assertIn("zu groß für das Kontextfenster", text)
+            self.assertIn("-c", text)
+            self.assertNotIn("Später erneut", text)
 
     def test_context_comes_from_props(self) -> None:
         profile = Profile(models={"status": f"llamacpp:{QWEN}"})
@@ -125,8 +187,32 @@ class TestModel(unittest.TestCase):
             self.assertIsNone(llm.context_tokens(profile, "status"))
 
 
-class TestChoice(unittest.TestCase):
+class TestAddressGuard(FixedAddresses):
+    def test_no_request_leaves_the_machine(self) -> None:
+        with mock.patch.object(llamacpp, "urlopen") as opened:
+            for url in ("http://10.1.2.3:9931/v1", "http://example.invalid/v1", "", "kein url"):
+                with mock.patch.object(llm.defaults, "LLAMACPP_BASE_URL", url):
+                    self.assertEqual(llamacpp.models(), [], url)
+                    self.assertIsNone(llamacpp.context_tokens(), url)
+        opened.assert_not_called()
+
+    def test_context_window_tool_names_the_server_instead_of_not_local(self) -> None:
+        profile = Profile(models={"default": f"llamacpp:{QWEN}"})
+        self.assertEqual(context_window.remote_names(profile), [])
+        for argv in (["x"], ["x", "einrichten"]):
+            out = io.StringIO()
+            with mock.patch.object(context_window, "load_profile", return_value=profile), mock.patch.object(
+                context_window, "states", return_value=[]
+            ), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                context_window.main(argv)
+            self.assertIn("llama-server", out.getvalue())
+            self.assertNotIn("Nicht lokal", out.getvalue())
+            self.assertNotIn("nicht lokal", out.getvalue())
+
+
+class TestChoice(FixedAddresses):
     def setUp(self) -> None:
+        super().setUp()
         self.ollama = [Installed("gpt-oss:20b", capabilities=("completion", "tools"))]
         self.served = [llamacpp.LlamaModel(QWEN, 20_000_000_000, 35_000_000_000, 32768)]
 

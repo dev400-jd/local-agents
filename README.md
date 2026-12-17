@@ -56,8 +56,9 @@ Was die Messung der Agenten ergeben hat, steht in
 | User Stories | `local_agents/stories.py` | liest Features und Stories aus Markdown-Dateien, Wissensbasis für den Daily-Agenten |
 | Scrum Master | `local_agents/scrum_master.py` | fragt nach Neuigkeiten zu User Stories und vermerkt sie, auf Wunsch für ein Daily |
 | Telegram-Kanal | `local_agents/telegram_bot.py` | Bemerkungen an den Scrum Master vom Handy aus; freiwillig, verlässt den Rechner |
-| Modellschicht | `local_agents/llm.py` | löst den Eintrag unter `[models]` auf: lokales Ollama oder ein Modell außerhalb des Rechners |
-| Modell je Agent wählen | `local_agents/model_choice.py` | liest die im lokalen Ollama installierten Modelle und ändert die betroffenen Zeilen unter `[models]` (für `/model`) |
+| Modellschicht | `local_agents/llm.py` | löst den Eintrag unter `[models]` auf: lokales Ollama, der eigene llama-server oder ein Modell außerhalb des Rechners |
+| Modell je Agent wählen | `local_agents/model_choice.py` | liest die im lokalen Ollama installierten Modelle und das des llama-servers und ändert die betroffenen Zeilen unter `[models]` (für `/model`) |
+| llama-server | `local_agents/llamacpp.py` | liest, welches Modell der eigene llama-server (llama.cpp) bietet und mit welchem Kontextfenster; nur auf diesem Rechner |
 | Laufzeit der Modellaufrufe | `local_agents/runtime.py` | `run_model` statt `run_sync`: Abbruch je Befehl und Schrittmeldungen ohne Inhalte, für eine Oberfläche |
 | Claude-Abo | `local_agents/claude_abo.py` | Claude über die eigene claude-CLI (`claude -p`), nur für den eigenen Gebrauch |
 | ChatGPT-Abo | `local_agents/chatgpt_abo.py` | Anmeldung mit Sign in with ChatGPT, Ablage im Schlüsselbund |
@@ -213,7 +214,7 @@ Danach:
 | `/erledigt N` | Aufgabe #N abhaken | nie |
 | `/notizen [Text]` | offene Bemerkungen; mit Text eine neue, wie beim [Scrum Master](#scrum-master-agent). Der Text wird immer vermerkt, auch mit „entfernen“ darin; `/notizen entfernen N` nimmt nur Bemerkung #N zurück | nur mit Text |
 | `/asana <Satz>` | eine Aktion in Asana wie [Asana steuern](#asana-steuern); auch `/asana rueckgaengig` und `/asana protokoll` (liest nur das lokale Protokoll, ohne Token) | Satz übersetzen |
-| `/model [Agent Modell]` | ohne Angabe: welches Modell je Agent gilt, lokal oder außerhalb, und was hinausging (in der Vollbild-Oberfläche: die Auswahl, siehe unten; dort die Übersicht mit `/model übersicht`). `/model AGENT MODELL` wählt eines der lokal installierten Ollama-Modelle, `/model AGENT standard` nimmt den eigenen Eintrag zurück, `/model liste` zeigt, was installiert ist. Ein Modell für `default` (auch `standard`) gilt danach für alle Agenten. Das frühere `/modell` geht weiter; siehe [Modell je Agent](#modell-je-agent) | nie |
+| `/model [Agent Modell]` | ohne Angabe: welches Modell je Agent gilt, lokal oder außerhalb, und was hinausging (in der Vollbild-Oberfläche: die Auswahl, siehe unten; dort die Übersicht mit `/model übersicht`). `/model AGENT MODELL` wählt eines der lokalen Modelle (Ollama oder das des laufenden [llama-servers](#llama-server-llamacpp)), `/model AGENT standard` nimmt den eigenen Eintrag zurück, `/model liste` zeigt, was installiert ist. Ein Modell für `default` (auch `standard`) gilt danach für alle Agenten. Das frühere `/modell` geht weiter; siehe [Modell je Agent](#modell-je-agent) | nie |
 | `/hilfe`, `/ende` | Übersicht; Sitzung beenden (auch Strg+D) | nie |
 
 Was der Code dabei festhält:
@@ -299,7 +300,7 @@ läuft dieselbe Sitzung als einfache Eingabe, mit dem Hinweis
   Seite „Modell je Agent“ im ganzen Fenster. Oben steht je Agent, welches
   Modell gilt und woher (eigener Eintrag, Standard, „wie planner“; ☁ für ein
   Modell außerhalb). ↑ ↓ und Enter wählen den Agenten, danach eines der
-  Modelle, die im lokalen Ollama installiert sind, mit Größe, Quantisierung,
+  Modelle, die im lokalen Ollama installiert sind, und das des laufenden llama-servers, mit Größe, Quantisierung,
   Platz und festem Kontextfenster; ● markiert das, das jetzt gilt, und es ist
   vorgewählt: Enter allein ändert nichts. Oben steht „Standard, kein eigener
   Eintrag“; ist der eigene Eintrag nicht lokal installiert oder läuft er
@@ -2705,6 +2706,13 @@ fragen = "llamacpp:unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS"
 - **Auswahl:** `/model` bietet das Modell an, solange der Server läuft (er lädt beim
   Start genau eines). Ist er aus, fehlt es in der Liste, ohne Fehler; ein Eintrag
   im Profil bleibt gültig, die Agenten melden dann „llama-server läuft nicht“.
+- **Name:** Vor der ersten Anfrage vergleicht der Code den Eintrag mit dem, was
+  der Server geladen hat (`/v1/models`, auch Aliasse). Passt er nicht, bricht er
+  ab: Ein llama-server mit einem Modell antwortet sonst auf jeden Namen.
+- **Denkaufwand:** Die Vorlage von Qwen4 kennt nur `low`, `high` und `xhigh` und
+  lehnt anderes mit HTTP 400 ab. Aus `medium` (Termin-Agent) und `minimal` wird
+  deshalb `low`, aus `max` wird `high` (`llm.SERVER_EFFORT`).
+- **Zu lange Anfragen:** Passt eine Anfrage nicht in `-c`, sagt der Hinweis das.
 - **Was nicht geht:** Kontextvarianten wie bei Ollama (`einrichten`; der Server
   bekommt `-c` beim Start), Embeddings (`[search] embeddings` bleibt bei Ollama)
   und mehrere Modelle gleichzeitig.
