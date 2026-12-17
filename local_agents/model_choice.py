@@ -163,9 +163,15 @@ def llamacpp_installed(models: list[llamacpp.LlamaModel]) -> list[Installed]:
     ]
 
 
+class Available(list):
+    """Die Auswahl aus ``available_models``; ``ollama_problem`` sagt, warum Ollama fehlt (leer: es hat geantwortet)."""
+
+    ollama_problem: str = ""
+
+
 def available_models(
     call: Call = api, base_url: str = "", llama: Callable[[], list[llamacpp.LlamaModel]] = llamacpp.models
-) -> list[Installed]:
+) -> Available:
     """Alles, was zur Wahl steht: die Modelle in Ollama und die im llama-server, zusammen nach Namen sortiert.
 
     Ein Weg, der nicht antwortet, fehlt einfach (der llama-server laeuft oft nicht);
@@ -179,7 +185,9 @@ def available_models(
     served = llamacpp_installed(llama())
     if error is not None and not served:
         raise error
-    return sorted(found + served, key=lambda model: model.name.casefold())
+    listed = Available(sorted(found + served, key=lambda model: model.name.casefold()))
+    listed.ollama_problem = "" if error is None else str(error)
+    return listed
 
 
 def choosable(installed: list[Installed]) -> list[Installed]:

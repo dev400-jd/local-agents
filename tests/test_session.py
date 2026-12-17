@@ -113,6 +113,7 @@ class SessionCase(unittest.TestCase):
         self.enterContext(mock.patch.dict(os.environ, environment))
         self.folder = folder
         self.enterContext(mock.patch.object(defaults, "OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1"))
+        self.enterContext(mock.patch.object(defaults, "LLAMACPP_BASE_URL", "http://127.0.0.1:9931/v1"))
         self.store = Store(":memory:")
         self.addCleanup(self.store.close)
         self.calendar: list[Event] = []
@@ -809,12 +810,19 @@ class TestChooseModel(SessionCase):
         self.assertEqual(self.profile_file.read_text(encoding="utf-8"), MODELS_TEXT)
 
     def test_ollama_off_is_named_while_the_llama_server_answers(self) -> None:
-        served = model_choice.Installed("llamacpp:qwen", server="llamacpp")
-        self.installed = lambda: [served]
+        listed = model_choice.Available([model_choice.Installed("llamacpp:qwen", server="llamacpp")])
+        listed.ollama_problem = "Ollama ist nicht erreichbar: Connection refused"
+        self.installed = lambda: listed
         self.choose("/model fragen gemma4:26b", "/model liste")
-        self.assertEqual(self.text().count("Ollama antwortet nicht"), 2)
+        self.assertEqual(self.text().count("Ollama ist nicht erreichbar"), 2)
         self.assertNotIn("ollama pull", self.text())
         self.assertEqual(self.profile_file.read_text(encoding="utf-8"), MODELS_TEXT)
+
+    def test_an_ollama_without_that_model_still_says_how_to_load_it(self) -> None:
+        self.installed = lambda: model_choice.Available([])
+        self.choose("/model fragen gemma4:26b")
+        self.assertIn("ist im lokalen Ollama nicht installiert", self.text())
+        self.assertIn("ollama pull", self.text())
 
     def test_a_model_of_the_llama_server(self) -> None:
         served = model_choice.Installed("llamacpp:unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS", 0, "35.0B", "", "", (), 32768, False, "llamacpp")

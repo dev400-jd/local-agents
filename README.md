@@ -317,8 +317,8 @@ läuft dieselbe Sitzung als einfache Eingabe, mit dem Hinweis
   Start von Hand geändert hast. Die Fußzeile nennt das Standardmodell und wie
   viele Agenten außerhalb laufen. Die Seite öffnet nur, wenn gerade nichts
   läuft; während der Arbeit sagt ein Hinweis, dass sie danach geht, und über
-  der offenen Seite startet Strg+P keine Befehle. Ist Ollama nicht erreichbar,
-  zeigt sie nur den Grund (Esc schließt; die Übersicht geht ohne Ollama mit
+  der offenen Seite startet Strg+P keine Befehle. Ist Ollama nicht erreichbar
+  und bietet auch kein llama-server ein Modell, zeigt sie nur den Grund (Esc schließt; die Übersicht geht ohne Ollama mit
   `/model übersicht`). In kleinen Fenstern weicht zuerst der erklärende Kopf,
   damit Liste und Stand ganz zu sehen sind. Mehr unter [Modell je
   Agent](#modell-je-agent).
@@ -2646,8 +2646,8 @@ Zur Wahl stehen nur Modelle im lokalen Ollama, die Text schreiben, dazu die des
 eigenen [llama-servers](#llama-server-llamacpp) (falls er läuft): Reine
 Embedding-Modelle wie `bge-m3` und Ollama-Cloud-Modelle fehlen (`/model liste`
 nennt beide getrennt; Cloud erkennt es am Namen und an `remote_host` in
-`ollama list`), und zeigt `OLLAMA_BASE_URL` auf einen anderen Rechner, gibt es
-nichts zu wählen. Die
+`ollama list`), und zeigt `OLLAMA_BASE_URL` auf einen anderen Rechner, stehen
+nur die Modelle des llama-servers zur Wahl (läuft er nicht, keines). Die
 Liste kommt aus `/api/tags` und `/api/show`; geladen wird dafür kein Modell.
 Wie bei Ollama gilt ein Name ohne Tag als `NAME:latest`, und Groß- und
 Kleinschreibung zählen nicht.
@@ -2706,7 +2706,9 @@ fragen = "llamacpp:unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS"
 - **Auswahl:** `/model` bietet das Modell an, solange der Server läuft (er lädt beim
   Start genau eines). Ist er aus, fehlt es in der Liste, ohne Fehler; ein Eintrag
   im Profil bleibt gültig, die Agenten melden dann „llama-server läuft nicht“.
-- **Name:** Vor der ersten Anfrage vergleicht der Code den Eintrag mit dem, was
+- **Direkter Weg:** Anfragen an den llama-server gehen an jedem HTTP-Proxy
+  vorbei und folgen keiner Weiterleitung auf einen anderen Rechner.
+- **Name:** Vor jeder Anfrage vergleicht der Code den Eintrag mit dem, was
   der Server geladen hat (`/v1/models`, auch Aliasse). Passt er nicht, bricht er
   ab: Ein llama-server mit einem Modell antwortet sonst auf jeden Namen.
 - **Denkaufwand:** Die Vorlage von Qwen4 kennt nur `low`, `high` und `xhigh` und

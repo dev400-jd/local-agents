@@ -2,16 +2,22 @@
 
 import asyncio
 import contextlib
+import http.server
 import io
+import json
+import threading
 import unittest
 from unittest import mock
 
+import httpx2
+from pydantic_ai import models as pydantic_models
 from pydantic_ai.exceptions import ModelConnectionError, ModelHTTPError
 from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
 from pydantic_ai.models import ModelRequestParameters
 from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
+
 
 from local_agents import context_window, errors, llamacpp, llm, model_choice, runtime, search
 from local_agents.model_choice import Installed
@@ -155,6 +161,20 @@ class TestModel(FixedAddresses):
         self.assertIn("gewollt", str(caught.exception))
         self.assertEqual(sent, [])  # nichts ging an das falsche Modell
 
+    def test_a_restart_with_another_model_is_noticed_by_the_same_instance(self) -> None:
+        sent: list[str] = []
+        model = llm.LocalServerModel(recording(sent, QWEN))
+        with mock.patch.object(llamacpp, "api", server(**{"/v1/models": MODELS})):
+            ask(model)
+        other = {"data": [{"id": "anderes:Q4"}]}
+        with mock.patch.object(llamacpp, "api", server(**{"/v1/models": other})), self.assertRaises(llm.LlmSetupError):
+            ask(model)
+        self.assertEqual(len(sent), 1)
+
+    def test_a_broken_address_is_a_hint_not_a_crash(self) -> None:
+        with self.assertRaises(llm.LlmSetupError):
+            llm.choose("llamacpp:x", llamacpp_url="http://[::1:1/v1")
+
     def test_an_alias_of_the_loaded_model_is_enough(self) -> None:
         listed = {"data": [{"id": "datei.gguf", "aliases": [QWEN]}]}
         sent: list[str] = []
@@ -189,7 +209,7 @@ class TestModel(FixedAddresses):
 
 class TestAddressGuard(FixedAddresses):
     def test_no_request_leaves_the_machine(self) -> None:
-        with mock.patch.object(llamacpp, "urlopen") as opened:
+        with mock.patch.object(llamacpp._OPENER, "open") as opened:
             for url in ("http://10.1.2.3:9931/v1", "http://example.invalid/v1", "", "kein url"):
                 with mock.patch.object(llm.defaults, "LLAMACPP_BASE_URL", url):
                     self.assertEqual(llamacpp.models(), [], url)
@@ -208,6 +228,92 @@ class TestAddressGuard(FixedAddresses):
             self.assertIn("llama-server", out.getvalue())
             self.assertNotIn("Nicht lokal", out.getvalue())
             self.assertNotIn("nicht lokal", out.getvalue())
+
+
+class TestDirectWay(FixedAddresses):
+    """Gegen Stubs auf diesem Rechner: ein „Proxy“ aus der Umgebung sieht nichts, keine Weiterleitung hinaus."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.enterContext(pydantic_models.override_allow_model_requests(True))  # nur an den Stub
+
+    def stub(self, status: int = 200, headers: dict | None = None) -> tuple[str, list[str]]:
+        seen: list[str] = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def reply(handler) -> None:
+                seen.append(f"{handler.command} {handler.path}")
+                if handler.command == "POST":
+                    handler.rfile.read(int(handler.headers.get("Content-Length", 0)))
+                    body = {"id": "1", "object": "chat.completion", "created": 1, "model": QWEN, "choices": [
+                        {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}]}
+                else:
+                    body = MODELS
+                handler.send_response(status)
+                for key, value in (headers or {}).items():
+                    handler.send_header(key, value)
+                data = json.dumps(body).encode()
+                handler.send_header("Content-Type", "application/json")
+                handler.send_header("Content-Length", str(len(data)))
+                handler.end_headers()
+                handler.wfile.write(data)
+
+            do_GET = do_POST = reply
+
+            def log_message(handler, *args) -> None:
+                pass
+
+        stub = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=stub.serve_forever, daemon=True).start()
+        self.addCleanup(stub.server_close)
+        self.addCleanup(stub.shutdown)
+        return f"http://127.0.0.1:{stub.server_address[1]}", seen
+
+    def test_an_http_proxy_is_passed_by(self) -> None:
+        target, at_target = self.stub()
+        proxy, at_proxy = self.stub()
+        env = {name: proxy for name in ("http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY")}
+        with mock.patch.dict("os.environ", {**env, "no_proxy": "", "NO_PROXY": ""}), mock.patch.object(
+            llm.defaults, "LLAMACPP_BASE_URL", f"{target}/v1"
+        ):
+            self.assertEqual(llamacpp.served_names(), [QWEN])
+            answer = ask(llm.LocalServerModel(llamacpp.model(QWEN)))
+        self.assertEqual(answer.parts[0].content, "ok")
+        self.assertEqual(at_proxy, [])
+        self.assertIn("POST /v1/chat/completions", at_target)
+
+    def test_a_redirect_is_not_followed(self) -> None:
+        target, _ = self.stub(302, {"Location": "http://192.0.2.1:9/away"})
+        with mock.patch.object(llm.defaults, "LLAMACPP_BASE_URL", f"{target}/v1"):
+            with self.assertRaises(llamacpp.LlamaCppError) as caught:
+                llamacpp.api("/v1/models")
+        self.assertIn("302", str(caught.exception))
+
+    def test_the_model_path_cannot_reach_another_machine(self) -> None:
+        client = llamacpp._direct_client()
+
+        async def go() -> None:
+            async with client:
+                await client.get("http://192.0.2.1:9/away")
+
+        with self.assertRaises(httpx2.ConnectError) as caught:
+            asyncio.run(go())
+        self.assertIn("nur dieser Rechner", str(caught.exception))
+
+    def test_the_provider_replaces_its_client_after_a_closed_loop(self) -> None:
+        target, at_target = self.stub()
+        with mock.patch.object(llm.defaults, "LLAMACPP_BASE_URL", f"{target}/v1"):
+            model = llm.LocalServerModel(llamacpp.model(QWEN))
+            for _ in range(3):  # jedes asyncio.run ist eine neue Schleife
+
+                async def go() -> None:
+                    async with model:
+                        await model.request(
+                            [ModelRequest(parts=[UserPromptPart("hi")])], None, ModelRequestParameters()
+                        )
+
+                asyncio.run(go())
+        self.assertEqual(at_target.count("POST /v1/chat/completions"), 3)
 
 
 class TestChoice(FixedAddresses):

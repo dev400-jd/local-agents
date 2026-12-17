@@ -4,7 +4,7 @@ Aufruf: python -m local_agents.agent "Frage" [Verzeichnis]
 
 Das Modell laeuft lokal ueber Ollama, ausser ``[models]`` im Profil nennt ein
 freigegebenes Modell ausserhalb des Rechners (llm.py) oder ein Modell im eigenen
-llama-server (``llamacpp:NAME``); ``ollama_model`` und ``llamacpp_model`` bauen
+llama-server (``llamacpp:NAME``); ``ollama_model`` und ``llamacpp.model`` bauen
 die lokalen, alle Agenten bekommen ihr Modell ueber ``llm.model_for``. Der Agent hat
 genau ein Werkzeug, ``read_file``, das auf das uebergebene Wurzelverzeichnis
 beschraenkt ist.
@@ -18,7 +18,6 @@ from pathlib import Path
 from pydantic_ai import Agent, ModelRetry, NativeOutput, RunContext
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.ollama import OllamaProvider
-from pydantic_ai.providers.openai import OpenAIProvider
 
 from local_agents.runtime import run_model
 
@@ -61,15 +60,6 @@ def ollama_model(name: str = "") -> OpenAIChatModel:
     Dort steht, welches Modell ein Agent bekommt und ob es den Rechner verlaesst.
     """
     return OpenAIChatModel(name or MODEL_NAME, provider=OllamaProvider(base_url=OLLAMA_BASE_URL))
-
-
-def llamacpp_model(name: str) -> OpenAIChatModel:
-    """Erzeugt ein Modell im eigenen llama-server; baut noch keine Verbindung auf.
-
-    Aufgerufen nur von ``llm.model_for``. Der Server braucht keinen Schluessel,
-    die Bibliothek aber einen Wert; er laeuft nur auf diesem Rechner (llm.choose).
-    """
-    return OpenAIChatModel(name, provider=OpenAIProvider(base_url=LLAMACPP_BASE_URL, api_key="llamacpp"))
 
 
 def structured(output_type):

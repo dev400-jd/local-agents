@@ -1261,6 +1261,7 @@ class ModelScreen(ModalScreen[None]):
         self.rows = model_choice.assignments(profile)
         self.installed: list[model_choice.Installed] | None = None  # was zur Wahl steht; None: noch nicht gelesen
         self.listed: list[model_choice.Installed] = []  # alles aus `ollama list`, auch Cloud und Embeddings
+        self.ollama_problem = ""  # warum Ollama in der Liste fehlt; leer: es hat geantwortet
         self.problem = ""
         self.agent: str | None = None  # gewaehlter Agent; None = erster Schritt
         # Je Zeile der Modellliste: Modellname, model_choice.STANDARD oder None (bleibt, wie es ist).
@@ -1360,6 +1361,7 @@ class ModelScreen(ModalScreen[None]):
         event.stop()
         if event.state == WorkerState.SUCCESS:
             self.listed = list(event.worker.result or [])
+            self.ollama_problem = getattr(event.worker.result, "ollama_problem", "")
             self.installed = model_choice.choosable(self.listed)
             if self.saving is None:
                 count = len(self.installed)
@@ -1496,8 +1498,10 @@ class ModelScreen(ModalScreen[None]):
                 reason = "außerhalb des Rechners"
             elif listed is not None:
                 reason = "schreibt keinen Text"
-            elif not any(model.server == "ollama" for model in self.listed):
-                reason = "Ollama antwortet nicht"
+            elif row.spec.startswith(f"{llm.LLAMACPP}:"):
+                reason = "der llama-server bietet es nicht an"
+            elif self.ollama_problem:
+                reason = "Ollama lässt sich nicht abfragen"
             else:
                 reason = "nicht lokal installiert"
             options.append(ListOption(Content.styled(f"● bleibt: {row.name} ({row.source}, {reason})", "italic")))

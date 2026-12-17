@@ -104,6 +104,7 @@ class TuiCase(unittest.IsolatedAsyncioTestCase):
         environment = {"LOCAL_AGENTS_DB": str(self.folder / "agents.db"), "LOCAL_AGENTS_PROFILE": str(self.folder / "profile.toml")}
         self.enterContext(mock.patch.dict(os.environ, environment))
         self.enterContext(mock.patch.object(defaults, "OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1"))
+        self.enterContext(mock.patch.object(defaults, "LLAMACPP_BASE_URL", "http://127.0.0.1:9931/v1"))
         self.store = Store(":memory:")
         self.addCleanup(self.store.close)
         self.calendar: list = []

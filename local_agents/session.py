@@ -796,8 +796,9 @@ class Session:
             for model in usable:
                 using = f" · nutzt: {', '.join(users[model.name])}" if model.name in users else ""
                 lines.append(f"  {model.name.ljust(width)}{model.detail}{using}")
-        if usable and not any(model.server == "ollama" for model in installed):
-            lines.append("Ollama antwortet nicht (oder hat kein Modell): Hier stehen nur die Modelle des llama-servers.")
+        problem = getattr(installed, "ollama_problem", "")
+        if problem:
+            lines.append(f"Hier stehen nur die Modelle des llama-servers. {problem}")
         skipped = [model.name for model in installed if model.local and not model.usable]
         if skipped:
             lines.append(f"Nicht angeboten (schreibt keinen Text, etwa nur Embeddings): {', '.join(skipped)}")
@@ -851,11 +852,9 @@ class Session:
                         f"LLAMACPP_BASE_URL). Zur Wahl: {offered}."
                     )
                     return
-                if model is None and not any(found.server == "ollama" for found in installed):
-                    self.channel.say(
-                        f"„{model_word}“ kann ich nicht prüfen: Ollama antwortet nicht (oder hat kein Modell). "
-                        f"Zur Wahl: {offered}."
-                    )
+                problem = getattr(installed, "ollama_problem", "")
+                if model is None and problem:
+                    self.channel.say(f"„{model_word}“ kann ich nicht prüfen: {problem.rstrip('.')}. Zur Wahl: {offered}.")
                     return
                 why = "schreibt keinen Text" if model is not None else "ist im lokalen Ollama nicht installiert"
                 self.channel.say(f"„{model_word}“ {why}. Zur Wahl: {offered}. Laden: ollama pull NAME")

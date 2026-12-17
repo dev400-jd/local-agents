@@ -61,6 +61,7 @@ HELP = (
 # Antwort, wenn das Sprachmodell ausfaellt oder nicht laufen darf; der Grund steht nur im Terminal.
 MODEL_DOWN = "Das Sprachmodell antwortet gerade nicht, nichts vermerkt. Schick es später noch einmal."
 MODEL_BLOCKED = "Das Sprachmodell ist gerade nicht freigegeben, nichts vermerkt. Der Grund steht im Terminal."
+MODEL_UNUSABLE = "Das Sprachmodell lässt sich gerade nicht nutzen, nichts vermerkt. Der Grund steht im Terminal."
 
 # Ruft eine Methode der Bot-API auf: Methode und Parameter rein, "result" raus.
 Transport = Callable[[str, dict], object]
@@ -204,9 +205,12 @@ class TelegramService:
             except ModelAPIError as exc:  # der Dienst laeuft weiter, die Nachricht bekommt eine Antwort
                 self.log(explain(exc) or str(exc))
                 reply = MODEL_DOWN
-            except llm.LlmError as exc:  # etwa die Freigabe widerrufen, waehrend der Dienst laeuft
+            except llm.CloudNotAllowed as exc:  # etwa die Freigabe widerrufen, waehrend der Dienst laeuft
                 self.log(str(exc))
                 reply = MODEL_BLOCKED
+            except llm.LlmError as exc:  # etwa ein anderes Modell im llama-server als im Profil
+                self.log(str(exc))
+                reply = MODEL_UNUSABLE
             self.api.send(self.chat_id, reply)
             handled += 1
         return handled

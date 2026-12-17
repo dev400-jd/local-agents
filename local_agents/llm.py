@@ -66,7 +66,7 @@ from pydantic_ai.settings import ModelSettings
 
 from local_agents import agent as defaults
 from local_agents import chatgpt_abo, claude_abo, keychain, llamacpp
-from local_agents.agent import llamacpp_model, ollama_model
+from local_agents.agent import ollama_model
 from local_agents.errors import ACCOUNT_ATTR, LLAMACPP_ACCOUNT, guarded
 from local_agents.profile import Profile, ProfileError, load_profile
 from local_agents.store import db_path
@@ -307,7 +307,10 @@ def _ollama_choice(spec: str, name: str, base_url: str) -> Choice:
 
 
 def _llamacpp_choice(spec: str, name: str, url: str) -> Choice:
-    host = urllib.parse.urlparse(url).hostname or ""
+    try:
+        host = urllib.parse.urlparse(url).hostname or ""
+    except ValueError:  # etwa eine eckige Klammer zu wenig
+        host = ""
     if not is_loopback(host):
         raise LlmSetupError(
             f"„{spec}“: LLAMACPP_BASE_URL zeigt auf {host or url}, nicht auf diesen Rechner. Ein llama-server "
@@ -791,9 +794,10 @@ class LocalServerModel(WrapperModel):
 
     Drei Dinge tut sie:
 
-    - Vor der ersten Anfrage prueft sie, dass der Server das eingetragene Modell
+    - Vor jeder Anfrage prueft sie, dass der Server das eingetragene Modell
       geladen hat. Ein llama-server mit einem Modell antwortet sonst auf jeden
-      Namen mit dem, was er geladen hat.
+      Namen mit dem, was er geladen hat; er kann auch waehrend einer Sitzung
+      mit einem anderen Modell neu gestartet werden.
     - Einen Denkaufwand, den die Vorlage ablehnen kann, ersetzt sie (``SERVER_EFFORT``).
     - Sie markiert Fehler mit dem Server (``errors.LLAMACPP_ACCOUNT``), damit der
       Hinweis (errors.explain) „llama-server läuft nicht“ sagt statt „Ollama läuft
@@ -801,29 +805,19 @@ class LocalServerModel(WrapperModel):
       Anzeige ein Modell ausserhalb des Rechners (runtime.model_identity).
     """
 
-    def __init__(self, wrapped: Model) -> None:
-        super().__init__(wrapped)
-        self._served = False  # der Name ist gegen den Server geprueft
-
     def _tag(self, exc: BaseException) -> None:
         if isinstance(exc, ModelAPIError):
             setattr(exc, ACCOUNT_ATTR, LLAMACPP_ACCOUNT)
 
     async def _check_served(self) -> None:
         """``LlmSetupError``, wenn der Server ein anderes Modell geladen hat. Antwortet er nicht, meldet das die Anfrage."""
-        if self._served:
-            return
-        served = await asyncio.to_thread(llamacpp.models)
-        if not served:
-            return
+        served = await asyncio.to_thread(llamacpp.served_names)
         name = self.wrapped.model_name
-        if not any(name == model.id or name in model.aliases for model in served):
-            loaded = ", ".join(model.id for model in served)
+        if served and name not in served:
             raise LlmSetupError(
-                f"Unter [models] steht „{LLAMACPP}:{name}“, der llama-server hat aber {loaded} geladen. "
+                f"Unter [models] steht „{LLAMACPP}:{name}“, der llama-server hat aber {served[0]} geladen. "
                 "Den Server mit dem eingetragenen Modell starten oder mit /model das geladene wählen."
             )
-        self._served = True
 
     @staticmethod
     def _adjusted(settings: ModelSettings | None) -> ModelSettings | None:
@@ -899,7 +893,7 @@ def model_for(
     choice = choose(spec or profile.model_for(agent), defaults.OLLAMA_BASE_URL)
     if not choice.remote:
         if choice.server == LLAMACPP:
-            return LocalServerModel(llamacpp_model(choice.name))
+            return LocalServerModel(llamacpp.model(choice.name))
         return ollama_model(choice.name)
     account = ACCOUNTS[choice.account]
     options = {"unattended": unattended, "measuring": measuring, "consent_file": consent_file}
